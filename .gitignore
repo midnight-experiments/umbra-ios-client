@@ -1,0 +1,6 @@
+Frameworks/
+Sources/PsClient/ps_client.swift
+.build/
+.swiftpm/
+build/
+results/

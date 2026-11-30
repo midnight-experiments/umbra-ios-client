@@ -7,6 +7,8 @@ The iOS shell of the IPIR+SP client: a Swift package over the static libraries a
 |---|---|
 | `Package.swift` | `ps_clientFFI` (binary target: `Frameworks/ps_clientFFI.xcframework`, device + simulator arm64) and `PsClient` (the generated `Sources/PsClient/ps_client.swift`) |
 | `Tests/PsClientTests/RoundTripTests.swift` | the round trip on the simulator, against the test server |
+| `vendor/umbradb/` | UmbraDB's private-sync test vectors that a client runs against its own code (`test/private-sync/vectors/`), its licence, and `COMMIT`, the UmbraDB commit they are copied from. No test reads them yet |
+| `scripts/vendor-umbradb-vectors.sh` | copies those vectors from a commit of an UmbraDB clone, without the server's own (`table-follow/`, `answer-at-a-height/`) |
 
 `Frameworks/` and `Sources/PsClient/ps_client.swift` are build outputs, copied in by `scripts/test.sh` and not
 committed. For distribution they would be zipped into a release asset and referenced with

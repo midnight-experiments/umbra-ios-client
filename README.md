@@ -14,7 +14,7 @@ committed. For distribution they would be zipped into a release asset and refere
 
 ```swift
 import PsClient
-let client = try PsClient(rows: rows, cols: cols, seed: seed, snapshot: snapshot, masks: masks)
+let client = try PsClient(rows: rows, cols: cols, masks: masks)
 let request = try client.request(row: 42)          // send request.bytes()
 let row = try client.decode(request: request, answer: answer)   // u16 little-endian cells
 ```

@@ -34,7 +34,7 @@ func footprint() -> (now: UInt64, peak: UInt64) {
 
 func ms(_ d: Duration) -> Double { Double(d.components.seconds) * 1e3 + Double(d.components.attoseconds) / 1e15 }
 
-struct Setup: Decodable { let name: String; let rows: UInt32; let cols: UInt32; let seed: String; let snapshot: String; let id: String }
+struct Setup: Decodable { let name: String; let rows: UInt32; let cols: UInt32; let id: String }
 
 final class RoundTripTests: XCTestCase {
     func testRoundTripEveryTable() async throws {
@@ -45,7 +45,7 @@ final class RoundTripTests: XCTestCase {
         for t in tables {
             let masks = try await http("/t/\(t.name)/masks")
             var start = clock.now
-            let client = try PsClient(rows: t.rows, cols: t.cols, seed: unhex(t.seed), snapshot: unhex(t.snapshot), masks: masks)
+            let client = try PsClient(rows: t.rows, cols: t.cols, masks: masks)
             let loadMs = ms(clock.now - start)
             XCTAssertEqual(client.setupId(), unhex(t.id))
             var q: [Double] = [], d: [Double] = []

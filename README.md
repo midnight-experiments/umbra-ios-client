@@ -16,6 +16,12 @@ The iOS shell of the IPIR+SP client: a Swift package over the static libraries a
 | `Sources/umbra-sync/` | the macOS command line: one sync of a wallet, its reading written as the web wallet's `scripts/headless-sync.ts` writes it |
 | `Tests/UmbraWalletTests/` | the web wallet's tests ported case for case (`shielded`, `padding`, `pir`, `dust`), the vectors that need the ledger's functions (Dust first coins, commitment and generation paths, the walk and the check of the chains), the requests, the stores and the journal a failed sync rolls back |
 | `scripts/stand-in-server.mjs`, `compare-web-wallet.*`, `dust-value-at.mts`, `failure-cases.sh` | the tools that compare `umbra-sync` with the web wallet against a real server, and its failure cases |
+| `App/project.yml` | the iOS app "UmbraDB PIR Wallet" and its UI tests, generated with XcodeGen into `App/UmbraWalletApp.xcodeproj` (not committed) |
+| `App/UmbraWalletApp/` | the app: its model (an actor that owns the wallet), the Keychain store, the configuration, and the web wallet's screens in SwiftUI |
+| `App/UmbraWalletAppUITests/` | the UI tests (against a stand-in server, and with a fixture wallet), and a screenshot tour of the fixture wallet |
+| `App/icon/make-icon.swift` | draws the app's icon |
+| `scripts/app.sh`, `scripts/ui-test.sh` | build, install and launch the app on a simulator; run its UI tests |
+| `docs/app/` | a screenshot of each of the app's screens |
 
 `Frameworks/` and `Sources/PsClient/ps_client.swift` are build outputs, copied in by `scripts/test.sh` and not
 committed. For distribution they would be zipped into a release asset and referenced with
@@ -90,6 +96,136 @@ masks, the five calls), and its reading equals a fresh sync's and the web wallet
 equal the web wallet's at one height and at two. A failed sync, the Dust half failing after the shielded half saved
 included, leaves storage byte for byte as it was. Not measured: a phone, a first sync with a start date, and a wallet
 with a Night spent or a chain that moved between two syncs (neither test wallet has one).
+
+## The app: UmbraDB PIR Wallet
+
+`App/` is the iOS app over `UmbraWallet`: the web wallet's screens ([umbra-web-client](https://github.com/midnight-experiments/umbra-web-client),
+`src/ui/main.ts`) in native SwiftUI, in the same content and order. A wallet is created (24 new words, shown once) or
+restored from its mnemonic (12 to 24 words) or a 32-byte Zswap seed in hex; a phrase that is not a valid BIP-39 mnemonic
+is refused before anything is derived. The secret is kept in this device's Keychain only (readable while the device is
+unlocked, never synchronized, `kSecAttrAccessibleWhenUnlockedThisDeviceOnly`), so the next launch opens the wallet with no
+words typed; what a sync reads is kept in Application Support, excluded from backups, so the next sync reads only what is
+new. Remove key deletes the Keychain entry and returns to the first screen; Forget synced data drops what was synced.
+
+- **Wallet** (on the brand's blue): the Dust total, its chains on a tap; one row a shielded token, its coins one line each,
+  a coin's position, spend, path and commitment on a tap; "Read where coins were spent"; Receive (the three addresses,
+  each with Copy) and Send.
+- **Details** (light): the last sync phase by phase (requests, PIR calls, bytes up and down, time), every request the
+  server received, the tables' sizes and what is held, a measurement of the scan, the ledger parameters, the earlier
+  syncs (the last 60 are kept).
+- **Config** (dark): the UmbraDB server, the proof server and the node, each with a Test that asks the address as typed
+  whether it answers (and sends nothing of the wallet); the network and the genesis expected; the start date, the
+  padding of the PIR calls, keeping synced data, the following of new heights; Save and sync, Defaults, Remove key,
+  Forget synced data.
+- **The status at the top of every screen**: a dot and the height; a tap shows the last sync, the following, Sync now
+  and Details.
+
+Not built yet: **following new heights** (the setting is kept and no socket is opened; the wallet syncs when it opens,
+when it comes back to the foreground a minute or more after its last sync, at Save and sync and at Sync now), and
+**sending** (the Send sheet checks the token, the address and the amount, and shows the coins the transfer would spend
+and the change; Send now cannot be pressed and says so; nothing is proved, signed or submitted). Unshielded tokens are
+not read. While the app is not active a plain cover hides the screen, so the system's snapshot of it never shows words.
+
+### Run it
+
+Needs `Frameworks/` (as for the tests below: `scripts/test.sh`, or the Rust repository's `scripts/build-ios.sh` and the
+two copies it makes), XcodeGen (`brew install xcodegen`), and an UmbraDB server with the private-sync modules. Config's
+defaults on the simulator are the server `http://127.0.0.1:10540` and the proof server `http://127.0.0.1:10573`, and no
+node (`App/project.yml`, `UMBRA_DEFAULT_*`); 127.0.0.1 is the Mac. Plain HTTP is allowed to local addresses only
+(`NSAllowsLocalNetworking`).
+
+```sh
+xcrun simctl boot "iPhone 17"
+scripts/app.sh                         # XcodeGen, a Debug build, install and launch on the booted simulator
+CONFIGURATION=Release scripts/app.sh   # the same in Release
+```
+
+The words of a test wallet can reach the Restore field without being typed (and so without a keyboard's or a test's
+record of them): put them on the simulator's pasteboard from a variable, inside the command, and press the field's
+Paste; the app empties the pasteboard once it has pasted. Simulator.app should not be running meanwhile: it copies the
+simulator's pasteboard to the Mac's.
+
+```sh
+sh -c 'printf %s "$WORDS" | xcrun simctl pbcopy booted'    # WORDS set from a secrets file, never on a command line
+```
+
+### UI tests
+
+```sh
+SIMULATOR=<UDID of a booted simulator> scripts/ui-test.sh tests
+```
+
+It builds the app and its tests once (`build-for-testing`), starts `scripts/stand-in-server.mjs` on a free port above
+10000 in front of the server (`UPSTREAM`, default `http://127.0.0.1:10540`; it only reads from it and records every
+request it received), and runs six tests:
+
+| Test | What it checks |
+|---|---|
+| `testCreateNewWallet` | through the stand-in: Create new wallet shows 24 words, the wallet syncs, "I saved them" hides them, Remove key brings the first screen back |
+| `testRestoreWallet` | through the stand-in: Restore's field, Back; a phrase whose checksum fails refused with the field emptied and nothing opened; an empty field; the BIP-39 test phrase of zero entropy opened and synced, its one spent coin shown, and its shielded address equal to `umbra-sync`'s |
+| `testEachScreen` | the fixture wallet: the Dust total, the tokens, the status and its popover, Details (phases, requests, the scan measured, the parameters), Config's fields and buttons, Receive's three addresses |
+| `testTokenRows` | the fixture wallet: a token's balance and counts, its coins, a coin's position, path and spend height, the Dust chains |
+| `testSendForm` | the fixture wallet: each refusal of the form in the web wallet's words (no address, not an address, another kind of address, the wallet's own, a bad amount, more than can be sent, a coin waiting for a sync), Max, the review's coins and change, Send now disabled |
+| `testAddressTests` | Config's three Tests against the server, the proof server and the node (`NODE`, default the Preprod node), and against a port where nothing listens |
+
+The **fixture wallet** (`-UmbraUITestFixture`, Debug builds only) opens with the keys of the public BIP-39 test phrase
+and shows made-up coins, chains and a made-up sync report; it sends no request. It exists because a token's rows and
+the Send form need coins, and the test wallets' words may not be typed by a test. `-UmbraUITestReset` (Debug builds
+only) deletes the Keychain entry, the configuration and the stored data at launch. A Release build has neither.
+
+`scripts/ui-test.sh tour` takes a screenshot of each screen of the fixture wallet (`ScreenTour.swift`), into
+`OUT/shots/`, to look at what was built.
+
+### Screens
+
+Wallet A of the plan's tests (its addresses, coins and balances are public chain data) on the "iPhone 17" simulator,
+iOS 26.3, Release build, against the local Preprod server on 2026-12-01; the new wallet's words are those of a wallet made
+for the screenshot and thrown away.
+
+| | | |
+|---|---|---|
+| <img src="docs/app/01-first-screen.png" width="230" alt="The first screen: Create new wallet, Restore wallet, the server's line"> | <img src="docs/app/02-restore.png" width="230" alt="Restore: the field, OK, Back, Paste"> | <img src="docs/app/03-invalid-phrase.png" width="230" alt="A phrase whose checksum fails: refused, nothing derived"> |
+| The first screen: Create new wallet, Restore wallet, the server's line | Restore: the field, OK, Back, Paste | A phrase whose checksum fails: refused, nothing derived |
+| <img src="docs/app/04-new-words-thrown-away.png" width="230" alt="A new wallet's 24 words, shown once (a wallet made for this screenshot and thrown away)"> | <img src="docs/app/05-wallet.png" width="230" alt="Wallet A: the Dust total and one row a token"> | <img src="docs/app/06-token-coins.png" width="230" alt="A token's coins, and a coin's position, path and commitment"> |
+| A new wallet's 24 words, shown once (a wallet made for this screenshot and thrown away) | Wallet A: the Dust total and one row a token | A token's coins, and a coin's position, path and commitment |
+| <img src="docs/app/07-dust-chains.png" width="230" alt="The Dust chains"> | <img src="docs/app/08-status.png" width="230" alt="The status at the top, tapped"> | <img src="docs/app/09-details.png" width="230" alt="Details: the last sync phase by phase"> |
+| The Dust chains | The status at the top, tapped | Details: the last sync phase by phase |
+| <img src="docs/app/10-details-total.png" width="230" alt="Details: the total and the paragraph on what the server sees"> | <img src="docs/app/11-details-requests.png" width="230" alt="Details: the requests the server received"> | <img src="docs/app/12-details-scan-parameters.png" width="230" alt="Details: the scan measured, the ledger parameters"> |
+| Details: the total and the paragraph on what the server sees | Details: the requests the server received | Details: the scan measured, the ledger parameters |
+| <img src="docs/app/13-config.png" width="230" alt="Config: the addresses, two of them tested"> | <img src="docs/app/14-config-sync.png" width="230" alt="Config: padding, keeping synced data, following"> | <img src="docs/app/15-config-wallet.png" width="230" alt="Config: this wallet, Remove key, Forget synced data"> |
+| Config: the addresses, two of them tested | Config: padding, keeping synced data, following | Config: this wallet, Remove key, Forget synced data |
+| <img src="docs/app/16-receive.png" width="230" alt="Receive: the addresses with Copy"> | <img src="docs/app/17-send-form.png" width="230" alt="Send: the form refusing more than can be sent"> | <img src="docs/app/18-send-review.png" width="230" alt="Send: the review, its coin and change, Send now disabled"> |
+| Receive: the addresses with Copy | Send: the form refusing more than can be sent | Send: the review, its coin and change, Send now disabled |
+| <img src="docs/app/19-second-launch.png" width="230" alt="The second launch's incremental sync in Details"> |  |  |
+| The second launch's incremental sync in Details |  |  |
+
+### What was measured
+
+On 2026-12-01 (UTC), the "iPhone 17" simulator (iOS 26.3) on an Apple M4 Max, the Release build, against a local
+Preprod server:
+
+- **Wallet A's reading equals `umbra-sync`'s**: the app at height 3,653,577 and `umbra-sync` at 3,653,581 showed the same
+  five tokens with the same balances and the same counts of coins and spent coins (27 coins, 18 spent), the same Dust
+  total (50,000) and the same two chains (positions, fees paid, values), the same addresses, and the coin opened the same
+  position and commitment.
+- **First sync** in the app: 24 requests, 5 PIR calls, 2.49 MB up, 5.61 MB down, 1.76 s, of which the scan of 76,098
+  entries 1.23 s on 8 threads (16.35 µs an entry measured in Details). `umbra-sync` at the near height: 24 requests,
+  2.49 MB up, 5.61 MB down.
+- **Second launch**: the wallet opened from the Keychain with no words typed; its sync, 30 heights later, 17 requests,
+  341.7 kB up, 145.3 kB down (2.6 % of the first), 222 ms.
+- **Remove key**: the app's row in the simulator's Keychain database (protection class `aku`, this device only, not
+  synchronized, written at the open) went from 1 to 0; a launch after it showed the first screen and opened nothing;
+  the synced data stayed until Forget synced data.
+- **The UI tests**: 6 of 6 passed (`scripts/ui-test.sh tests`), and the fixture wallet's screen tour.
+- **The app's size**, Release, arm64, with the Rust library linked: 5.59 MB for a device (3.08 MB with its symbols
+  stripped), 5.60 MB for the simulator (3.09 MB stripped).
+- **No secret outside the Keychain**: after the syncs, neither test wallet's words (a whole mnemonic, or three of its
+  words in a row) nor its key bytes (the BIP-39 seed, the BIP-32 keys of its three roles, the coin secret key, the
+  bytes the encryption and Dust secret keys are made from) were found in the app's container, the simulator's data,
+  the device log or the UI tests' result bundles.
+
+Not measured: a phone (the plan's phase 7), following new heights (phase 6) and sending (phase 8); a wallet opened from
+a Zswap seed in the app (the library's derivation from a seed is tested on the Mac); the app's memory.
 
 ## Build and test
 

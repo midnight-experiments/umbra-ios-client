@@ -15,13 +15,15 @@ The iOS shell of the IPIR+SP client: a Swift package over the static libraries a
 | `Sources/UmbraWallet/` | the wallet, ported from the web wallet's `src/` (`umbra-web-client`): HTTP and its meter, the PIR reader and its padding, storage, the scan over the CPU's cores, the shielded sync, the Dust sync, the following of new heights over a WebSocket (`Follow.swift`), the wallet and its view |
 | `Sources/umbra-sync/` | the macOS command line: one sync of a wallet, its reading written as the web wallet's `scripts/headless-sync.ts` writes it |
 | `Tests/UmbraWalletTests/` | the web wallet's tests ported case for case (`shielded`, `padding`, `pir`, `dust`), the vectors that need the ledger's functions (Dust first coins, commitment and generation paths, the walk and the check of the chains), the requests, the stores and the journal a failed sync rolls back; the following of new heights against the web wallet's own answer (`FollowTests`, `Fixtures/follow-web-wallet.json`) and against a real server (`FollowLiveTests`) |
-| `scripts/stand-in-server.mjs`, `compare-web-wallet.*`, `dust-value-at.mts`, `failure-cases.sh` | the tools that compare `umbra-sync` with the web wallet against a real server, and its failure cases; the stand-in also relays the topics' WebSocket, with made-up frames between the server's (`--topics --made-up-frames`) |
+| `scripts/stand-in-server.mjs`, `compare-web-wallet.*`, `dust-value-at.mts`, `failure-cases.sh` | the tools that compare `umbra-sync` with the web wallet against a real server, and its failure cases; the stand-in also relays the topics' WebSocket, with made-up frames between the server's (`--topics --made-up-frames`), and has control routes a running test calls to mark its log, hold a request or close a module's requests (`--control`) |
 | `scripts/follow-web-wallet.mts` | drives the web wallet's own `Follow` with made-up frames through a stand-in socket and writes what it showed after each step, for `FollowTests` to replay |
 | `App/project.yml` | the iOS app "UmbraDB PIR Wallet" and its UI tests, generated with XcodeGen into `App/UmbraWalletApp.xcodeproj` (not committed) |
 | `App/UmbraWalletApp/` | the app: its model (an actor that owns the wallet), the Keychain store, the configuration, and the web wallet's screens in SwiftUI |
 | `App/UmbraWalletAppUITests/` | the UI tests (against a stand-in server, and with a fixture wallet), and a screenshot tour of the fixture wallet |
 | `App/icon/make-icon.swift` | draws the app's icon |
 | `scripts/app.sh`, `scripts/ui-test.sh` | build, install and launch the app on a simulator; run its UI tests |
+| `scripts/compare-app-requests.mjs` | the app's requests, as the stand-in or the relay recorded them, against an `umbra-sync` reading: the same routes, and each PIR call's padded count and bytes |
+| `scripts/run-device.sh`, `scripts/lan-relay.mjs` | build, install and launch the app on an iPhone; the relay a phone reaches the Mac's server through (HTTP and the topics' WebSocket, the API port only) |
 | `docs/app/` | a screenshot of each of the app's screens |
 
 `Frameworks/` and `Sources/PsClient/ps_client.swift` are build outputs, copied in by `scripts/test.sh` and not
@@ -141,7 +143,8 @@ unlocked, never synchronized, `kSecAttrAccessibleWhenUnlockedThisDeviceOnly`), s
 words typed; what a sync reads is kept in Application Support, excluded from backups, so the next sync reads only what is
 new. Remove key deletes the Keychain entry and returns to the first screen; Forget synced data drops what was synced.
 
-- **Wallet** (on the brand's blue): the Dust total, its chains on a tap; one row a shielded token, its coins one line each,
+- **Wallet** (on the brand's blue): the Dust total, its chains on a tap (a wallet opened from a Zswap seed says instead that
+  it has no Dust key); one row a shielded token, its coins one line each,
   a coin's position, spend, path and commitment on a tap; "Read where coins were spent"; Receive (the three addresses,
   each with Copy) and Send.
 - **Details** (light): the last sync phase by phase (requests, PIR calls, bytes up and down, time), every request the
@@ -201,7 +204,8 @@ It builds the app and its tests once (`build-for-testing`), starts `scripts/stan
 10000 in front of the server (`UPSTREAM`, default `http://127.0.0.1:10540`; it only reads from it, records every
 request it received, relays the topics' WebSocket and sends a made-up frame after each height's: the same frame again,
 text that is not JSON, a topic of no wallet's module, a type the wallet does not know, a height 1,000 ahead; none
-appends a byte to a wallet's files), and runs eight tests:
+appends a byte to a wallet's files; its control routes let a test mark its log, hold a request or close a module's
+requests while the test runs), and runs eighteen tests:
 
 | Test | What it checks |
 |---|---|
@@ -213,6 +217,15 @@ appends a byte to a wallet's files), and runs eight tests:
 | `testAddressTests` | Config's three Tests against the server, the proof server and the node (`NODE`, default the Preprod node), and against a port where nothing listens |
 | `testWebSocketCard` | through the stand-in: the public test phrase follows its topics; the WebSocket card (Connected, the heights, the last 4 frames), the sheet of every frame with what became of each (applied, already held, unreadable, another topic, a gap), Stop WebSocket, and Resync connecting again; its screenshots go to `OUT/shots/` |
 | `testPendingBannerWhileFollowing` | the fixture wallet with a made-up following (`-UmbraUITestFixtureFollowing`): "1 new coin not fetched yet", due "in 3 blocks", and the status "Following new heights, files at …" |
+| `testSaveAndSyncEachPadding` | through the stand-in, keeping synced data off: each padding policy chosen with the wallet open, Save and sync, a first sync each time and the policy in Details' figures; a new launch opens the wallet from the Keychain and reads everything again |
+| `testStartDate` | the date map read at the first sync with a start date, fewer bytes read; with the date off, every file from its start |
+| `testDefaults` | what Save keeps over a new launch, and Defaults bringing the defaults back, kept too |
+| `testReadWhereCoinsWereSpent` | the public phrase's spent coin: "height not read yet", then the height the nullifier table's PIR call reads |
+| `testZswapSeedWallet` | a made-up Zswap seed: a shielded-only wallet that says it has no Dust key, has the shielded address alone (`umbra-sync`'s), follows the shielded topic alone, and never reads `mod-dust` |
+| `testCopyButtons`, `testNewWordsCopy` | each Copy of Receive, and a new wallet's words, pasted back on the Restore screen equal to what was shown (the words open the same wallet) |
+| `testSyncOnReturnAfterAMinute` | not following: back from the background within a minute, no sync; after more than a minute, one |
+| `testBackgroundDuringSync` | the background entered while the stand-in holds a sync's request, following and not: the wallet ends synced, unchanged, and following again when it followed |
+| `testSyncFailsWhileFollowing` | the stand-in closing every Dust request while the wallet follows: the syncs fail in Details, the wallet keeps what it showed and keeps following, and the first sync after reads what was missed |
 
 The **fixture wallet** (`-UmbraUITestFixture`, Debug builds only) opens with the keys of the public BIP-39 test phrase
 and shows made-up coins, chains and a made-up sync report; it sends no request. It exists because a token's rows and
@@ -272,7 +285,7 @@ Preprod server:
   that already holds the next height. With a sync every 5 heights, 16 heights, 0 gaps, 27 of 32 messages applied,
   4 syncs where every height took 17. Stop WebSocket left no connection to the server; Resync synced and connected
   again; leaving the foreground closed the socket, and the return synced (209 ms, 98.3 kB down) and connected again.
-- **The UI tests**: 8 of 8 passed (`scripts/ui-test.sh tests`), and the fixture wallet's screen tour.
+- **The UI tests**: 18 of 18 passed (`scripts/ui-test.sh tests`), and the fixture wallet's screen tour.
 - **The app's size**, Release, arm64, with the Rust library linked: 5.59 MB for a device (3.08 MB with its symbols
   stripped), 5.60 MB for the simulator (3.09 MB stripped).
 - **No secret outside the Keychain**: after the syncs, neither test wallet's words (a whole mnemonic, or three of its
@@ -280,10 +293,65 @@ Preprod server:
   bytes the encryption and Dust secret keys are made from) were found in the app's container, the simulator's data,
   the device log or the UI tests' result bundles.
 
-Not measured: a phone (the plan's phase 7) and sending (phase 8); a coin arriving while the app follows (a coin sent
-to a test wallet from the web wallet, which shows in the app within two heights, is left to whoever runs it: nothing is
-sent by these tests); the background entered during a sync; a wallet opened from a Zswap seed in the app (the
-library's derivation from a seed is tested on the Mac); the app's memory.
+**Before the phone** (the plan's task 7.0, 2026-12-01, the same simulator and Mac; these figures are the simulator's,
+a process of the Mac, not a phone's):
+
+- **Memory, wallet A, Release build** (`footprint` on the app's process every 0.45 s): 57.5 MB on the Restore screen;
+  the process's peak 84.1 MB during the first sync, 76 MB after it; then five minutes of following at every height with
+  the Wallet screen in view: 63.9 to 77.6 MB, 64.7 MB the median, no growth over the five minutes (the peak, 97.1 MB, was
+  reached in the first seconds of following and not passed). Drawing Details with its 60 syncs and scrolling it raised
+  the footprint to 90 MB, and a second first sync after Forget synced data peaked at 117.9 MB: the screens' own memory
+  is in these figures and was not measured apart.
+- **Wallet A's first sync by phase** (1.73 s, 24 requests, 5 PIR calls, 2.49 MB up, 5.63 MB down): the scan of 76,098
+  entries 1.24 s on 8 threads, the Dust chains' check 179 ms, reading the coins 94 ms, the paths 81 ms, the files 18 ms
+  (3.17 MB) and 24 ms (1.96 MB), every other phase 20 ms or less. The scan measured in Details: 16.50 µs an entry. A
+  following sync: 124 to 201 ms, 5 PIR calls, 341.7 kB up, 61.5 to 115.3 kB down.
+- **Each padding policy chosen in Config** (the public test phrase, keeping synced data off, Save and sync with the wallet
+  open): the app's requests equal `umbra-sync --padding`'s for all five, every PIR call the same padded count and bytes
+  (`full` 8.04 MB up, `pad8` 2.01 MB, `pad4` 1.01 MB, `pow2` 251.3 kB, `none` 40.2 kB in one call).
+- **By UI test** (above): the start date, Defaults, keeping synced data off, each Copy, Read where coins were spent, a
+  wallet from a Zswap seed (found then: the Wallet screen said nothing of its Dust; it now says it has no Dust key), the
+  sync on return after a minute, the background entered while a sync waits for an answer, and a sync that fails while
+  following (the wallet keeps what it showed and keeps following; the next sync reads what was missed).
+- **By hand**: the app switcher showed the privacy cover in the app's card, not the balances; a new wallet's words left
+  the pasteboard between 100 and 130 seconds after Copy; nothing of either test wallet's words or key bytes was found in
+  the app's container, the simulator's data or the app's log lines after the runs.
+- **Seen on the simulator, not built for**: the simulator did not suspend the app within 25 s in the background, so a
+  held sync finished there; a phone suspends an app, which is for the phone's run. An app's Keychain entry outlives the
+  app: installed again, the app opened the last wallet with no words (the plan's question Q8).
+
+Not measured: a phone (the plan's phase 7, tasks 7.1 to 7.5) and sending (phase 8); a coin arriving while the app
+follows (a coin sent to a test wallet from the web wallet, which shows in the app within two heights, is left to whoever
+runs it: nothing is sent by these tests); an app suspended by iOS in the middle of a request.
+
+### On a phone
+
+A phone cannot reach the Mac's `127.0.0.1`. `scripts/lan-relay.mjs` forwards every HTTP request and every WebSocket
+upgrade (the topics' socket of the following) to one target, the server's API, bodies unchanged; the admin port
+(10541) is refused as a target. It listens on the address and port it is given, `127.0.0.1` by default, and prints
+what it listens on and the address to put in Config. For a phone it listens on the Mac's local address for the run
+only: the server's routes (public chain data) are then readable from the local network until it is stopped.
+
+```sh
+node scripts/lan-relay.mjs --listen <the Mac's local address> --port 10900 --log relay.jsonl
+DEVELOPMENT_TEAM=<team identifier> SERVER=http://<the Mac's local address>:10900 scripts/run-device.sh
+```
+
+`scripts/run-device.sh` builds the Release app for a phone, signed automatically with the team (which registers the
+app's identifier, `local.umbradb.pir-wallet`, with that team), installs it with `xcrun devicectl` and launches it. It
+passes nothing secret: a wallet's words are pasted or typed on the phone. `SERVER` (and `PROVER`, `NODE`) set the
+addresses Config starts from. The first time the app reaches the local network iOS asks for it, with the text of
+`NSLocalNetworkUsageDescription`. `scripts/run-device.sh build-unsigned` builds for a phone with no signing, which
+shows the project builds for one (that build cannot be installed).
+
+Checked on 2026-12-01, with nothing listening on any address but `127.0.0.1` and nothing signed: the relay on
+`127.0.0.1` refused the admin port as a target, and carried the app on the simulator (wallet A, Release build): a first
+sync whose 24 requests equal `umbra-sync`'s straight to the server to the byte (2,492,392 bytes up, 5,630,292 down,
+the same five PIR calls; `scripts/compare-app-requests.mjs --first-sync` over the relay's `--log`), then two minutes of
+following through it (the topics' WebSocket at `ws://127.0.0.1:<port>`, a sync a height, each 341,720 bytes up as the
+app's Details showed). `scripts/run-device.sh build-unsigned` built the Release app for a phone (arm64, iOS 16.0, not
+signed, `NSLocalNetworkUsageDescription` in its Info.plist), and `SERVER` set its default server. **Not done yet:** the
+relay on the Mac's local address, a signed build, an install and a run on a phone (the plan's tasks 7.1 to 7.5).
 
 ## Build and test
 

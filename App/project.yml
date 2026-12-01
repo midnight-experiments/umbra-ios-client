@@ -45,9 +45,12 @@ targets:
         UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
         UIApplicationSupportsIndirectInputEvents: true
         ITSAppUsesNonExemptEncryption: false
-        # Plain HTTP to local addresses only (the simulator reaches the Mac's servers at 127.0.0.1).
+        # Plain HTTP to local addresses only (the simulator reaches the Mac's servers at 127.0.0.1; a phone, a relay on the
+        # Mac's local address).
         NSAppTransportSecurity:
           NSAllowsLocalNetworking: true
+        # What iOS shows when the app first reaches an address of the local network (a phone's run through the relay).
+        NSLocalNetworkUsageDescription: Syncs this wallet from the UmbraDB server on your local network, set in Config.
         # The addresses Config starts from; a person changes them in Config.
         UmbraDefaultServer: $(UMBRA_DEFAULT_SERVER)
         UmbraDefaultProver: $(UMBRA_DEFAULT_PROVER)

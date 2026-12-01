@@ -4,6 +4,10 @@
 // The secret passes through here twice and is not kept: from the Restore field (emptied as soon as OK is pressed) or a
 // new wallet's words to the model and the Keychain, and from the Keychain to the model at launch. A new wallet's words
 // stay in memory to be shown once, until "I saved them". Nothing of a secret is logged.
+//
+// What following new heights changes (a frame, a sync the follower asked for) reaches the screens through the model's
+// `onChange`; of the states that arrive, the latest made is kept. The WebSocket closes when the app leaves the
+// foreground and opens again, after a sync, when it returns.
 
 import Foundation
 import SwiftUI
@@ -18,6 +22,8 @@ enum Tab: String, CaseIterable, Identifiable {
 
 enum Sheet: String, Identifiable {
     case receive, send
+    /// Every frame the WebSocket's log keeps.
+    case frames
     var id: String { rawValue }
 }
 
@@ -71,6 +77,8 @@ final class AppModel: ObservableObject {
     private let model: WalletModel
     private var lastSync = Date.distantPast
     private var refresher: Timer?
+    /// The interval of the following the app closed when it left the foreground: on return, a sync, then the socket.
+    private var resumeFollowing: Int?
 
     init() {
         var fixture = false
@@ -84,7 +92,24 @@ final class AppModel: ObservableObject {
         config = loaded
         draft = loaded
         model = WalletModel(fixture: fixture)
-        Task { await self.launch(fixture: fixture) }
+        let model = self.model
+        Task {
+            // What following changes reaches the screens: a state is taken when it is later than the one shown.
+            await model.onChange { [weak self] next in
+                Task { @MainActor in self?.take(next) }
+            }
+            await self.launch(fixture: fixture)
+        }
+    }
+
+    /// Shows `next` unless a later state is shown already, and only while a wallet is open.
+    private func take(_ next: WalletState?) {
+        guard let next else {
+            state = nil
+            return
+        }
+        if let shown = state, shown.version > next.version { return }
+        state = next
     }
 
     #if DEBUG
@@ -129,7 +154,7 @@ final class AppModel: ObservableObject {
                 }
             }
             let next = try await model.handle(request, phases: report)
-            state = next
+            take(next)
             if case .sync = request { lastSync = Date() }
             switch request {
             case .sync, .history:
@@ -253,14 +278,40 @@ final class AppModel: ObservableObject {
     /// The Dust balance grows with time: the view is asked again while the Wallet screen shows and nothing runs.
     func refreshView() async {
         guard state != nil, busy.isEmpty, tab == .wallet else { return }
-        if let next = try? await model.handle(.view), busy.isEmpty { state = next }
+        if let next = try? await model.handle(.view), busy.isEmpty { take(next) }
     }
 
-    /// Coming back to the app after a minute or more: a sync, as at launch. (The web wallet skips it while it follows new
-    /// heights; nothing follows before phase 6.)
+    /// Coming back to the app. When it followed new heights as it left: a sync of what is missing, then the socket again
+    /// (whatever the sync's outcome: a server back later is reached again through the socket's own sync). Otherwise, a
+    /// minute or more after the last sync, a sync as at launch; not after Stop WebSocket, as the web wallet's.
     func becameActive() async {
-        guard state != nil, busy.isEmpty, Date().timeIntervalSince(lastSync) >= 60 else { return }
+        guard let s = state else { return }
+        if let every = resumeFollowing {
+            resumeFollowing = nil
+            await run("Syncing…", .sync)
+            await run("", .follow(everyHeights: every))
+            return
+        }
+        guard busy.isEmpty, s.view.following == nil, s.view.socket?.state != .stopped, Date().timeIntervalSince(lastSync) >= 60 else { return }
         await run("Syncing…", .sync)
+    }
+
+    /// Leaving the foreground: a socket does not live in the background, so following stops, to start again on return.
+    func enteredBackground() async {
+        guard let s = state, s.view.following != nil, let socket = s.view.socket else { return }
+        resumeFollowing = socket.everyHeights
+        if let next = try? await model.handle(.unfollow) { take(next) }
+    }
+
+    /// Stop WebSocket: the socket closes, and no sync runs on its own until Resync.
+    func stopSocket() async {
+        await run("", .unfollow)
+    }
+
+    /// Resync: what is missing first, by byte ranges from the counts held; the socket opens again after a sync that
+    /// passed.
+    func resync() async {
+        if await run("Syncing…", .sync) { await run("", .follow(everyHeights: config.every)) }
     }
 
     func startRefreshing() {

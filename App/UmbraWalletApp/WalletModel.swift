@@ -7,8 +7,12 @@
 // (`configure`) reuses the keys the wallet holds. What a sync stores goes to Application Support (`FileStorage`), or to
 // memory when the configuration keeps nothing.
 //
-// Following new heights is phase 6 of the plan: until then `follow` records the interval asked for and `unfollow`
-// clears it, and no socket is opened; the state says what was asked (`followAsked`), and `following` stays absent.
+// Following new heights: `follow` starts the wallet's `Follow` and its socket's loop on this actor, so the frames and
+// the requests take the wallet in turn. The syncs the follower asks for (when the subscription is taken, and every N
+// heights) join the line of requests; the follower is told of every sync, and holds the frames that arrive during it,
+// or during the read of where coins were spent or the scan's measurement. After each frame the screens are told
+// (`onChange`): the whole state when the wallet is idle, the socket's record alone while an operation runs on it (its
+// view is not read then). `unfollow` stops at once, ahead of the line, as the web wallet's Stop WebSocket does.
 
 import Foundation
 import UmbraWallet
@@ -36,13 +40,19 @@ struct WalletState: Sendable {
     let synced: Bool
     let scanner: String
     let scanMeasurements: [ScanMeasurement]
-    /// The interval of the following asked for (`follow`); nil when none is. No socket is opened before phase 6.
-    let followAsked: Int?
+    /// Rises with every state the model makes: the screens keep the latest, whatever order they arrive in.
+    let version: Int
+
+    /// The same state with the following's status and the socket's record of a later moment.
+    func with(following: FollowingStatus?, socket: SocketView?, version: Int) -> WalletState {
+        WalletState(view: view.with(following: following, socket: socket), reports: reports, synced: synced, scanner: scanner,
+                    scanMeasurements: scanMeasurements, version: version)
+    }
 }
 
-/// An open wallet as the model drives it: the live `Wallet`, or the fixture of the UI tests.
+/// An open wallet as the model drives it: the live `Wallet`, or the fixture of the UI tests (which does not follow).
 protocol OpenWallet: AnyObject {
-    func currentState(followAsked: Int?) throws -> WalletState
+    func currentState(version: Int) throws -> WalletState
     func syncNow(progress: (@Sendable ([PhaseCost]) -> Void)?) async -> SyncReport
     func readSpends() async -> SyncReport
     func timeScan() async throws
@@ -52,9 +62,8 @@ protocol OpenWallet: AnyObject {
 }
 
 extension Wallet: OpenWallet {
-    func currentState(followAsked: Int?) throws -> WalletState {
-        WalletState(view: try view(), reports: reports, synced: synced, scanner: scanner.name, scanMeasurements: scanMeasurements,
-                    followAsked: followAsked)
+    func currentState(version: Int) throws -> WalletState {
+        WalletState(view: try view(), reports: reports, synced: synced, scanner: scanner.name, scanMeasurements: scanMeasurements, version: version)
     }
 
     func syncNow(progress: (@Sendable ([PhaseCost]) -> Void)?) async -> SyncReport { await sync(progress: progress) }
@@ -70,6 +79,16 @@ extension Wallet: OpenWallet {
     }
 }
 
+extension WalletView {
+    /// The same view with the following's status and the socket's record replaced.
+    func with(following: FollowingStatus?, socket: SocketView?) -> WalletView {
+        WalletView(walletId: walletId, server: server, network: network, addresses: addresses, genesis: genesis, shieldedHeight: shieldedHeight,
+                   shieldedBlockTime: shieldedBlockTime, entries: entries, coins: coins, balances: balances, pending: pending, dust: dust,
+                   parameters: parameters, prover: prover, node: node, feeReady: feeReady, tables: tables, held: held, padding: padding,
+                   following: following, socket: socket)
+    }
+}
+
 struct ModelError: Error, CustomStringConvertible {
     let description: String
 }
@@ -79,18 +98,36 @@ let invalidSecretMessage = "The words are not a valid BIP-39 mnemonic: a word is
 
 actor WalletModel {
     private var wallet: OpenWallet?
-    private var followAsked: Int?
     /// The last request's task: the next one waits for it, so requests run one at a time, in order.
     private var tail: Task<Void, Never>?
     /// Opens the fixture wallet instead of a live one (the UI tests; Debug builds only).
     private let fixture: Bool
+    private var version = 0
+    /// The socket's loop while following.
+    private var followLoop: Task<Void, Never>?
+    /// Whether an operation that suspends runs on the wallet: its view is not read meanwhile.
+    private var busy = false
+    /// Whether a sync runs, or one the follower asked for waits in line: another it asks for joins it.
+    private var syncRunning = false
+    private var followSyncQueued = false
+    private var changed: (@Sendable (WalletState) -> Void)?
 
     init(fixture: Bool = false) {
         self.fixture = fixture
     }
 
-    /// Runs `request` after every request made before it. `phases` is given a sync's phases while it runs.
+    /// Where the screens are told of what following changes: a frame, a sync the follower asked for.
+    func onChange(_ handler: @escaping @Sendable (WalletState) -> Void) {
+        changed = handler
+    }
+
+    /// Runs `request` after every request made before it. `phases` is given a sync's phases while it runs. `unfollow`
+    /// runs at once.
     func handle(_ request: WalletRequest, phases: (@Sendable ([PhaseCost]) -> Void)? = nil) async throws -> WalletState? {
+        if case .unfollow = request {
+            stopFollowing()
+            return wallet == nil ? nil : try state()
+        }
         let previous = tail
         let task = Task { () async throws -> WalletState? in
             await previous?.value
@@ -106,14 +143,22 @@ actor WalletModel {
 
     private func state() throws -> WalletState {
         guard let wallet else { throw ModelError(description: "no wallet is open") }
-        return try wallet.currentState(followAsked: followAsked)
+        version += 1
+        let next = try wallet.currentState(version: version)
+        last = next
+        return next
     }
+
+    /// The last state made, for the socket's record to be laid over while the wallet's view is not read.
+    private var last: WalletState?
+
+    private var live: Wallet? { wallet as? Wallet }
 
     private func run(_ request: WalletRequest, phases: (@Sendable ([PhaseCost]) -> Void)?) async throws -> WalletState? {
         switch request {
         case let .open(server, secret, options, persist):
+            stopFollowing()
             wallet = nil
-            followAsked = nil
             // Refused before anything is derived (the Rust library checks it again before it derives).
             guard secretOpensWallet(secret) else { throw ModelError(description: invalidSecretMessage) }
             #if DEBUG
@@ -126,35 +171,114 @@ actor WalletModel {
             return try state()
         case let .configure(server, options, persist):
             guard let open = wallet else { throw ModelError(description: "no wallet is open") }
+            stopFollowing()
             wallet = try open.moved(server: server, options: options, storage: try storage(persist: persist))
             return try state()
         case .sync:
-            guard let wallet else { throw ModelError(description: "no wallet is open") }
-            _ = await wallet.syncNow(progress: phases)
+            try await sync(progress: phases)
             return try state()
         case .history:
             guard let wallet else { throw ModelError(description: "no wallet is open") }
+            let follow = live?.following
+            follow?.holdFrames()
+            busy = true
             _ = await wallet.readSpends()
+            busy = false
+            follow?.releaseFrames()
             return try state()
         case .measureScan:
             guard let wallet else { throw ModelError(description: "no wallet is open") }
+            let follow = live?.following
+            follow?.holdFrames()
+            busy = true
+            defer {
+                busy = false
+                follow?.releaseFrames()
+            }
             try await wallet.timeScan()
             return try state()
         case .view:
             return try state()
         case let .follow(everyHeights):
-            followAsked = max(0, everyHeights)
+            startFollowing(everyHeights)
             return try state()
         case .unfollow:
-            followAsked = nil
+            stopFollowing()
             return try state()
         case .close:
+            stopFollowing()
             wallet = nil
-            followAsked = nil
             return nil
         case .forget:
+            stopFollowing()
             try wallet?.forgetData()
             return try state()
+        }
+    }
+
+    /// One sync, with the follower told of it: the frames that arrive meanwhile wait for its end.
+    private func sync(progress: (@Sendable ([PhaseCost]) -> Void)?) async throws {
+        guard let wallet else { throw ModelError(description: "no wallet is open") }
+        let follow = live?.following
+        follow?.syncStarted()
+        syncRunning = true
+        busy = true
+        let report = await wallet.syncNow(progress: progress)
+        busy = false
+        syncRunning = false
+        if report.error == nil { follow?.synced() } else { follow?.syncFailed() }
+    }
+
+    // MARK: - following new heights
+
+    private func startFollowing(_ everyHeights: Int) {
+        stopFollowing()
+        guard let live else { return }
+        let follow = live.follow(everyHeights: Swift.max(0, everyHeights))
+        followLoop = Task { await self.runFollow(follow) }
+    }
+
+    private func runFollow(_ follow: Follow) async {
+        await follow.run(syncDue: { self.followSyncDue() }, changed: { self.publish() })
+    }
+
+    private func stopFollowing() {
+        live?.stopFollowing()
+        followLoop?.cancel()
+        followLoop = nil
+    }
+
+    /// The follower asks for a sync: it joins the line of requests, unless one runs or waits there already.
+    private func followSyncDue() {
+        if syncRunning || followSyncQueued { return }
+        followSyncQueued = true
+        Task {
+            _ = try? await self.handleFollowSync()
+        }
+    }
+
+    private func handleFollowSync() async throws {
+        let previous = tail
+        let task = Task { () async throws -> Void in
+            await previous?.value
+            self.followSyncQueued = false
+            guard self.wallet != nil else { return }
+            try await self.sync(progress: nil)
+        }
+        tail = Task { _ = try? await task.value }
+        try await task.value
+        publish()
+    }
+
+    /// Tells the screens what following changed: the whole state while the wallet is idle, the socket alone otherwise.
+    private func publish() {
+        guard let changed, wallet != nil else { return }
+        if busy {
+            guard let current = last else { return }
+            version += 1
+            changed(current.with(following: live?.following?.status, socket: live?.following?.socketView ?? current.view.socket, version: version))
+        } else if let next = try? state() {
+            changed(next)
         }
     }
 }

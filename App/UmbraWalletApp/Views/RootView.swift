@@ -1,7 +1,8 @@
 // The app's frame: the three screens of the web wallet (Wallet, Details, Config) as tabs, each under a bar with the
 // Midnight mark, the app's name and the network, and the sync's status; Receive and Send at the foot while a wallet is
 // open, and their sheets. While the app is not active (the app switcher, the background) a plain cover hides the
-// screen, so the system's snapshot of it never holds a wallet's words.
+// screen, so the system's snapshot of it never holds a wallet's words. Leaving the foreground closes the WebSocket of
+// the following; coming back syncs, then opens it again (`AppModel.enteredBackground`, `becameActive`).
 
 import SwiftUI
 import UmbraWallet
@@ -26,6 +27,7 @@ struct RootView: View {
             switch sheet {
             case .receive: ReceiveSheet()
             case .send: SendSheet()
+            case .frames: FramesSheet()
             }
         }
         .overlay {
@@ -37,6 +39,7 @@ struct RootView: View {
                 Task { await model.becameActive() }
             } else {
                 model.stopRefreshing()
+                if phase == .background { Task { await model.enteredBackground() } }
             }
         }
         .onAppear { model.startRefreshing() }

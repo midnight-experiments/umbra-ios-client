@@ -89,6 +89,21 @@ final class ScreenTour: XCTestCase {
         try shot("send-form")
         app.buttons["Close"].tap()
 
+        // The fixture's made-up following: the banner of a coin seen and not fetched, the status and the WebSocket's card.
+        app.terminate()
+        app.launchArguments = ["-UmbraUITestReset", "-UmbraUITestFixture", "-UmbraUITestFixtureFollowing"]
+        app.launch()
+        XCTAssertTrue(app.staticTexts["pending-when"].waitForExistence(timeout: 20))
+        try shot("wallet-following")
+        notes.append("following: \(app.staticTexts["pending-when"].label); status: \(app.buttons["sync-status"].label)")
+        app.buttons["sync-status"].tap()
+        XCTAssertTrue(app.staticTexts["status-following"].waitForExistence(timeout: 5))
+        try shot("status-following")
+        app.buttons["Details →"].tap()
+        let state = app.staticTexts["socket-state"]
+        reveal(app, state)
+        try shot("details-socket")
+
         if let shots {
             try (notes.joined(separator: "\n") + "\n").write(to: shots.appendingPathComponent("tour.txt"), atomically: true, encoding: .utf8)
         }

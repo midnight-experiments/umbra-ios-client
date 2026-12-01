@@ -5,7 +5,16 @@
 //
 //   node scripts/stand-in-server.mjs --upstream http://127.0.0.1:10540 --port 10901 --log requests.jsonl
 //        [--pin [--hold-back-nullifiers K]] [--manifest-genesis HEX] [--fail-file NAME --fail-times K] [--gone-after N]
+//        [--topics [--made-up-frames [--made-up-every K]]]
 //
+// --topics              the topics' WebSocket too: an upgrade at any path opens a socket to the upstream server's, and
+//                       every frame is relayed both ways (the wallet's subscription up, the server's frames down). Each
+//                       frame sent down is a line of the log (`method` `WS`). Without it an upgrade is refused.
+// --made-up-frames      with --topics: after every K-th frame of type `height` relayed (K is --made-up-every, 1 by
+//                       default), one made-up frame is sent down, in turn: the same frame again (its heights are held
+//                       already), text that is not JSON (unreadable), a frame of a topic of no wallet's module at the
+//                       same height, a frame of a type the wallet does not know, and a frame of both topics 1,000
+//                       heights ahead with no entries (a gap). None appends a byte to the files a wallet holds.
 // --pin                 the latest manifest of each module stays the one read when the stand-in started (height H), so
 //                       two wallets run one after the other read the same height. A file read with `If-Match` H's etag
 //                       is answered with the file's bytes as they were at H; another etag is answered `412`; a range
@@ -62,6 +71,9 @@ const { values } = parseArgs({
     "save-pinned": { type: "string" },
     "gone-path": { type: "string" },
     "second-pin": { type: "string" },
+    topics: { type: "boolean", default: false },
+    "made-up-frames": { type: "boolean", default: false },
+    "made-up-every": { type: "string", default: "1" },
   },
 });
 if (values.port === undefined || values.log === undefined) {
@@ -296,6 +308,104 @@ const server = createServer(async (req, res) => {
   }
 });
 
+// The topics' WebSocket (RFC 6455, text frames, server side): relayed to the upstream server's, with made-up frames.
+const WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
+function wsFrame(opcode, payload) {
+  const n = payload.length;
+  const head = n < 126 ? Buffer.from([0x80 | opcode, n]) : n < 65536 ? Buffer.from([0x80 | opcode, 126, n >> 8, n & 0xff]) : Buffer.concat([Buffer.from([0x80 | opcode, 127]), (() => { const b = Buffer.alloc(8); b.writeBigUInt64BE(BigInt(n)); return b; })()]);
+  return Buffer.concat([head, payload]);
+}
+let madeUpTurn = 0;
+function madeUp(raw) {
+  const frame = JSON.parse(raw);
+  const height = Math.max(...(frame.messages ?? []).map((m) => m.value?.height ?? 0), 0);
+  const kinds = [
+    ["the same frame again", raw],
+    ["not JSON", "not a frame {"],
+    ["a topic of no wallet's module", JSON.stringify({ type: "height", height: frame.height, messages: [{ topic: "mod-other.generations", value: { height, entries: { things: "00" } } }] })],
+    ["a type the wallet does not know", JSON.stringify({ type: "note", what: "a made-up frame of a type the wallet does not know" })],
+    ["1,000 heights ahead", JSON.stringify({ type: "height", height: String(height + 1001), messages: ["mod-shielded.generations", "mod-dust.generations"].map((topic) => ({ topic, value: { height: height + 1000, entries: {} } })) })],
+  ];
+  const [what, text] = kinds[madeUpTurn % kinds.length];
+  madeUpTurn++;
+  return { what, text };
+}
+/** The sockets upgraded, closed at the stop. */
+const upgraded = new Set();
+server.on("upgrade", (req, socket, head) => {
+  const n = ++seq;
+  upgraded.add(socket);
+  socket.on("close", () => upgraded.delete(socket));
+  if (!values.topics || req.headers["sec-websocket-key"] === undefined) {
+    record({ seq: n, method: "WS", path: req.url ?? "/", status: 400, bytesUp: 0, bytesDown: 0, range: null, ifMatch: null, note: "upgrade refused" });
+    socket.destroy();
+    return;
+  }
+  const accept = createHash("sha1").update(`${req.headers["sec-websocket-key"]}${WS_GUID}`).digest("base64");
+  socket.write(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`);
+  record({ seq: n, method: "WS", path: req.url ?? "/", status: 101, bytesUp: 0, bytesDown: 0, range: null, ifMatch: null, note: "socket opened" });
+  const up = new WebSocket(upstream.replace(/^http/, "ws"));
+  const pending = [];
+  let heights = 0;
+  let open = true;
+  const down = (text, note) => {
+    if (!open) return;
+    const payload = Buffer.from(text, "utf8");
+    socket.write(wsFrame(1, payload));
+    record({ seq: ++seq, method: "WS", path: "down", status: 0, bytesUp: 0, bytesDown: payload.length, range: null, ifMatch: null, note });
+  };
+  const end = () => {
+    if (!open) return;
+    open = false;
+    try { socket.end(wsFrame(8, Buffer.alloc(0))); } catch {}
+    try { up.close(); } catch {}
+  };
+  up.onopen = () => { for (const text of pending.splice(0)) up.send(text); };
+  up.onmessage = (event) => {
+    const text = String(event.data);
+    down(text, "relayed");
+    if (!values["made-up-frames"]) return;
+    let type;
+    try { type = JSON.parse(text).type; } catch { return; }
+    if (type !== "height") return;
+    heights++;
+    if (heights % Number(values["made-up-every"]) !== 0) return;
+    const m = madeUp(text);
+    down(m.text, `made up: ${m.what}`);
+  };
+  up.onclose = () => end();
+  up.onerror = () => end();
+  let buffer = Buffer.from(head);
+  socket.on("data", (data) => {
+    buffer = Buffer.concat([buffer, data]);
+    while (buffer.length >= 2) {
+      const opcode = buffer[0] & 0x0f;
+      let length = buffer[1] & 0x7f;
+      const masked = (buffer[1] & 0x80) !== 0;
+      let at = 2;
+      if (length === 126) { if (buffer.length < 4) return; length = buffer.readUInt16BE(2); at = 4; }
+      else if (length === 127) { if (buffer.length < 10) return; length = Number(buffer.readBigUInt64BE(2)); at = 10; }
+      const mask = masked ? buffer.subarray(at, at + 4) : null;
+      if (masked) at += 4;
+      if (buffer.length < at + length) return;
+      const payload = Buffer.from(buffer.subarray(at, at + length));
+      if (mask !== null) for (let i = 0; i < payload.length; i++) payload[i] ^= mask[i % 4];
+      buffer = buffer.subarray(at + length);
+      if (opcode === 1) {
+        const text = payload.toString("utf8");
+        record({ seq: ++seq, method: "WS", path: "up", status: 0, bytesUp: payload.length, bytesDown: 0, range: null, ifMatch: null, note: text.slice(0, 200) });
+        if (up.readyState === 1) up.send(text); else pending.push(text);
+      } else if (opcode === 8) {
+        end();
+      } else if (opcode === 9) {
+        socket.write(wsFrame(10, payload));
+      }
+    }
+  });
+  socket.on("close", () => end());
+  socket.on("error", () => end());
+});
+
 server.listen(port, "127.0.0.1", () => process.stdout.write(`stand-in on 127.0.0.1:${port}, upstream ${upstream}\n`));
 if (values.pin && values["second-pin"] !== undefined) {
   setTimeout(async () => {
@@ -304,6 +414,10 @@ if (values.pin && values["second-pin"] !== undefined) {
     for (const [key, bytes] of second.files) process.stdout.write(`held as at the second pin: ${key}, ${bytes.length} bytes\n`);
   }, Number(values["second-pin"]) * 1000);
 }
-const stop = () => server.close(() => process.exit(0));
+const stop = () => {
+  for (const socket of upgraded) socket.destroy();
+  server.close(() => process.exit(0));
+  setTimeout(() => process.exit(0), 2000).unref();
+};
 process.on("SIGTERM", stop);
 process.on("SIGINT", stop);

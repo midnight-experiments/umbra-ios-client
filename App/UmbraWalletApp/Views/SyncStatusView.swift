@@ -2,10 +2,12 @@
 // (what runs, or the height synced to; the last sync's time and bytes; the following of new heights; a problem) with
 // Sync now and Details. Ported from `syncStatus` of the web wallet's page, whose details show under the pointer.
 //
-// The dot is the problem's colour, beats during a sync, and is hollow while nothing follows new heights (until phase 6,
-// always). The web wallet fills it while new heights arrive.
+// The dot, as the web wallet's: the problem's colour; beating during a sync; filled green while new heights arrive;
+// hollow and amber while following waits for its socket; hollow while nothing follows new heights. The height is the
+// one the files are at: the last height applied while following, else the last sync's.
 
 import SwiftUI
+import UIKit
 import UmbraWallet
 
 struct SyncStatusView: View {
@@ -21,7 +23,7 @@ struct SyncStatusView: View {
             } label: {
                 HStack(spacing: 6) {
                     Dot(kind: dotKind)
-                    Text(state.view.shieldedHeight.map(int) ?? "–")
+                    Text(height(state).map(int) ?? "–")
                         .font(.subheadline.monospacedDigit().weight(.medium))
                         .lineLimit(1)
                         .fixedSize()
@@ -29,7 +31,7 @@ struct SyncStatusView: View {
             }
             .buttonStyle(.plain)
             .accessibilityIdentifier(model.tab == tab ? "sync-status" : "sync-status-\(tab.rawValue)")
-            .accessibilityLabel("Height \(state.view.shieldedHeight.map(int) ?? "none"), \(about)")
+            .accessibilityLabel("Height \(height(state).map(int) ?? "none"), \(about)")
             .popover(isPresented: $showing) {
                 details(state)
                     .padding()
@@ -44,14 +46,21 @@ struct SyncStatusView: View {
         }
     }
 
-    private enum Kind { case danger, busy, off }
+    private enum Kind { case danger, busy, live, waiting, off }
+
+    private func height(_ state: WalletState) -> Int? {
+        state.view.following?.shieldedHeight ?? state.view.shieldedHeight
+    }
 
     private var dotKind: Kind {
-        !model.error.isEmpty ? .danger : model.running ? .busy : .off
+        let follow = model.state?.view.following
+        return !model.error.isEmpty ? .danger : model.running ? .busy : follow?.connected == true ? .live : follow != nil ? .waiting : .off
     }
 
     private var about: String {
-        !model.error.isEmpty ? "a problem" : model.running ? "syncing" : "not following new heights"
+        let follow = model.state?.view.following
+        return !model.error.isEmpty ? "a problem" : model.running ? "syncing"
+            : follow?.connected == true ? "following new heights" : follow != nil ? "not connected" : "not following"
     }
 
     private struct Dot: View {
@@ -60,9 +69,10 @@ struct SyncStatusView: View {
         @Environment(\.colorScheme) private var scheme
 
         var body: some View {
-            Circle()
-                .strokeBorder(color, lineWidth: 2)
-                .background(Circle().fill(kind == .off ? Color.clear : color))
+            // An image in its own colours: iOS 26 draws a bar's items through the glass, which dims a shape's colour on
+            // the Wallet screen's blue (a green dot showed near black there); an image of original rendering keeps it.
+            Image(uiImage: Self.image(color: UIColor(color), filled: kind != .off && kind != .waiting))
+                .renderingMode(.original)
                 .frame(width: 10, height: 10)
                 .opacity(kind == .busy && beat ? 0.35 : 1)
                 .animation(kind == .busy ? .easeInOut(duration: 0.6).repeatForever() : .default, value: beat)
@@ -70,10 +80,24 @@ struct SyncStatusView: View {
                 .onChange(of: kind) { beat = $0 == .busy }
         }
 
+        /// A dot of 10 points: a ring of 2 points, filled or not.
+        static func image(color: UIColor, filled: Bool) -> UIImage {
+            UIGraphicsImageRenderer(size: CGSize(width: 10, height: 10)).image { _ in
+                color.setStroke()
+                color.setFill()
+                let ring = UIBezierPath(ovalIn: CGRect(x: 1, y: 1, width: 8, height: 8))
+                ring.lineWidth = 2
+                if filled { ring.fill() }
+                ring.stroke()
+            }
+        }
+
         private var color: Color {
             switch kind {
             case .danger: return Brand.danger
-            case .busy: return Brand.warning
+            case .busy: return scheme == .dark ? .white : .black
+            case .live: return Brand.success
+            case .waiting: return Brand.warning
             case .off: return scheme == .dark ? .white : .black
             }
         }
@@ -98,7 +122,13 @@ struct SyncStatusView: View {
                 Text("Last sync \(ms(last.totals.ms)), \(bytes(last.totals.bytesUp)) up, \(bytes(last.totals.bytesDown)) down")
                     .font(.caption).foregroundStyle(.secondary)
             }
-            Text(followLine(state.followAsked)).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            if let follow = v.following {
+                Badge(text: follow.connected ? "Following new heights, files at \(follow.shieldedHeight.map(int) ?? "–")" : "Following: not connected",
+                      tone: follow.connected ? .success : .plain)
+                    .accessibilityIdentifier("status-following")
+            } else if v.socket?.state == .stopped {
+                Badge(text: "WebSocket stopped").accessibilityIdentifier("status-following")
+            }
             if !model.error.isEmpty { Message(text: model.error, place: "status") }
             HStack {
                 Button("Sync now") {
@@ -120,13 +150,6 @@ struct SyncStatusView: View {
         }
         .fixedSize(horizontal: false, vertical: true)
     }
-}
-
-/// What the following of new heights does in this version: the setting is kept, and no socket is opened.
-func followLine(_ asked: Int?) -> String {
-    guard let asked else { return "Not following new heights: the wallet syncs when it opens and at Sync now." }
-    let schedule = asked <= 1 ? "a sync at every height" : "a sync every \(int(asked)) heights"
-    return "Following new heights (\(schedule)) is set, and not built in this version: the wallet syncs when it opens and at Sync now."
 }
 
 private extension View {

@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Runs the app's UI tests (App/UmbraWalletAppUITests) on an iOS simulator.
 #
-#   scripts/ui-test.sh tests                  the UI tests, with a stand-in server in front of UPSTREAM
+#   scripts/ui-test.sh tests                  the UI tests, with a stand-in server in front of UPSTREAM (its topics'
+#                                             WebSocket relayed, made-up frames between the server's)
 #   scripts/ui-test.sh tour                   a screenshot of each screen of the fixture wallet (ScreenTour.swift)
 #
 # The stand-in (scripts/stand-in-server.mjs) listens on 127.0.0.1 only, on a free port above 10000, records the
@@ -50,7 +51,8 @@ case "$MODE" in
       if ! nc -z 127.0.0.1 "$candidate" 2>/dev/null; then PORT="$candidate"; break; fi
     done
     [[ -n "$PORT" ]] || { echo "no free port" >&2; exit 1; }
-    node "$HERE/scripts/stand-in-server.mjs" --upstream "$UPSTREAM" --port "$PORT" --log "$OUT/stand-in.jsonl" > "$OUT/stand-in.log" 2>&1 &
+    node "$HERE/scripts/stand-in-server.mjs" --upstream "$UPSTREAM" --port "$PORT" --log "$OUT/stand-in.jsonl" --topics --made-up-frames \
+      > "$OUT/stand-in.log" 2>&1 &
     STAND_IN_PID=$!
     for _ in $(seq 1 60); do curl -s -o /dev/null "http://127.0.0.1:$PORT/mod-shielded/manifest" && break; sleep 0.5; done
     setenv STAND_IN "http://127.0.0.1:$PORT"
@@ -62,6 +64,8 @@ case "$MODE" in
     done
     setenv CLOSED_PORT "$CLOSED"
     setenv NODE "${NODE:-ws://192.168.100.82:9944}"
+    # The WebSocket card's test writes its screenshots here.
+    setenv SHOTS "$OUT/shots"
     ONLY=(-only-testing:UmbraWalletAppUITests/UmbraWalletAppUITests${ONLY_TEST:+/$ONLY_TEST})
     DIAGNOSTICS=()
     ;;

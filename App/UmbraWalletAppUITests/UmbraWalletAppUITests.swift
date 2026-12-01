@@ -1,7 +1,9 @@
-// The app's UI tests on the simulator (plan 00067, phase 5): the first screen's two paths and an invalid mnemonic
-// against a stand-in server (`scripts/stand-in-server.mjs` in front of the local server, started by
-// `scripts/ui-test.sh`, whose address reaches the tests as `STAND_IN`), and each screen, a token's rows and the Send
-// form's checks on the fixture wallet (`-UmbraUITestFixture`, Debug builds only: made-up coins, no request sent).
+// The app's UI tests on the simulator (plan 00067, phases 5 and 6): the first screen's two paths and an invalid
+// mnemonic against a stand-in server (`scripts/stand-in-server.mjs` in front of the local server, started by
+// `scripts/ui-test.sh`, whose address reaches the tests as `STAND_IN`); the WebSocket's card and its sheet while the
+// wallet follows the stand-in's topics (the server's frames relayed, made-up ones between them); and each screen, a
+// token's rows and the Send form's checks on the fixture wallet (`-UmbraUITestFixture`, Debug builds only: made-up
+// coins, no request sent).
 //
 // No test wallet's words are typed here: XCUITest writes the text a test types into its log and its result bundle. The
 // phrases typed are public: the BIP-39 test phrase of zero entropy (valid) and the same with its last word changed
@@ -141,6 +143,95 @@ final class UmbraWalletAppUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["address-shielded"].waitForExistence(timeout: 5))
         XCTAssertEqual(app.staticTexts["address-shielded"].label, Self.publicPhraseAddress)
         app.buttons["Done"].tap()
+    }
+
+    // MARK: - following new heights, through the stand-in's topics
+
+    /// Scrolls the screen by short drags until `element` is in the middle of it: a button at the foot of a list can be
+    /// in view and still under the Receive and Send bar or the tab bar, where a tap would not reach it.
+    private func centre(_ app: XCUIApplication, _ element: XCUIElement) {
+        let height = app.frame.height
+        for _ in 0..<16 {
+            guard element.exists else {
+                app.swipeUp()
+                continue
+            }
+            let y = element.frame.midY
+            if y > height * 0.3 && y < height * 0.65 { return }
+            let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.55))
+            let end = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: y >= height * 0.65 ? 0.35 : 0.75))
+            start.press(forDuration: 0.05, thenDragTo: end)
+        }
+    }
+
+    /// A screenshot to the folder `SHOTS` names, when it is set: what the card and its sheet look like.
+    private func shot(_ name: String) throws {
+        guard let folder = ProcessInfo.processInfo.environment["SHOTS"] else { return }
+        let shots = URL(fileURLWithPath: folder, isDirectory: true)
+        try FileManager.default.createDirectory(at: shots, withIntermediateDirectories: true)
+        Thread.sleep(forTimeInterval: 0.6)
+        try XCUIScreen.main.screenshot().pngRepresentation.write(to: shots.appendingPathComponent("\(name).png"))
+    }
+
+    /// The WebSocket's card while the wallet follows: connected, the heights received with what became of each frame
+    /// (the stand-in's made-up frames among them: a frame again, text that is not JSON, another module's topic, a type
+    /// the wallet does not know, a height 1,000 ahead), the sheet of every frame, Stop WebSocket and Resync.
+    func testWebSocketCard() throws {
+        let app = launch(fixture: false)
+        try useStandIn(app)
+        app.buttons["restore-wallet"].tap()
+        let field = app.textViews["mnemonic-field"]
+        XCTAssertTrue(field.waitForExistence(timeout: 5))
+        field.tap()
+        field.typeText(Self.publicPhrase)
+        app.buttons["open-wallet"].tap()
+        waitForSynced(app)
+        tab(app, "Details")
+        let state = app.staticTexts["socket-state"]
+        reveal(app, state)
+        XCTAssertTrue(state.waitForExistence(timeout: 30))
+        wait(for: [expectation(for: NSPredicate(format: "label == 'Connected'"), evaluatedWith: state)], timeout: 60)
+        XCTAssertTrue(app.staticTexts["socket-frames"].exists)
+        XCTAssertTrue(app.staticTexts["socket-heights"].label.hasPrefix("shielded "), app.staticTexts["socket-heights"].label)
+        try shot("socket-card-top")
+        // Enough frames for the card to list 4 and send the rest to its sheet: the server's and the stand-in's.
+        let all = app.buttons["socket-all-frames"]
+        for _ in 0..<12 where !(all.exists && all.isHittable) {
+            Thread.sleep(forTimeInterval: 5)
+            reveal(app, all)
+        }
+        XCTAssertTrue(all.waitForExistence(timeout: 60))
+        centre(app, all)
+        let rows = app.descendants(matching: .any).matching(identifier: "frame-row")
+        XCTAssertGreaterThanOrEqual(rows.count, 4)
+        try shot("socket-card")
+        // The sheet: every frame the log keeps, newest first, with what became of them.
+        all.tap()
+        let count = app.staticTexts["frames-count"]
+        XCTAssertTrue(count.waitForExistence(timeout: 5))
+        XCTAssertTrue(count.label.hasPrefix("The last "), count.label)
+        XCTAssertTrue(count.label.hasSuffix("The log keeps 50."), count.label)
+        let outcomes = app.descendants(matching: .any).matching(identifier: "frame-row").allElementsBoundByIndex.map(\.label).joined(separator: " | ")
+        XCTAssertTrue(outcomes.contains("applied") || outcomes.contains("already held"), outcomes)
+        XCTAssertTrue(outcomes.contains("unreadable") || outcomes.contains("note") || outcomes.contains("not a topic of this wallet"), outcomes)
+        try shot("socket-frames")
+        app.buttons["Done"].tap()
+        XCTAssertTrue(count.waitForNonExistence(timeout: 10), "the sheet closes")
+        // Stop WebSocket: stopped, and Resync offered; Resync syncs, then opens it again.
+        let stop = app.buttons["socket-stop"]
+        centre(app, stop)
+        stop.tap()
+        let resync = app.buttons["socket-resync"]
+        XCTAssertTrue(resync.waitForExistence(timeout: 10))
+        // The card's header, scrolled back into view (a list draws only the rows in view).
+        for _ in 0..<8 where !(state.exists && state.isHittable) { app.swipeDown() }
+        wait(for: [expectation(for: NSPredicate(format: "label == 'Stopped'"), evaluatedWith: state)], timeout: 10)
+        try shot("socket-stopped")
+        centre(app, resync)
+        resync.tap()
+        XCTAssertTrue(stop.waitForExistence(timeout: Self.syncTimeout), "the socket opens again after the sync")
+        for _ in 0..<8 where !(state.exists && state.isHittable) { app.swipeDown() }
+        wait(for: [expectation(for: NSPredicate(format: "label == 'Connected'"), evaluatedWith: state)], timeout: 60)
     }
 
     // MARK: - Config's tests of the three addresses
@@ -287,6 +378,25 @@ final class UmbraWalletAppUITests: XCTestCase {
         f.clearText()
         f.tap()
         f.typeText(text)
+    }
+
+    /// The banner of coins seen and not fetched while following with a sync every 5 heights (the fixture's made-up
+    /// following: 2 heights received since the last sync), and the status while following.
+    func testPendingBannerWhileFollowing() {
+        let app = XCUIApplication()
+        app.launchArguments = ["-UmbraUITestReset", "-UmbraUITestFixture", "-UmbraUITestFixtureFollowing"]
+        app.launch()
+        let when = app.staticTexts["pending-when"]
+        XCTAssertTrue(when.waitForExistence(timeout: 20))
+        XCTAssertEqual(when.label, "Seen on the chain; its amount arrives with the next fetch, in 3 blocks.")
+        XCTAssertTrue(app.staticTexts["1 new coin not fetched yet"].exists)
+        let status = app.buttons["sync-status"]
+        XCTAssertTrue(status.label.hasPrefix("Height 3,652,802"), status.label)
+        XCTAssertTrue(status.label.hasSuffix("following new heights"), status.label)
+        status.tap()
+        let following = app.staticTexts["status-following"]
+        XCTAssertTrue(following.waitForExistence(timeout: 5))
+        XCTAssertEqual(following.label, "Following new heights, files at 3,652,802")
     }
 
     /// The Send form's checks, the review's coins and change, and Send now disabled.

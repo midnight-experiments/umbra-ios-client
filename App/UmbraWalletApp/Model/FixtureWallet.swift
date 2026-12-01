@@ -4,7 +4,10 @@
 //
 // Its keys are those of the BIP-39 test phrase of 32 zero bytes of entropy ("abandon … art", published in the BIP-39
 // test vectors, not a secret), so its addresses are real addresses of that phrase; everything else (positions,
-// commitments, values, heights, requests) is invented, and no request is sent.
+// commitments, values, heights, requests) is invented, and no request is sent. It does not follow new heights: no
+// socket is opened for it. Launched with `-UmbraUITestFixtureFollowing` too, it shows a made-up following instead (a
+// socket's record connected with a sync every 5 heights, 2 of them received since the last, and one coin seen and not
+// fetched), for the pending banner's "in N blocks" and the status while following.
 
 #if DEBUG
 import Foundation
@@ -23,6 +26,8 @@ final class FixtureWallet: OpenWallet {
     private var reports: [SyncReport] = []
     private var forgotten = false
     private var measurements: [ScanMeasurement] = []
+    /// Whether it shows the made-up following (`-UmbraUITestFixtureFollowing`).
+    private let following = ProcessInfo.processInfo.arguments.contains("-UmbraUITestFixtureFollowing")
 
     init(server: String, options: WalletOptions) throws {
         self.server = server
@@ -106,7 +111,7 @@ final class FixtureWallet: OpenWallet {
                           log: ["Fixture wallet of the UI tests: these figures are made up, and no request was sent."], error: nil)
     }
 
-    func currentState(followAsked: Int?) throws -> WalletState {
+    func currentState(version: Int) throws -> WalletState {
         let coins = self.coins
         var balances: [(type: String, value: String)] = []
         for c in coins where !c.spent {
@@ -139,8 +144,40 @@ final class FixtureWallet: OpenWallet {
             ] : [],
             held: [("shielded: commitments file", synced ? 2_739_528 : 0), ("dust: spend entries", synced ? 7_128_000 : 0)],
             padding: options.sync.padding.rawValue)
-        return WalletState(view: view, reports: reports, synced: synced, scanner: "cpu (fixture)", scanMeasurements: measurements,
-                           followAsked: followAsked)
+        guard following, synced else {
+            return WalletState(view: view, reports: reports, synced: synced, scanner: "cpu (fixture)", scanMeasurements: measurements,
+                               version: version)
+        }
+        return WalletState(view: followingView(view), reports: reports, synced: synced, scanner: "cpu (fixture)", scanMeasurements: measurements,
+                           version: version)
+    }
+
+    /// The view with a made-up following: connected, a sync every 5 heights, 2 heights received since the last, and one
+    /// coin seen in a height's entries and not fetched yet.
+    private func followingView(_ v: WalletView) -> WalletView {
+        let at = isoString(milliseconds: currentMilliseconds())
+        func message(_ topic: String, _ height: Int, _ entries: [(String, Int)], _ outcome: SocketOutcome) -> SocketMessageView {
+            SocketMessageView(topic: topic, height: height, entries: entries, outcome: outcome)
+        }
+        let h = Self.height
+        let log = [
+            SocketFrameView(at: at, type: "subscribed", bytes: 101, height: nil, messages: []),
+            SocketFrameView(at: at, type: "height", bytes: 446, height: h + 1, messages: [
+                message("mod-shielded.generations", h + 1, [("commitments", 72), ("nullifiers", 0)], .applied),
+                message("mod-dust.generations", h + 1, [("first-coins", 0), ("first-coins-changes", 0), ("spends", 0)], .applied),
+            ]),
+            SocketFrameView(at: at, type: "height", bytes: 360, height: h + 2, messages: [
+                message("mod-shielded.generations", h + 2, [("commitments", 36), ("nullifiers", 7)], .applied),
+                message("mod-dust.generations", h + 2, [("first-coins", 0), ("first-coins-changes", 0), ("spends", 0)], .applied),
+            ]),
+        ]
+        let socket = SocketView(url: "ws://127.0.0.1:10540", state: .connected, since: at, topics: ["mod-shielded.generations", "mod-dust.generations"],
+                                frames: 2, bytes: 907, gaps: 0, shieldedHeight: h + 2, dustHeight: h + 2, everyHeights: 5, sinceSync: 2, log: log,
+                                lastFrame: "{\"type\":\"height\",\"height\":\"\(h + 3)\",\"messages\":[…]} (made up)")
+        return WalletView(walletId: v.walletId, server: v.server, network: v.network, addresses: v.addresses, genesis: v.genesis, shieldedHeight: v.shieldedHeight,
+                          shieldedBlockTime: v.shieldedBlockTime, entries: v.entries + 3, coins: v.coins, balances: v.balances, pending: 1, dust: v.dust,
+                          parameters: v.parameters, prover: v.prover, node: v.node, feeReady: v.feeReady, tables: v.tables, held: v.held, padding: v.padding,
+                          following: FollowingStatus(connected: true, shieldedHeight: h + 2, dustHeight: h + 2, frames: 2, gaps: 0), socket: socket)
     }
 
     func syncNow(progress: (@Sendable ([PhaseCost]) -> Void)?) async -> SyncReport {

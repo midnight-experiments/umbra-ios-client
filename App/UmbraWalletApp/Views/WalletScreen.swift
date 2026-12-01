@@ -1,8 +1,9 @@
 // The Wallet screen, on the brand's blue. With no wallet open, the first screen: Create new wallet and Restore wallet
 // one over the other, Restore's field with OK and Back, and the server's line at the foot. With a wallet open, as the
-// web wallet's Wallet tab (`walletTab` in `src/ui/main.ts`), in its order: the coins seen and not fetched, a new
-// wallet's 24 words (shown once), the Dust total with its chains on a tap, a problem or a notice, and one row a
-// shielded token with its coins on a tap, a coin's details on a tap, and "Read where coins were spent".
+// web wallet's Wallet tab (`walletTab` in `src/ui/main.ts`), in its order: the coins seen and not fetched (with, while
+// following with a sync every N heights, in how many blocks the fetch is due), a new wallet's 24 words (shown once),
+// the Dust total with its chains on a tap, a problem or a notice, and one row a shielded token with its coins on a
+// tap, a coin's details on a tap, and "Read where coins were spent".
 
 import SwiftUI
 import UmbraWallet
@@ -31,8 +32,8 @@ struct WalletScreen: View {
     private func walletSections(_ s: WalletState) -> some View {
         let v = s.view
         let row = Color.white.opacity(0.1)
-        if v.pending + (v.dust?.pending ?? 0) > 0 {
-            PendingBanner(coins: v.pending, dust: v.dust?.pending ?? 0).listRowBackground(Color.white.opacity(0.16))
+        if let banner = PendingBanner(coins: v.pending, dust: v.dust?.pending ?? 0, socket: v.socket) {
+            banner.listRowBackground(Color.white.opacity(0.16))
         }
         if !model.newWords.isEmpty {
             NewWordsSection().listRowBackground(Color.white.opacity(0.16))
@@ -178,6 +179,24 @@ struct PendingBanner: View {
     @EnvironmentObject var model: AppModel
     let coins: Int
     let dust: Int
+    /// While following with a sync every N heights: in how many heights the next fetch is due.
+    let left: Int?
+
+    /// Nil when there is nothing to announce: no coin waits, or the wallet follows with a sync at every height (the next
+    /// block fetches them).
+    init?(coins: Int, dust: Int, socket: SocketView?) {
+        if coins + dust == 0 { return nil }
+        let following = socket.map { $0.state != .stopped } ?? false
+        if following, let socket, socket.everyHeights <= 1 { return nil }
+        self.coins = coins
+        self.dust = dust
+        left = following ? socket.map { Swift.max(0, $0.everyHeights - $0.sinceSync) } : nil
+    }
+
+    private var when: String {
+        guard let left else { return "" }
+        return left <= 1 ? ", at the next block" : ", in \(plural(left, "block"))"
+    }
 
     var body: some View {
         Section {
@@ -185,7 +204,8 @@ struct PendingBanner: View {
                 let what = [coins > 0 ? plural(coins, "new coin") : "", dust > 0 ? plural(dust, "new Dust coin") : ""].filter { !$0.isEmpty }
                     .joined(separator: " and ")
                 Text("\(what) not fetched yet").font(.headline)
-                Text("Seen on the chain; \(coins + dust == 1 ? "its amount arrives" : "their amounts arrive") with the next fetch.").font(.footnote)
+                Text("Seen on the chain; \(coins + dust == 1 ? "its amount arrives" : "their amounts arrive") with the next fetch\(when).").font(.footnote)
+                    .accessibilityIdentifier("pending-when")
                 Button(model.running ? "Syncing…" : "Sync now") { Task { await model.sync() } }
                     .buttonStyle(.borderedProminent).tint(.white).foregroundStyle(Brand.blue)
                     .disabled(model.running)

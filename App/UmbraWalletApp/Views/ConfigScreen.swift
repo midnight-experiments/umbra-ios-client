@@ -131,7 +131,7 @@ struct ConfigScreen: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
             .accessibilityIdentifier("persist-switch")
-            VStack(alignment: .leading, spacing: 6) {
+            VStack(alignment: .leading, spacing: 12) {
                 Toggle("Follow new heights", isOn: $model.draft.follow)
                     .accessibilityIdentifier("follow-switch")
                 Stepper(value: $model.draft.every, in: 0...1000) {
@@ -139,8 +139,8 @@ struct ConfigScreen: View {
                 }
                 .disabled(!model.draft.follow)
                 Text("0 syncs at every new height, so a coin shows as soon as its block does. Each sync makes its PIR calls whatever the height "
-                     + "brought: a longer interval uploads less and shows new coins later. This version keeps the setting and does not follow yet: "
-                     + "the wallet syncs when it opens, on coming back after a minute, and at Sync now.")
+                     + "brought: a longer interval uploads less and shows new coins later. The WebSocket closes when the app leaves the foreground; on "
+                     + "return the wallet syncs, then opens it again.")
                     .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
             .padding(.vertical, 4)

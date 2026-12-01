@@ -1,8 +1,9 @@
 // The Details screen, light: what the syncs did and cost, as the web wallet's Details tab (`detailsTab` in
 // `src/ui/main.ts`), in its order: the last sync phase by phase (or the phases of the sync running), its log and every
 // request the server received; the sizes of the tables and of what is held on the device; a measurement of the scan;
-// the ledger parameters of the last sync; the earlier syncs (the wallet keeps 60). The WebSocket's card comes with the
-// following of new heights (phase 6), and the transfers sent with sending (phase 8).
+// the ledger parameters of the last sync; the earlier syncs (the wallet keeps 60). The WebSocket's card
+// (`SocketCard.swift`) comes between the last sync and the sizes, as the web wallet's; the transfers sent come with
+// sending (phase 8 of the plan).
 
 import SwiftUI
 import UmbraClient
@@ -15,6 +16,7 @@ struct DetailsScreen: View {
         List {
             if let s = model.state {
                 lastSync(s)
+                SocketCard(socket: s.view.socket)
                 sizes(s)
                 scan(s)
                 if let p = s.view.parameters { parameters(p) }

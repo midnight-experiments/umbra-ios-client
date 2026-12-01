@@ -1,9 +1,11 @@
 #!/usr/bin/env bash
-# The shielded sync's failure cases against a stand-in server (scripts/stand-in-server.mjs) in front of a real one:
-# a wallet synced once into a storage folder, then synced again while the stand-in changes one thing. For each case:
-# the report names the reason, and what the wallet holds is unchanged, in memory (the view written right after the
-# failed sync) and in storage (the folder's bytes, and the view a new process reads from it). Also the 412 met once,
-# which the sync gets past by reading the manifest again.
+# The sync's failure cases, shielded and Dust, against a stand-in server (scripts/stand-in-server.mjs) in front of a real
+# one: a wallet synced once into a storage folder, then synced again while the stand-in changes one thing. For each
+# case: the report names the reason, and what the wallet holds, both halves, is unchanged, in memory (the view written
+# right after the failed sync) and in storage (the folder's bytes, and the view a new process reads from it). Every
+# view values the Dust at one time (`--at`, the time the script started), so two views of one state are equal. Among
+# the cases, the Dust routes alone gone: the shielded half syncs and saves, then the Dust sync fails, and both halves
+# go back. Also the 412 met once, which the sync gets past by reading the manifest again.
 #
 #   NAME=PSS_MNEMONIC_A OUT=<folder> PORT=<free port above 10000> SERVER=http://127.0.0.1:10540 scripts/failure-cases.sh
 #
@@ -31,7 +33,8 @@ start() { # label stand-in-options…
 stop() { [[ -n "$STAND_IN" ]] && { kill "$STAND_IN" 2>/dev/null; wait "$STAND_IN" 2>/dev/null; }; STAND_IN=""; }
 trap stop EXIT
 digest() { (cd "$STORE" && find . -type f | sort | xargs shasum -a 256 | shasum -a 256 | cut -c1-16); }
-sync() { "$BIN" --no-dust --server "$URL" --env "$NAME" --storage "$STORE" "$@"; }
+AT="$(node -e 'console.log(new Date().toISOString())')"
+sync() { "$BIN" --server "$URL" --env "$NAME" --storage "$STORE" --at "$AT" "$@"; }
 FAILED=0
 
 # The wallet's state before the cases: one sync through a stand-in that pins the latest manifests and holds back the
@@ -39,7 +42,7 @@ FAILED=0
 start initial --pin --hold-back-nullifiers 60
 sync --out "$OUT/initial.json" > "$OUT/initial.log" 2>&1 || { echo "the initial sync failed"; cat "$OUT/initial.log"; exit 1; }
 stop
-echo "initial sync: $(grep -E '^shielded at height' "$OUT/initial.log")"
+echo "initial sync: $(grep -E '^shielded at height' "$OUT/initial.log"); $(grep -E '^dust at height' "$OUT/initial.log")"
 
 # One case: the stand-in's options, then whether the sync must fail (fails) or get past it (passes).
 case_run() { # label expect stand-in-options…
@@ -71,6 +74,7 @@ case_run wrong-genesis fails --manifest-genesis 11111111111111111111111111111111
 case_run 412-always fails --fail-file nullifiers --fail-times 1000
 case_run gone-mid-sync fails --gone-after 1
 case_run gone-port fails
+case_run dust-gone fails --gone-path /mod-dust/
 
 # A height out of the window: the stand-in pins the latest manifest, the wallet waits until that height has left the
 # real server's window of 20 heights, then syncs: the server refuses the pinned height.

@@ -12,10 +12,11 @@ The iOS shell of the IPIR+SP client: a Swift package over the static libraries a
 | `scripts/vendor-umbradb-vectors.sh` | copies those vectors from a commit of an UmbraDB clone, without the server's own (`table-follow/`, `answer-at-a-height/`) |
 | `Sources/UmbraClient/` | UmbraDB's private-sync client library in Swift, ported from its TypeScript: the table layer (profile, shapes, placement, cells, capacity, the manifest, calls, refusals, routes, changes), the record formats (shielded, Dust spends and first coins, the date map, LEB128), the Merkle paths with the tree hash given by the caller, the IPIR+SP sizes and the masks file. It depends on nothing else in the package |
 | `Tests/UmbraClientTests/` | one XCTest file a vector folder, run on macOS (`scripts/test-client.sh`) |
-| `Sources/UmbraWallet/` | the wallet, ported from the web wallet's `src/` (`umbra-web-client`): HTTP and its meter, the PIR reader and its padding, storage, the scan over the CPU's cores, the shielded sync, the Dust sync, the wallet and its view |
+| `Sources/UmbraWallet/` | the wallet, ported from the web wallet's `src/` (`umbra-web-client`): HTTP and its meter, the PIR reader and its padding, storage, the scan over the CPU's cores, the shielded sync, the Dust sync, the following of new heights over a WebSocket (`Follow.swift`), the wallet and its view |
 | `Sources/umbra-sync/` | the macOS command line: one sync of a wallet, its reading written as the web wallet's `scripts/headless-sync.ts` writes it |
-| `Tests/UmbraWalletTests/` | the web wallet's tests ported case for case (`shielded`, `padding`, `pir`, `dust`), the vectors that need the ledger's functions (Dust first coins, commitment and generation paths, the walk and the check of the chains), the requests, the stores and the journal a failed sync rolls back |
-| `scripts/stand-in-server.mjs`, `compare-web-wallet.*`, `dust-value-at.mts`, `failure-cases.sh` | the tools that compare `umbra-sync` with the web wallet against a real server, and its failure cases |
+| `Tests/UmbraWalletTests/` | the web wallet's tests ported case for case (`shielded`, `padding`, `pir`, `dust`), the vectors that need the ledger's functions (Dust first coins, commitment and generation paths, the walk and the check of the chains), the requests, the stores and the journal a failed sync rolls back; the following of new heights against the web wallet's own answer (`FollowTests`, `Fixtures/follow-web-wallet.json`) and against a real server (`FollowLiveTests`) |
+| `scripts/stand-in-server.mjs`, `compare-web-wallet.*`, `dust-value-at.mts`, `failure-cases.sh` | the tools that compare `umbra-sync` with the web wallet against a real server, and its failure cases; the stand-in also relays the topics' WebSocket, with made-up frames between the server's (`--topics --made-up-frames`) |
+| `scripts/follow-web-wallet.mts` | drives the web wallet's own `Follow` with made-up frames through a stand-in socket and writes what it showed after each step, for `FollowTests` to replay |
 | `App/project.yml` | the iOS app "UmbraDB PIR Wallet" and its UI tests, generated with XcodeGen into `App/UmbraWalletApp.xcodeproj` (not committed) |
 | `App/UmbraWalletApp/` | the app: its model (an actor that owns the wallet), the Keychain store, the configuration, and the web wallet's screens in SwiftUI |
 | `App/UmbraWalletAppUITests/` | the UI tests (against a stand-in server, and with a fixture wallet), and a screenshot tour of the fixture wallet |
@@ -97,6 +98,39 @@ equal the web wallet's at one height and at two. A failed sync, the Dust half fa
 included, leaves storage byte for byte as it was. Not measured: a phone, a first sync with a start date, and a wallet
 with a Night spent or a chain that moved between two syncs (neither test wallet has one).
 
+### Following new heights
+
+`Follow.swift` ports the web wallet's `Follow`: one WebSocket to the server (`ws://` for `http://`), subscribed to
+`mod-shielded.generations` and `mod-dust.generations`. Each height's message is appended to the files held, in place,
+only when it is the next height of the files (one at or below them is already held; one past the next is a gap, left
+to the next sync), and compared with the wallet's keys on the device: a new output of the wallet's becomes a
+candidate, a spend of one of its coins shows at once. The PIR calls stay on a schedule fixed in advance, whatever the
+messages brought: a sync when the subscription is taken, and every N heights (0 or 1: every height). Messages that
+arrive during a sync wait for its end and are then taken by the same rule; after a sync that failed they are dropped
+and the next sync catches up. A closed socket opens again 3 seconds later, and nothing is replayed. The socket's
+record keeps its state, its counts and the last 50 frames, each message's entry sizes and what became of it. Nothing
+is saved beside a sync: the next sync reads the files from the counts held and saves them.
+
+The wallet is not an actor: a follower and its wallet are driven from their owner's actor (the app's model), which
+runs the syncs the follower asks for and tells it of each. A frame whose messages break the topic's schema is
+unreadable and counted as a gap, where the web wallet would throw part way through it.
+
+`FollowTests` replays the web wallet's own answer: `scripts/follow-web-wallet.mts` drives the web wallet's `Follow`
+in Node with made-up frames through a stand-in socket (and its fetch held, failed, or let through to a real server
+for the one sync that passes), and writes what it showed after each of 53 steps in 7 cases: frames in order (a coin's
+entry, a spend's nullifier entry, a Dust first coin, a change-log entry, a spend chunk), a height already held, an
+unreadable frame, a skipped height, a topic of another module, a spend chunk that does not start at the next entry,
+frames during a sync that fails and during one that passes, a sync every height and every 3 heights, Stop and a new
+follow, the server closing the socket. Every step is equal in Swift. `FollowLiveTests` follows a real server through
+the system's WebSocket when `UMBRA_FOLLOW_SERVER` names it, and checks that a sync after three applied heights passes
+(the files the messages extended hash to the manifest's etag).
+
+```sh
+cd <web wallet clone> && node --import tsx <this repository>/scripts/follow-web-wallet.mts <web wallet clone> http://127.0.0.1:10540 \
+  <this repository>/Tests/UmbraWalletTests/Fixtures/follow-web-wallet.json
+UMBRA_FOLLOW_SERVER=http://127.0.0.1:10540 swift test --filter FollowLiveTests
+```
+
 ## The app: UmbraDB PIR Wallet
 
 `App/` is the iOS app over `UmbraWallet`: the web wallet's screens ([umbra-web-client](https://github.com/midnight-experiments/umbra-web-client),
@@ -111,20 +145,28 @@ new. Remove key deletes the Keychain entry and returns to the first screen; Forg
   a coin's position, spend, path and commitment on a tap; "Read where coins were spent"; Receive (the three addresses,
   each with Copy) and Send.
 - **Details** (light): the last sync phase by phase (requests, PIR calls, bytes up and down, time), every request the
-  server received, the tables' sizes and what is held, a measurement of the scan, the ledger parameters, the earlier
-  syncs (the last 60 are kept).
+  server received; the WebSocket: its state and since when, its address and topics, the heights received, the
+  characters received, the heights the files are at, the gaps, the schedule, the last 4 frames with what became of
+  each and a sheet of all 50, Stop WebSocket and Resync; the tables' sizes and what is held, a measurement of the
+  scan, the ledger parameters, the earlier syncs (the last 60 are kept).
 - **Config** (dark): the UmbraDB server, the proof server and the node, each with a Test that asks the address as typed
   whether it answers (and sends nothing of the wallet); the network and the genesis expected; the start date, the
   padding of the PIR calls, keeping synced data, the following of new heights; Save and sync, Defaults, Remove key,
   Forget synced data.
-- **The status at the top of every screen**: a dot and the height; a tap shows the last sync, the following, Sync now
-  and Details.
+- **The status at the top of every screen**: a dot (green while new heights arrive) and the height the files are at;
+  a tap shows the last sync, the following, Sync now and Details.
 
-Not built yet: **following new heights** (the setting is kept and no socket is opened; the wallet syncs when it opens,
-when it comes back to the foreground a minute or more after its last sync, at Save and sync and at Sync now), and
-**sending** (the Send sheet checks the token, the address and the amount, and shows the coins the transfer would spend
-and the change; Send now cannot be pressed and says so; nothing is proved, signed or submitted). Unshielded tokens are
-not read. While the app is not active a plain cover hides the screen, so the system's snapshot of it never shows words.
+**Following new heights** (on by default, a sync at every height; Config sets the interval): once a wallet has synced,
+the app opens the WebSocket and each new height's public entries arrive on it; a coin of the wallet's in them is a
+candidate at once, and its amount comes with the next scheduled sync. With an interval above 1, the Wallet screen
+counts the coins seen and not fetched and says in how many blocks the fetch is due. The socket closes when the app
+leaves the foreground; on return the wallet syncs, then opens it again. Stop WebSocket closes it until Resync, which
+syncs what is missing by byte ranges and opens it again.
+
+Not built yet: **sending** (the Send sheet checks the token, the address and the amount, and shows the coins the
+transfer would spend and the change; Send now cannot be pressed and says so; nothing is proved, signed or submitted).
+Unshielded tokens are not read. While the app is not active a plain cover hides the screen, so the system's snapshot
+of it never shows words.
 
 ### Run it
 
@@ -156,8 +198,10 @@ SIMULATOR=<UDID of a booted simulator> scripts/ui-test.sh tests
 ```
 
 It builds the app and its tests once (`build-for-testing`), starts `scripts/stand-in-server.mjs` on a free port above
-10000 in front of the server (`UPSTREAM`, default `http://127.0.0.1:10540`; it only reads from it and records every
-request it received), and runs six tests:
+10000 in front of the server (`UPSTREAM`, default `http://127.0.0.1:10540`; it only reads from it, records every
+request it received, relays the topics' WebSocket and sends a made-up frame after each height's: the same frame again,
+text that is not JSON, a topic of no wallet's module, a type the wallet does not know, a height 1,000 ahead; none
+appends a byte to a wallet's files), and runs eight tests:
 
 | Test | What it checks |
 |---|---|
@@ -167,6 +211,8 @@ request it received), and runs six tests:
 | `testTokenRows` | the fixture wallet: a token's balance and counts, its coins, a coin's position, path and spend height, the Dust chains |
 | `testSendForm` | the fixture wallet: each refusal of the form in the web wallet's words (no address, not an address, another kind of address, the wallet's own, a bad amount, more than can be sent, a coin waiting for a sync), Max, the review's coins and change, Send now disabled |
 | `testAddressTests` | Config's three Tests against the server, the proof server and the node (`NODE`, default the Preprod node), and against a port where nothing listens |
+| `testWebSocketCard` | through the stand-in: the public test phrase follows its topics; the WebSocket card (Connected, the heights, the last 4 frames), the sheet of every frame with what became of each (applied, already held, unreadable, another topic, a gap), Stop WebSocket, and Resync connecting again; its screenshots go to `OUT/shots/` |
+| `testPendingBannerWhileFollowing` | the fixture wallet with a made-up following (`-UmbraUITestFixtureFollowing`): "1 new coin not fetched yet", due "in 3 blocks", and the status "Following new heights, files at …" |
 
 The **fixture wallet** (`-UmbraUITestFixture`, Debug builds only) opens with the keys of the public BIP-39 test phrase
 and shows made-up coins, chains and a made-up sync report; it sends no request. It exists because a token's rows and
@@ -180,7 +226,7 @@ only) deletes the Keychain entry, the configuration and the stored data at launc
 
 Wallet A of the plan's tests (its addresses, coins and balances are public chain data) on the "iPhone 17" simulator,
 iOS 26.3, Release build, against the local Preprod server on 2026-12-01; the new wallet's words are those of a wallet made
-for the screenshot and thrown away.
+for the screenshot and thrown away. The following (20 to 25) is wallet B's, the same day.
 
 | | | |
 |---|---|---|
@@ -196,8 +242,12 @@ for the screenshot and thrown away.
 | Config: the addresses, two of them tested | Config: padding, keeping synced data, following | Config: this wallet, Remove key, Forget synced data |
 | <img src="docs/app/16-receive.png" width="230" alt="Receive: the addresses with Copy"> | <img src="docs/app/17-send-form.png" width="230" alt="Send: the form refusing more than can be sent"> | <img src="docs/app/18-send-review.png" width="230" alt="Send: the review, its coin and change, Send now disabled"> |
 | Receive: the addresses with Copy | Send: the form refusing more than can be sent | Send: the review, its coin and change, Send now disabled |
-| <img src="docs/app/19-second-launch.png" width="230" alt="The second launch's incremental sync in Details"> |  |  |
-| The second launch's incremental sync in Details |  |  |
+| <img src="docs/app/19-second-launch.png" width="230" alt="The second launch's incremental sync in Details"> | <img src="docs/app/20-following-status.png" width="230" alt="Wallet B following: the status, a following sync"> | <img src="docs/app/21-websocket-card.png" width="230" alt="The WebSocket card: connected, a sync every 5 blocks"> |
+| The second launch's incremental sync in Details | Wallet B following: the status, a following sync | The WebSocket card: connected, a sync every 5 blocks |
+| <img src="docs/app/22-websocket-frames.png" width="230" alt="The card's last 4 frames, applied"> | <img src="docs/app/23-websocket-sheet.png" width="230" alt="The sheet of every frame"> | <img src="docs/app/24-websocket-stopped.png" width="230" alt="Stop WebSocket: stopped, Resync"> |
+| The card's last 4 frames, applied | The sheet of every frame | Stop WebSocket: stopped, Resync |
+| <img src="docs/app/25-syncs-after-return.png" width="230" alt="Back from the background: a sync, then the socket"> | <img src="docs/app/26-pending-banner-fixture.png" width="230" alt="The banner of a coin seen and not fetched, due in 3 blocks (the fixture wallet's made-up following)"> |  |
+| Back from the background: a sync, then the socket | The banner of a coin seen and not fetched, due in 3 blocks (the fixture wallet's made-up following) |  |
 
 ### What was measured
 
@@ -216,7 +266,13 @@ Preprod server:
 - **Remove key**: the app's row in the simulator's Keychain database (protection class `aku`, this device only, not
   synchronized, written at the open) went from 1 to 0; a launch after it showed the first screen and opened nothing;
   the synced data stayed until Forget synced data.
-- **The UI tests**: 6 of 6 passed (`scripts/ui-test.sh tests`), and the fixture wallet's screen tour.
+- **Following new heights**, wallet B, 05:03 to 05:11 UTC: with a sync at every height, 20 heights in two minutes, 0
+  gaps, one sync a frame (151 to 315 ms, 5 PIR calls, 251.3 kB up, 50 to 98 kB down; the files come by the socket,
+  so a following sync reads none); most frames find their height already held, because each sync reads a manifest
+  that already holds the next height. With a sync every 5 heights, 16 heights, 0 gaps, 27 of 32 messages applied,
+  4 syncs where every height took 17. Stop WebSocket left no connection to the server; Resync synced and connected
+  again; leaving the foreground closed the socket, and the return synced (209 ms, 98.3 kB down) and connected again.
+- **The UI tests**: 8 of 8 passed (`scripts/ui-test.sh tests`), and the fixture wallet's screen tour.
 - **The app's size**, Release, arm64, with the Rust library linked: 5.59 MB for a device (3.08 MB with its symbols
   stripped), 5.60 MB for the simulator (3.09 MB stripped).
 - **No secret outside the Keychain**: after the syncs, neither test wallet's words (a whole mnemonic, or three of its
@@ -224,8 +280,10 @@ Preprod server:
   bytes the encryption and Dust secret keys are made from) were found in the app's container, the simulator's data,
   the device log or the UI tests' result bundles.
 
-Not measured: a phone (the plan's phase 7), following new heights (phase 6) and sending (phase 8); a wallet opened from
-a Zswap seed in the app (the library's derivation from a seed is tested on the Mac); the app's memory.
+Not measured: a phone (the plan's phase 7) and sending (phase 8); a coin arriving while the app follows (a coin sent
+to a test wallet from the web wallet, which shows in the app within two heights, is left to whoever runs it: nothing is
+sent by these tests); the background entered during a sync; a wallet opened from a Zswap seed in the app (the
+library's derivation from a seed is tested on the Mac); the app's memory.
 
 ## Build and test
 

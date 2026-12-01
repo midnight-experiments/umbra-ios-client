@@ -1,5 +1,6 @@
 // The Config screen, dark: as the web wallet's Config tab (`configTab` in `src/ui/main.ts`), in its order: the three
-// addresses first, each with Test (the address as typed, saved or not); the network and the genesis expected; the
+// addresses first, each with Test (the address as typed, saved or not), the UmbraDB server's with the two Preprod servers
+// a tap puts in its field (the public one, the default, and this Mac's); the network and the genesis expected; the
 // start date, the padding of the PIR calls, keeping synced data, the following of new heights and its interval; Save
 // (and sync, with a wallet open) and Defaults; and for an open wallet, Remove key and Forget synced data.
 //
@@ -29,15 +30,43 @@ struct ConfigScreen: View {
 
     private var addresses: some View {
         Section {
+            preprodServers
             address(.server, "UmbraDB server (base URL)", text: $model.draft.server,
                     hint: "The private-sync server the wallet syncs from. On the simulator, 127.0.0.1 is this Mac.")
             address(.prover, "Proof server (base URL)", text: $model.draft.prover,
-                    hint: "A transfer's proofs are made from the coins' secret keys: the proof server must be your own. Sending is not built in this version.")
+                    hint: "Not used: this version of the app does not send, so only Test reaches this address. A transfer's proofs are made from "
+                        + "the coins' secret keys, so a proof server must be your own. Empty: none.")
             address(.node, "Node (WebSocket URL)", text: $model.draft.node,
-                    hint: "Where a transfer would be submitted, and a second reading of the root it states. Empty: no node.")
+                    hint: "Where a transfer would be submitted, and a second reading of the root it states; this version submits nothing, so "
+                        + "only Test reaches it. Empty: no node.")
         } header: {
             header("Addresses")
         }
+    }
+
+    /// The Preprod servers, one tap each: the address goes in the UmbraDB server's field (and the network to Preprod);
+    /// Save applies it. The one whose address is in the field is shown chosen; an address typed is neither.
+    private var preprodServers: some View {
+        let chosen = model.draftServerChoice
+        return VStack(alignment: .leading, spacing: 8) {
+            Text("Preprod servers").font(.subheadline.weight(.medium))
+            HStack {
+                ForEach(serverChoices) { choice in
+                    let isChosen = chosen?.key == choice.key
+                    Button { model.pickServer(choice) } label: {
+                        Text(choice.label).frame(maxWidth: .infinity)
+                    }
+                    .modifier(ChoiceStyle(chosen: isChosen))
+                    .disabled(choice.server.isEmpty)
+                    .accessibilityIdentifier("servers-\(choice.key)")
+                    .accessibilityAddTraits(isChosen ? .isSelected : [])
+                }
+            }
+            Text(chosen?.text ?? "The address typed below, neither of the two.")
+                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("servers-text")
+        }
+        .padding(.vertical, 4)
     }
 
     private func address(_ which: UrlKey, _ label: String, text: Binding<String>, hint: String) -> some View {
@@ -204,6 +233,19 @@ struct ConfigScreen: View {
 
     private func header(_ text: String) -> some View {
         Text(text).font(.headline).textCase(nil).foregroundStyle(.primary)
+    }
+}
+
+/// A choice's button: filled when it is the one chosen, outlined otherwise.
+private struct ChoiceStyle: ViewModifier {
+    let chosen: Bool
+
+    func body(content: Content) -> some View {
+        if chosen {
+            content.buttonStyle(.borderedProminent)
+        } else {
+            content.buttonStyle(.bordered)
+        }
     }
 }
 

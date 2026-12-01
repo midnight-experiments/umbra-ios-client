@@ -1,9 +1,12 @@
 // The app's UI tests on the simulator (plan 00067, phases 5 and 6): the first screen's two paths and an invalid
 // mnemonic against a stand-in server (`scripts/stand-in-server.mjs` in front of the local server, started by
 // `scripts/ui-test.sh`, whose address reaches the tests as `STAND_IN`); the WebSocket's card and its sheet while the
-// wallet follows the stand-in's topics (the server's frames relayed, made-up ones between them); and each screen, a
-// token's rows and the Send form's checks on the fixture wallet (`-UmbraUITestFixture`, Debug builds only: made-up
-// coins, no request sent).
+// wallet follows the stand-in's topics (the server's frames relayed, made-up ones between them); Config's Preprod
+// servers and its Tests; and each screen, a token's rows and the Send form's checks on the fixture wallet
+// (`-UmbraUITestFixture`, Debug builds only: made-up coins, no request sent).
+//
+// Config starts from the public Preprod servers (task 7.0.6). No test syncs from them or tests them: a test that opens a
+// live wallet first points Config at the stand-in, and the Tests reach this Mac's servers, as before.
 //
 // No test wallet's words are typed here: XCUITest writes the text a test types into its log and its result bundle. The
 // phrases typed are public: the BIP-39 test phrase of zero entropy (valid) and the same with its last word changed
@@ -21,6 +24,14 @@ final class UmbraWalletAppUITests: XCTestCase {
     static let badChecksum = Array(repeating: "abandon", count: 24).joined(separator: " ")
     /// A first sync of a new wallet through the stand-in reads every file: give it time on a Debug build.
     static let syncTimeout = 240.0
+    /// The addresses Config starts from (`App/project.yml`), and this Mac's server, the second of Config's Preprod servers.
+    static let publicServer = "https://preprod-umbradb.zkdojo.com"
+    static let publicNode = "wss://preprod-rpc.zkdojo.com"
+    static let localServer = "http://127.0.0.1:10540"
+    /// The local proof server, which Config no longer starts from.
+    static let localProver = "http://127.0.0.1:10573"
+    /// What an empty address field shows.
+    static let emptyAddress = "http://…"
 
     var standIn: String {
         ProcessInfo.processInfo.environment["STAND_IN"] ?? ""
@@ -254,8 +265,8 @@ final class UmbraWalletAppUITests: XCTestCase {
         return result.label
     }
 
-    /// Each Test against a good address and a wrong one: the local server, proof server and node, and a port where
-    /// nothing listens (`CLOSED_PORT`). The good node is `NODE`.
+    /// Each Test against a good address and a wrong one: this Mac's server (Config's choice "This Mac"), the local proof
+    /// server and the node, and a port where nothing listens (`CLOSED_PORT`). The good node is `NODE`.
     func testAddressTests() throws {
         let closed = ProcessInfo.processInfo.environment["CLOSED_PORT"] ?? ""
         let node = ProcessInfo.processInfo.environment["NODE"] ?? ""
@@ -264,13 +275,19 @@ final class UmbraWalletAppUITests: XCTestCase {
         tab(app, "Config")
         XCTAssertTrue(app.textFields["address-server"].waitForExistence(timeout: 10))
 
+        app.buttons["servers-local"].tap()
+        XCTAssertEqual(app.textFields["address-server"].value as? String, Self.localServer)
         let server = testAddress(app, "server", nil)
         XCTAssertTrue(server.hasPrefix("Works"), server)
         XCTAssertTrue(server.contains("genesis as expected; mod-shielded answers; mod-dust answers; the topics' WebSocket subscribes"), server)
         let wrongServer = testAddress(app, "server", "http://127.0.0.1:\(closed)")
         XCTAssertTrue(wrongServer.hasPrefix("Failed: unreachable"), wrongServer)
+        // A choice tapped puts another address in the field: the result of the one before goes.
+        app.buttons["servers-local"].tap()
+        XCTAssertEqual(app.textFields["address-server"].value as? String, Self.localServer)
+        XCTAssertFalse(app.staticTexts["test-result-server"].exists, "the result of the address before")
 
-        let prover = testAddress(app, "prover", nil)
+        let prover = testAddress(app, "prover", Self.localProver)
         XCTAssertTrue(prover.hasPrefix("Works"), prover)
         XCTAssertTrue(prover.contains("version "), prover)
         let wrongProver = testAddress(app, "prover", "http://127.0.0.1:\(closed)")
@@ -284,6 +301,60 @@ final class UmbraWalletAppUITests: XCTestCase {
         // A server that answers, but is not a node: the UmbraDB server's own topics socket.
         let notNode = testAddress(app, "node", "ws://127.0.0.1:10540")
         XCTAssertTrue(notNode.hasPrefix("Failed"), notNode)
+    }
+
+    /// Config's Preprod servers: the public one is where Config starts (the node's public address beside it, no proof
+    /// server); one tap on This Mac puts this Mac's server in the field, Save keeps it over a new launch, an address typed
+    /// is neither, and one tap on Public brings the public one back. No wallet is open, so neither server is asked
+    /// anything.
+    func testPreprodServerChoice() throws {
+        let app = launch(fixture: false)
+        tab(app, "Config")
+        let server = app.textFields["address-server"]
+        XCTAssertTrue(server.waitForExistence(timeout: 10))
+        let publicChoice = app.buttons["servers-public"], local = app.buttons["servers-local"], text = app.staticTexts["servers-text"]
+        XCTAssertEqual(server.value as? String, Self.publicServer)
+        XCTAssertEqual(app.textFields["address-node"].value as? String, Self.publicNode)
+        XCTAssertEqual(app.textFields["address-prover"].value as? String, Self.emptyAddress, "no proof server")
+        XCTAssertTrue(publicChoice.isSelected)
+        XCTAssertFalse(local.isSelected)
+        XCTAssertTrue(text.label.hasPrefix("The public Preprod server, over TLS"), text.label)
+
+        // One tap: this Mac's server, then Save.
+        local.tap()
+        XCTAssertEqual(server.value as? String, Self.localServer)
+        XCTAssertTrue(local.isSelected)
+        XCTAssertFalse(publicChoice.isSelected)
+        XCTAssertTrue(text.label.hasPrefix("The UmbraDB server on this Mac"), text.label)
+        XCTAssertEqual(app.textFields["address-node"].value as? String, Self.publicNode, "the node is not changed")
+        save(app, expect: "Saved.")
+        tab(app, "Wallet")
+        let line = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", "Server \(Self.localServer) on Preprod")).firstMatch
+        XCTAssertTrue(line.waitForExistence(timeout: 5))
+
+        // Kept over a new launch.
+        app.terminate()
+        let again = XCUIApplication()
+        again.launch()
+        tab(again, "Config")
+        let field = again.textFields["address-server"]
+        XCTAssertTrue(field.waitForExistence(timeout: 10))
+        XCTAssertEqual(field.value as? String, Self.localServer)
+        XCTAssertTrue(again.buttons["servers-local"].isSelected)
+
+        // An address typed: neither.
+        field.clearText()
+        field.tap()
+        field.typeText("http://127.0.0.1:1\n")
+        XCTAssertFalse(again.buttons["servers-local"].isSelected)
+        XCTAssertFalse(again.buttons["servers-public"].isSelected)
+        XCTAssertEqual(again.staticTexts["servers-text"].label, "The address typed below, neither of the two.")
+
+        // One tap: the public server again, then Save.
+        again.buttons["servers-public"].tap()
+        XCTAssertEqual(field.value as? String, Self.publicServer)
+        XCTAssertTrue(again.buttons["servers-public"].isSelected)
+        save(again, expect: "Saved.")
     }
 
     // MARK: - the fixture wallet
@@ -316,12 +387,14 @@ final class UmbraWalletAppUITests: XCTestCase {
         reveal(app, app.staticTexts["Ledger parameters of the last sync"])
         XCTAssertTrue(app.staticTexts["Ledger parameters of the last sync"].exists)
 
-        // Config: the three addresses with Test, the network, the sync, this wallet.
+        // Config: the Preprod servers, the three addresses with Test, the network, the sync, this wallet.
         tab(app, "Config")
         XCTAssertTrue(app.textFields["address-server"].waitForExistence(timeout: 5))
-        XCTAssertEqual(app.textFields["address-server"].value as? String, "http://127.0.0.1:10540")
-        XCTAssertEqual(app.textFields["address-prover"].value as? String, "http://127.0.0.1:10573")
-        XCTAssertTrue(app.textFields["address-node"].exists)
+        XCTAssertTrue(app.buttons["servers-public"].exists)
+        XCTAssertTrue(app.buttons["servers-local"].exists)
+        XCTAssertEqual(app.textFields["address-server"].value as? String, Self.publicServer)
+        XCTAssertEqual(app.textFields["address-prover"].value as? String, Self.emptyAddress)
+        XCTAssertEqual(app.textFields["address-node"].value as? String, Self.publicNode)
         XCTAssertTrue(app.buttons["test-server"].exists)
         reveal(app, app.buttons["remove-key"])
         XCTAssertTrue(app.buttons["remove-key"].exists)
@@ -470,10 +543,14 @@ final class UmbraWalletAppUITests: XCTestCase {
 }
 
 extension XCUIElement {
-    /// Empties a text field or view: puts the caret after its text (a tap at its end) and deletes every character.
+    /// Empties a text field or view: puts the caret after its text (a tap at its end) and deletes every character. A
+    /// text longer than the field (the public server's address) is cut off on the screen, and the tap can put the caret
+    /// before its last characters: what is left is deleted again, the caret then at its end.
     func clearText() {
-        guard let text = value as? String, !text.isEmpty else { return }
-        coordinate(withNormalizedOffset: CGVector(dx: 0.97, dy: 0.85)).tap()
-        typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: text.count + 4))
+        for _ in 0..<3 {
+            guard let text = value as? String, !text.isEmpty, text != placeholderValue else { return }
+            coordinate(withNormalizedOffset: CGVector(dx: 0.97, dy: 0.85)).tap()
+            typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: text.count + 4))
+        }
     }
 }

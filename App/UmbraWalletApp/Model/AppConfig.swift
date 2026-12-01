@@ -6,10 +6,46 @@
 //
 // The default addresses come from the app's Info.plist (`UmbraDefaultServer`, `UmbraDefaultProver`,
 // `UmbraDefaultNode`, set in `project.yml`), as the web wallet's come from the addresses its dev server was started
-// with: on the simulator, the local Preprod server and proof server.
+// with: the public Preprod servers over TLS, which a phone reaches, and no proof server, as the app does not send.
+// Config's Preprod choice offers two UmbraDB servers, one tap each (`UmbraPublicServer`, `UmbraLocalServer`): the
+// public one, and this Mac's at 127.0.0.1, which the simulator reaches and a phone does not.
 
 import Foundation
 import UmbraWallet
+
+/// A string of the app's Info.plist, trimmed; empty when it is absent.
+func infoString(_ key: String) -> String {
+    ((Bundle.main.infoDictionary ?? [:])[key] as? String)?.trimmingCharacters(in: .whitespaces) ?? ""
+}
+
+/// One of the UmbraDB servers of Preprod that Config offers in one tap.
+struct ServerChoice: Identifiable {
+    let key: String
+    let label: String
+    let server: String
+    /// What Config says under the choice while it is the one in the field.
+    let text: String
+    var id: String { key }
+}
+
+/// The public Preprod server first (the default), then this Mac's.
+let serverChoices: [ServerChoice] = [
+    ServerChoice(key: "public", label: "Public", server: infoString("UmbraPublicServer"),
+                 text: "The public Preprod server, over TLS: a phone reaches it. Someone else runs it, and sees what any UmbraDB server sees "
+                     + "(Details says what)."),
+    ServerChoice(key: "local", label: "This Mac", server: infoString("UmbraLocalServer"),
+                 text: "The UmbraDB server on this Mac: the simulator reaches it at 127.0.0.1; a phone cannot."),
+]
+
+/// The choice whose address `server` is, ignoring a trailing slash; nil for an address typed.
+func serverChoice(of server: String) -> ServerChoice? {
+    func bare(_ s: String) -> String {
+        var r = s.trimmingCharacters(in: .whitespacesAndNewlines)
+        while r.hasSuffix("/") { r.removeLast() }
+        return r
+    }
+    return serverChoices.first { !$0.server.isEmpty && bare($0.server) == bare(server) }
+}
 
 /// The networks the app knows: the address prefix, and the genesis a manifest must name (empty: the server's is taken).
 let networks: [(key: String, label: String, genesis: String)] = [
@@ -57,10 +93,8 @@ struct AppConfig: Codable, Equatable {
     var node: String
 
     static var defaults: AppConfig {
-        let info = Bundle.main.infoDictionary ?? [:]
-        func given(_ key: String) -> String { (info[key] as? String)?.trimmingCharacters(in: .whitespaces) ?? "" }
-        return AppConfig(server: given("UmbraDefaultServer"), network: "preprod", genesis: preprodGenesis, startDate: "", padding: Padding.pow2.rawValue,
-                         scanner: "metal", persist: true, follow: true, every: 0, prover: given("UmbraDefaultProver"), node: given("UmbraDefaultNode"))
+        AppConfig(server: infoString("UmbraDefaultServer"), network: "preprod", genesis: preprodGenesis, startDate: "", padding: Padding.pow2.rawValue,
+                  scanner: "metal", persist: true, follow: true, every: 0, prover: infoString("UmbraDefaultProver"), node: infoString("UmbraDefaultNode"))
     }
 
     private static let key = "umbra-wallet-config"

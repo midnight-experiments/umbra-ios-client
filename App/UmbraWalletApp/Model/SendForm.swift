@@ -68,7 +68,8 @@ func reviewSendForm(_ view: WalletView, type: String, address: String, amountTex
         let rest = compareDecimal(available, balance) < 0 ? " (the rest waits for a sync)" : ""
         return .failure(SendProblem("The wallet can send \(units(available, t.decimals)) \(t.symbol) now\(rest)."))
     }
-    if view.prover == nil { return .failure(SendProblem("No proof server is set in Config.")) }
+    // No proof server is asked for (the web wallet's form asks for one here): nothing is proved in this version, and
+    // Config has none by default.
     if view.dust == nil { return .failure(SendProblem("This wallet has no Dust key: it cannot pay a fee.")) }
     guard let chosen = chooseCoins(coins, amount: amount) else {
         return .failure(SendProblem("The coins that can be spent now hold less than the amount."))

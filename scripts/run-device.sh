@@ -2,17 +2,18 @@
 # Builds the app "UmbraDB PIR Wallet" (App/project.yml) for an iPhone, installs it on a connected phone and launches it
 # (plan 00067, phase 7). Nothing secret reaches the app from here: a wallet's words are pasted or typed on the phone.
 #
-#   DEVELOPMENT_TEAM=<team id> SERVER=http://<the Mac's local address>:<relay port> scripts/run-device.sh [build|install|launch|all]
+#   DEVELOPMENT_TEAM=<team id> scripts/run-device.sh [build|install|launch|all]
 #   scripts/run-device.sh build-unsigned      a phone's build with no signing: shows the project builds for a phone
 #                                             (it cannot be installed)
 #
 # Environment:
 #   DEVELOPMENT_TEAM  the team the app is signed with. Automatic signing makes the profile: it needs that team's account
 #                     in Xcode, and registers the app's identifier (local.umbradb.pir-wallet) with the team.
-#   SERVER            the UmbraDB server's address Config starts from on the phone; a phone cannot reach the Mac's
-#                     127.0.0.1, so it is the relay (scripts/lan-relay.mjs) on the Mac's local address. Without it the
-#                     build keeps the simulator's default, and the address is typed in Config on the phone.
-#   PROVER, NODE      the same for the proof server and the node (empty by default).
+#   SERVER            the UmbraDB server's address Config starts from on the phone; by default the public Preprod
+#                     server, https://preprod-umbradb.zkdojo.com, over TLS (a phone cannot reach the Mac's 127.0.0.1;
+#                     no relay is needed). Config's "This Mac" choice still offers the local server, for the simulator.
+#   NODE              the same for the node; by default the public Preprod node, wss://preprod-rpc.zkdojo.com.
+#   PROVER            the same for the proof server; empty by default, as the app does not send.
 #   DEVICE            the phone, as `xcrun devicectl list devices` names it; by default the first available iPhone.
 #   CONFIGURATION     Release (default) or Debug.
 # The build goes to build/DeviceDerivedData. Needs Frameworks/ (scripts/test.sh, or the Rust repository's
@@ -26,11 +27,11 @@ BUNDLE=local.umbradb.pir-wallet
 DD="$HERE/build/DeviceDerivedData"
 APP="$DD/Build/Products/$CONFIGURATION-iphoneos/UmbraWalletApp.app"
 
-# The addresses Config starts from (build settings, not secrets).
-ADDRESSES=()
-[[ -n "${SERVER:-}" ]] && ADDRESSES+=("UMBRA_DEFAULT_SERVER=$SERVER")
+# The addresses Config starts from (build settings, not secrets): the public Preprod servers unless given others.
+SERVER="${SERVER:-https://preprod-umbradb.zkdojo.com}"
+NODE="${NODE:-wss://preprod-rpc.zkdojo.com}"
+ADDRESSES=("UMBRA_DEFAULT_SERVER=$SERVER" "UMBRA_DEFAULT_NODE=$NODE")
 [[ -n "${PROVER:-}" ]] && ADDRESSES+=("UMBRA_DEFAULT_PROVER=$PROVER")
-[[ -n "${NODE:-}" ]] && ADDRESSES+=("UMBRA_DEFAULT_NODE=$NODE")
 
 build() {
   [[ -d "$HERE/Frameworks/ps_clientFFI.xcframework" ]] || { echo "no Frameworks/: run scripts/test.sh first" >&2; exit 1; }

@@ -289,8 +289,10 @@ extension UmbraWalletAppUITests {
         XCTAssertEqual(notice.label, "Defaults restored; an open wallet takes them at Save and sync.")
         func checkDefaults(_ a: XCUIApplication) {
             bring(a, a.textFields["address-server"])
-            XCTAssertEqual(a.textFields["address-server"].value as? String, "http://127.0.0.1:10540")
-            XCTAssertEqual(a.textFields["address-prover"].value as? String, "http://127.0.0.1:10573")
+            XCTAssertEqual(a.textFields["address-server"].value as? String, Self.publicServer)
+            XCTAssertEqual(a.textFields["address-prover"].value as? String, Self.emptyAddress)
+            XCTAssertEqual(a.textFields["address-node"].value as? String, Self.publicNode)
+            XCTAssertTrue(a.buttons["servers-public"].isSelected)
             bring(a, a.switches["persist-switch"])
             XCTAssertEqual(a.switches["persist-switch"].value as? String, "1")
             XCTAssertEqual(a.switches["follow-switch"].value as? String, "1")

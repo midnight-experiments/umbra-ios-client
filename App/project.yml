@@ -45,16 +45,19 @@ targets:
         UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
         UIApplicationSupportsIndirectInputEvents: true
         ITSAppUsesNonExemptEncryption: false
-        # Plain HTTP to local addresses only (the simulator reaches the Mac's servers at 127.0.0.1; a phone, a relay on the
-        # Mac's local address).
+        # Plain HTTP to local addresses only (the simulator reaches the Mac's servers at 127.0.0.1); every other address,
+        # the public Preprod servers among them, over TLS.
         NSAppTransportSecurity:
           NSAllowsLocalNetworking: true
-        # What iOS shows when the app first reaches an address of the local network (a phone's run through the relay).
+        # What iOS shows when the app first reaches an address of the local network (a server typed in Config).
         NSLocalNetworkUsageDescription: Syncs this wallet from the UmbraDB server on your local network, set in Config.
-        # The addresses Config starts from; a person changes them in Config.
+        # The addresses Config starts from, and Defaults brings back; a person changes them in Config.
         UmbraDefaultServer: $(UMBRA_DEFAULT_SERVER)
         UmbraDefaultProver: $(UMBRA_DEFAULT_PROVER)
         UmbraDefaultNode: $(UMBRA_DEFAULT_NODE)
+        # The two UmbraDB servers Config's Preprod choice offers, one tap each: the public one and this Mac's.
+        UmbraPublicServer: $(UMBRA_PUBLIC_SERVER)
+        UmbraLocalServer: $(UMBRA_LOCAL_SERVER)
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: local.umbradb.pir-wallet
@@ -63,9 +66,14 @@ targets:
         TARGETED_DEVICE_FAMILY: "1"
         CODE_SIGN_STYLE: Automatic
         ENABLE_USER_SCRIPT_SANDBOXING: YES
-        UMBRA_DEFAULT_SERVER: http://127.0.0.1:10540
-        UMBRA_DEFAULT_PROVER: http://127.0.0.1:10573
-        UMBRA_DEFAULT_NODE: ""
+        # The public Preprod servers, over TLS: what a phone reaches with no address typed. This Mac's UmbraDB server is
+        # the simulator's (127.0.0.1 is the Mac); a phone cannot reach it. No proof server: the app does not send.
+        UMBRA_PUBLIC_SERVER: https://preprod-umbradb.zkdojo.com
+        UMBRA_PUBLIC_NODE: wss://preprod-rpc.zkdojo.com
+        UMBRA_LOCAL_SERVER: http://127.0.0.1:10540
+        UMBRA_DEFAULT_SERVER: $(UMBRA_PUBLIC_SERVER)
+        UMBRA_DEFAULT_PROVER: ""
+        UMBRA_DEFAULT_NODE: $(UMBRA_PUBLIC_NODE)
   UmbraWalletAppUITests:
     type: bundle.ui-testing
     platform: iOS

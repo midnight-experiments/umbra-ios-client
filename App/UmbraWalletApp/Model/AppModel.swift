@@ -394,6 +394,14 @@ final class AppModel: ObservableObject {
         notice = "Defaults restored; an open wallet takes them at Save and sync."
     }
 
+    /// One of the Preprod servers Config offers: its address in the field, and the Preprod network with its genesis.
+    /// Applied by Save, as everything typed in Config. The server's last Test was of the address before: it goes.
+    func pickServer(_ choice: ServerChoice) {
+        if serverChoice(of: draft.server)?.key != choice.key { tests[.server] = nil }
+        draft.server = choice.server
+        pickNetwork("preprod")
+    }
+
     /// A network picked brings its genesis with it.
     func pickNetwork(_ key: String) {
         draft.network = key
@@ -460,6 +468,9 @@ final class AppModel: ObservableObject {
     var lastSyncReport: SyncReport? { state?.reports.last { $0.shielded != nil } }
 
     var running: Bool { !busy.isEmpty }
+
+    /// Which of Config's Preprod servers is in the UmbraDB server's field; nil for an address typed.
+    var draftServerChoice: ServerChoice? { serverChoice(of: draft.server) }
 }
 
 /// An error in words: the app's own as they are, the Rust library's reason, and the wallet's as the web wallet writes

@@ -23,7 +23,7 @@ The iOS shell of the IPIR+SP client: a Swift package over the static libraries a
 | `App/icon/make-icon.swift` | draws the app's icon |
 | `scripts/app.sh`, `scripts/ui-test.sh` | build, install and launch the app on a simulator; run its UI tests |
 | `scripts/compare-app-requests.mjs` | the app's requests, as the stand-in or the relay recorded them, against an `umbra-sync` reading: the same routes, and each PIR call's padded count and bytes |
-| `scripts/run-device.sh`, `scripts/lan-relay.mjs` | build, install and launch the app on an iPhone; the relay a phone reaches the Mac's server through (HTTP and the topics' WebSocket, the API port only) |
+| `scripts/run-device.sh`, `scripts/lan-relay.mjs` | build, install and launch the app on an iPhone (it reaches the public Preprod servers); a relay to a server on the Mac for a phone on the local network (HTTP and the topics' WebSocket, the API port only), not needed with the public servers and not used |
 | `docs/app/` | a screenshot of each of the app's screens |
 
 `Frameworks/` and `Sources/PsClient/ps_client.swift` are build outputs, copied in by `scripts/test.sh` and not
@@ -231,8 +231,9 @@ new. Remove key deletes the Keychain entry and returns to the first screen; Forg
   ("metal (…)", or "cpu (8 threads), Metal not used: …" with the reason), how the Metal kernels were compiled and
   checked at this launch, and a measurement of each scan; the ledger parameters, the earlier syncs (the last 60 are
   kept).
-- **Config** (dark): the UmbraDB server, the proof server and the node, each with a Test that asks the address as typed
-  whether it answers (and sends nothing of the wallet); the network and the genesis expected; the start date, the scan
+- **Config** (dark): the Preprod servers, two buttons that put an UmbraDB server's address in its field (Public, the
+  default, and This Mac); the UmbraDB server, the proof server and the node, each with a Test that asks the address as
+  typed whether it answers (and sends nothing of the wallet); the network and the genesis expected; the start date, the scan
   of the commitments file (Metal, or the CPU's cores), the padding of the PIR calls, keeping synced data, the following
   of new heights; Save and sync, Defaults, Remove key, Forget synced data.
 - **The status at the top of every screen**: a dot (green while new heights arrive) and the height the files are at;
@@ -253,10 +254,14 @@ of it never shows words.
 ### Run it
 
 Needs `Frameworks/` (as for the tests below: `scripts/test.sh`, or the Rust repository's `scripts/build-ios.sh` and the
-two copies it makes), XcodeGen (`brew install xcodegen`), and an UmbraDB server with the private-sync modules. Config's
-defaults on the simulator are the server `http://127.0.0.1:10540` and the proof server `http://127.0.0.1:10573`, and no
-node (`App/project.yml`, `UMBRA_DEFAULT_*`); 127.0.0.1 is the Mac. Plain HTTP is allowed to local addresses only
-(`NSAllowsLocalNetworking`).
+two copies it makes) and XcodeGen (`brew install xcodegen`). Config starts from the public Preprod servers, over TLS:
+UmbraDB at `https://preprod-umbradb.zkdojo.com` and the node at `wss://preprod-rpc.zkdojo.com`, and no proof server, as
+the app does not send (`App/project.yml`, `UMBRA_DEFAULT_*`, `UMBRA_PUBLIC_*`). So a wallet syncs with no address typed,
+on a simulator or a phone. Config's Preprod servers offer this Mac's UmbraDB server in one tap (This Mac,
+`http://127.0.0.1:10540`, `UMBRA_LOCAL_SERVER`; 127.0.0.1 is the Mac, so a phone cannot reach it), then Save; Public
+puts the public one back. Plain HTTP is allowed to local addresses only (`NSAllowsLocalNetworking`). Someone else runs
+the public servers: the UmbraDB server sees what any UmbraDB server sees (Details says what); the node is reached only
+by Config's Test, as the app submits nothing.
 
 ```sh
 xcrun simctl boot "iPhone 17"
@@ -284,21 +289,23 @@ It builds the app and its tests once (`build-for-testing`), starts `scripts/stan
 request it received, relays the topics' WebSocket and sends a made-up frame after each height's: the same frame again,
 text that is not JSON, a topic of no wallet's module, a type the wallet does not know, a height 1,000 ahead; none
 appends a byte to a wallet's files; its control routes let a test mark its log, hold a request or close a module's
-requests while the test runs), and runs twenty-one tests:
+requests while the test runs), and runs twenty-two tests. No test syncs from the public servers or tests them: a test
+that opens a live wallet first types the stand-in's address in Config.
 
 | Test | What it checks |
 |---|---|
 | `testCreateNewWallet` | through the stand-in: Create new wallet shows 24 words, the wallet syncs, "I saved them" hides them, Remove key brings the first screen back |
 | `testRestoreWallet` | through the stand-in: Restore's field, Back; a phrase whose checksum fails refused with the field emptied and nothing opened; an empty field; the BIP-39 test phrase of zero entropy opened and synced, its one spent coin shown, and its shielded address equal to `umbra-sync`'s |
-| `testEachScreen` | the fixture wallet: the Dust total, the tokens, the status and its popover, Details (phases, requests, the scan measured, the parameters), Config's fields and buttons, Receive's three addresses |
+| `testEachScreen` | the fixture wallet: the Dust total, the tokens, the status and its popover, Details (phases, requests, the scan measured, the parameters), Config's fields and buttons (the public server and node, no proof server), Receive's three addresses |
 | `testTokenRows` | the fixture wallet: a token's balance and counts, its coins, a coin's position, path and spend height, the Dust chains |
 | `testSendForm` | the fixture wallet: each refusal of the form in the web wallet's words (no address, not an address, another kind of address, the wallet's own, a bad amount, more than can be sent, a coin waiting for a sync), Max, the review's coins and change, Send now disabled |
-| `testAddressTests` | Config's three Tests against the server, the proof server and the node (`NODE`, default the Preprod node), and against a port where nothing listens |
+| `testAddressTests` | Config's three Tests against this Mac's server (This Mac tapped), the local proof server and the node (`NODE`, default the Preprod node), and against a port where nothing listens |
+| `testPreprodServerChoice` | Config starts from the public server (chosen), the public node and no proof server; one tap on This Mac puts the local server in the field, Save keeps it over a new launch, an address typed is neither, one tap on Public puts the public one back; no wallet is open, so neither server is asked anything |
 | `testWebSocketCard` | through the stand-in: the public test phrase follows its topics; the WebSocket card (Connected, the heights, the last 4 frames), the sheet of every frame with what became of each (applied, already held, unreadable, another topic, a gap), Stop WebSocket, and Resync connecting again; its screenshots go to `OUT/shots/` |
 | `testPendingBannerWhileFollowing` | the fixture wallet with a made-up following (`-UmbraUITestFixtureFollowing`): "1 new coin not fetched yet", due "in 3 blocks", and the status "Following new heights, files at …" |
 | `testSaveAndSyncEachPadding` | through the stand-in, keeping synced data off: each padding policy chosen with the wallet open, Save and sync, a first sync each time and the policy in Details' figures; a new launch opens the wallet from the Keychain and reads everything again |
 | `testStartDate` | the date map read at the first sync with a start date, fewer bytes read; with the date off, every file from its start |
-| `testDefaults` | what Save keeps over a new launch, and Defaults bringing the defaults back, kept too |
+| `testDefaults` | what Save keeps over a new launch, and Defaults bringing the defaults back (the public server and node, no proof server), kept too |
 | `testReadWhereCoinsWereSpent` | the public phrase's spent coin: "height not read yet", then the height the nullifier table's PIR call reads |
 | `testZswapSeedWallet` | a made-up Zswap seed: a shielded-only wallet that says it has no Dust key, has the shielded address alone (`umbra-sync`'s), follows the shielded topic alone, and never reads `mod-dust` |
 | `testCopyButtons`, `testNewWordsCopy` | each Copy of Receive, and a new wallet's words, pasted back on the Restore screen equal to what was shown (the words open the same wallet) |
@@ -324,7 +331,8 @@ Release build has none of them.
 Wallet A of the plan's tests (its addresses, coins and balances are public chain data) on the "iPhone 17" simulator,
 iOS 26.3, Release build, against the local Preprod server on 2026-12-01; the new wallet's words are those of a wallet made
 for the screenshot and thrown away. The following (20 to 25) is wallet B's, the same day. 27 to 30 are wallet A's with the
-Metal scan (task 7.0.5 of the plan); the earlier ones were taken before it, when the app scanned on the CPU only.
+Metal scan (task 7.0.5 of the plan); the earlier ones were taken before it, when the app scanned on the CPU only. 31 to
+33 are wallet A's from the public Preprod servers (task 7.0.6); the earlier ones are against the local server.
 
 | | | |
 |---|---|---|
@@ -348,8 +356,10 @@ Metal scan (task 7.0.5 of the plan); the earlier ones were taken before it, when
 | Back from the background: a sync, then the socket | The banner of a coin seen and not fetched, due in 3 blocks (the fixture wallet's made-up following) |  |
 | <img src="docs/app/27-details-first-sync-metal.png" width="230" alt="Details: a first sync scanned on Metal, 544 ms, the scan 71 ms"> | <img src="docs/app/28-details-scan-metal.png" width="230" alt="Details: the last scan on Metal, its kernels compiled at the first launch and checked"> | <img src="docs/app/29-details-scan-measured.png" width="230" alt="Details: the scan measured on Metal and on the CPU's threads, the same matches"> |
 | Details: a first sync scanned on Metal, 544 ms, the scan 71 ms | Details: the last scan on Metal, its kernels compiled at the first launch and checked | Details: the scan measured on Metal and on the CPU's threads, the same matches |
-| <img src="docs/app/30-config-scan.png" width="230" alt="Config: the scan of the commitments file, Metal or the CPU"> |  |  |
-| Config: the scan of the commitments file, Metal or the CPU |  |  |
+| <img src="docs/app/30-config-scan.png" width="230" alt="Config: the scan of the commitments file, Metal or the CPU"> | <img src="docs/app/31-config-preprod-servers.png" width="230" alt="Config: the Preprod servers, Public chosen; the Tests of the public server and node pass"> | <img src="docs/app/32-details-first-sync-public.png" width="230" alt="Details: the first sync from the public server, 7.60 s, 24 requests"> |
+| Config: the scan of the commitments file, Metal or the CPU | Config: the Preprod servers, Public chosen; the Tests of the public server and node pass | Details: the first sync from the public server, 7.60 s, 24 requests |
+| <img src="docs/app/33-following-public-wss.png" width="230" alt="Details: a following sync from the public server, the WebSocket at wss://"> |  |  |
+| Details: a following sync from the public server, the WebSocket at `wss://` |  |  |
 
 ### What was measured
 
@@ -409,29 +419,59 @@ a process of the Mac, not a phone's):
   held sync finished there; a phone suspends an app, which is for the phone's run. An app's Keychain entry outlives the
   app: installed again, the app opened the last wallet with no words (the plan's question Q8).
 
+**The public Preprod servers** (the plan's task 7.0.6, 2026-12-01, the same simulator and Mac, the Release build;
+**the simulator's figures over this Mac's connection**, not a phone's or a phone network's):
+
+- With no address typed, Config's Tests passed against the public addresses: the UmbraDB server in 1.33 s (genesis as
+  expected, both modules, the topics' WebSocket subscribes), the node in 792 ms ("Midnight Preprod", genesis as
+  expected, its finalized height).
+- Wallet A restored with the defaults synced from `https://preprod-umbradb.zkdojo.com`, and `umbra-sync` from the local
+  server right after read the same at the same height: the 28 coins stored equal field by field, and the Wallet
+  screen's balances and counts equal token by token. The same after one tap on This Mac and Save and sync: a first sync
+  from the local server, its 28 coins equal to `umbra-sync`'s and to the public server's.
+
+| | First sync | A following sync (a sync at every height) |
+|---|---|---|
+| Public server | 7.60 s, 24 requests, 5 PIR calls, 2.49 MB up, 5.65 MB down | 1.62 to 2.21 s, 5 PIR calls, 341.7 kB up, 61.5 to 98.3 kB down |
+| Local server | 820 ms, 24 requests, 5 PIR calls, 2.49 MB up, 5.65 MB down | 156 to 266 ms, 5 PIR calls, 341.7 kB up, 61.5 to 76.4 kB down |
+
+The bytes are the same; the time is the round trips, 150 to 400 ms each to the public server from here (its first sync:
+the files 1.02 and 1.25 s, the Dust chains' check 1.79 s, the scan 106 ms on Metal).
+
+- Following the public server for 5 minutes 41 seconds over `wss://preprod-umbradb.zkdojo.com`: 56 heights, 22.2 kB, 0
+  gaps, a sync at every height. One frame was applied; the others found their height already held, because each sync
+  (about 2 s against this server) had read the height before its frame came. Against the local server, whose syncs take
+  about 200 ms, about half the frames were applied.
+- Not measured: the public servers from a phone or over a phone network; a sync interval other than every height
+  against them; how long the public server keeps a socket open (the longest here was the 5 minutes 41 seconds above).
+
 Not measured: a phone (the plan's phase 7, tasks 7.1 to 7.5) and sending (phase 8); a coin arriving while the app
 follows (a coin sent to a test wallet from the web wallet, which shows in the app within two heights, is left to whoever
 runs it: nothing is sent by these tests); an app suspended by iOS in the middle of a request.
 
 ### On a phone
 
-A phone cannot reach the Mac's `127.0.0.1`. `scripts/lan-relay.mjs` forwards every HTTP request and every WebSocket
-upgrade (the topics' socket of the following) to one target, the server's API, bodies unchanged; the admin port
-(10541) is refused as a target. It listens on the address and port it is given, `127.0.0.1` by default, and prints
-what it listens on and the address to put in Config. For a phone it listens on the Mac's local address for the run
-only: the server's routes (public chain data) are then readable from the local network until it is stopped.
+A phone reaches the public Preprod servers over TLS, so it needs no relay and nothing listens on the Mac's local
+address: the app starts from them. `scripts/run-device.sh` builds the Release app for a phone, signed automatically with
+the team (which registers the app's identifier, `local.umbradb.pir-wallet`, with that team), installs it with `xcrun
+devicectl` and launches it:
 
 ```sh
-node scripts/lan-relay.mjs --listen <the Mac's local address> --port 10900 --log relay.jsonl
-DEVELOPMENT_TEAM=<team identifier> SERVER=http://<the Mac's local address>:10900 scripts/run-device.sh
+DEVELOPMENT_TEAM=<team identifier> scripts/run-device.sh
 ```
 
-`scripts/run-device.sh` builds the Release app for a phone, signed automatically with the team (which registers the
-app's identifier, `local.umbradb.pir-wallet`, with that team), installs it with `xcrun devicectl` and launches it. It
-passes nothing secret: a wallet's words are pasted or typed on the phone. `SERVER` (and `PROVER`, `NODE`) set the
-addresses Config starts from. The first time the app reaches the local network iOS asks for it, with the text of
-`NSLocalNetworkUsageDescription`. `scripts/run-device.sh build-unsigned` builds for a phone with no signing, which
-shows the project builds for one (that build cannot be installed).
+It passes nothing secret: a wallet's words are pasted or typed on the phone. `SERVER` and `NODE` set the addresses
+Config starts from (the public ones by default), `PROVER` the proof server (none by default). `scripts/run-device.sh
+build-unsigned` builds for a phone with no signing, which shows the project builds for one (that build cannot be
+installed). Config's This Mac (`127.0.0.1`) is the simulator's: a phone cannot reach it.
+
+`scripts/lan-relay.mjs` stays for a phone that should sync from a server on the Mac instead: it forwards every HTTP
+request and every WebSocket upgrade (the topics' socket of the following) to one target, the server's API, bodies
+unchanged; the admin port (10541) is refused as a target. It listens on the address and port it is given, `127.0.0.1`
+by default; on the Mac's local address the server's routes (public chain data) are readable from the local network
+until it is stopped, and the server's address is then typed in Config on the phone. It is not used with the public
+servers. The first time the app reaches the local network iOS asks for it, with the text of
+`NSLocalNetworkUsageDescription`.
 
 Checked on 2026-12-01, with nothing listening on any address but `127.0.0.1` and nothing signed: the relay on
 `127.0.0.1` refused the admin port as a target, and carried the app on the simulator (wallet A, Release build): a first
@@ -439,8 +479,9 @@ sync whose 24 requests equal `umbra-sync`'s straight to the server to the byte (
 the same five PIR calls; `scripts/compare-app-requests.mjs --first-sync` over the relay's `--log`), then two minutes of
 following through it (the topics' WebSocket at `ws://127.0.0.1:<port>`, a sync a height, each 341,720 bytes up as the
 app's Details showed). `scripts/run-device.sh build-unsigned` built the Release app for a phone (arm64, iOS 16.0, not
-signed, `NSLocalNetworkUsageDescription` in its Info.plist), and `SERVER` set its default server. **Not done yet:** the
-relay on the Mac's local address, a signed build, an install and a run on a phone (the plan's tasks 7.1 to 7.5).
+signed, `NSLocalNetworkUsageDescription` in its Info.plist), and `SERVER` set its default server. The public servers
+from the app on the simulator are under "What was measured". **Not done yet:** a signed build, an install and a run on
+a phone (the plan's tasks 7.1 to 7.5).
 
 ## Build and test
 

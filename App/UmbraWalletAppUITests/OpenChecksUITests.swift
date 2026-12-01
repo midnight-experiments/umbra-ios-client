@@ -93,10 +93,11 @@ extension UmbraWalletAppUITests {
     }
 
     /// Sets a switch of Config: a tap at the switch itself, at the row's right edge (a tap at the row's middle lands on
-    /// its label).
+    /// its label). The switch is brought to the middle of the screen first: at the top or the foot it can be under a
+    /// bar and still count as hittable, and the tap would land on the bar.
     func setSwitch(_ app: XCUIApplication, _ id: String, _ on: Bool) {
         let s = app.switches[id]
-        bring(app, s)
+        centre(app, s)
         XCTAssertTrue(s.waitForExistence(timeout: 5), id)
         if (s.value as? String == "1") != on {
             s.coordinate(withNormalizedOffset: CGVector(dx: 0.94, dy: 0.5)).tap()

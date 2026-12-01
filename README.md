@@ -395,6 +395,8 @@ Measured on 2026-12-01 (UTC), an Apple M4 Max shared with other runs, the "iPhon
   outside the app (`midnight-ledger-v9` 1.0.2 with `proof-verifying`), and each copy with one byte changed in a proof,
   or at 64 places spread over the transaction, refused; each hash the app showed equals `@midnightntwrk/ledger-v9`
   1.0.2's `transactionHash()` on the same bytes.
+- **The app's size**, Release, arm64, with the prover linked: 21.67 MB for a phone (14.68 MB with its symbols
+  stripped), 21.55 MB for the simulator (14.56 MB stripped), against 12.53 MB (8.08 MB) before it.
 - **Not measured here**: a phone (the room iOS reports, and the times, are a phone's to give); a proof refused for
   too little room outside the tests; the app suspended without the background time asked for.
 

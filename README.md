@@ -10,6 +10,8 @@ The iOS shell of the IPIR+SP client: a Swift package over the static libraries a
 | `Tests/PsClientTests/BindingsTests.swift` | every function of the bindings called once with a vector's input (`vendor/umbradb/`, the IPIR+SP vectors) or a test secret of the Rust repository's cross-check with the web wallet, against the value it gives; no server |
 | `vendor/umbradb/` | UmbraDB's private-sync test vectors that a client runs against its own code (`test/private-sync/vectors/`), its licence, and `COMMIT`, the UmbraDB commit they are copied from |
 | `scripts/vendor-umbradb-vectors.sh` | copies those vectors from a commit of an UmbraDB clone, without the server's own (`table-follow/`, `answer-at-a-height/`) |
+| `Sources/UmbraClient/` | UmbraDB's private-sync client library in Swift, ported from its TypeScript: the table layer (profile, shapes, placement, cells, capacity, the manifest, calls, refusals, routes, changes), the record formats (shielded, Dust spends and first coins, the date map, LEB128), the Merkle paths with the tree hash given by the caller, the IPIR+SP sizes and the masks file. It depends on nothing else in the package |
+| `Tests/UmbraClientTests/` | one XCTest file a vector folder, run on macOS (`scripts/test-client.sh`) |
 
 `Frameworks/` and `Sources/PsClient/ps_client.swift` are build outputs, copied in by `scripts/test.sh` and not
 committed. For distribution they would be zipped into a release asset and referenced with
@@ -40,6 +42,19 @@ them, decodes, and asserts that the decoded row equals the table's row byte for 
 With the XCFramework's Mac slice, the package also builds on macOS: once `scripts/test.sh` (or the Rust repository's
 `scripts/build-ios.sh` and the two copies it makes) has put `Frameworks/` and `Sources/PsClient/ps_client.swift` in
 place, `swift test --filter BindingsTests` runs the bindings' test with no simulator and no server.
+
+### UmbraClient on macOS
+
+```sh
+scripts/test-client.sh
+```
+
+It runs `swift test` on the Mac over UmbraDB's client vectors (`vendor/umbradb/test/private-sync/vectors/`, or the
+folder `UMBRADB_VECTORS` names), with no simulator and no server. The XCFramework has no macOS slice yet, so the script
+sets `UMBRA_WITHOUT_PS_CLIENT=1`, which leaves `PsClient` and its tests out of the package (`Package.swift`); without it
+the package is as before. What the vectors need and the library does not compute is not asserted here: the ledger's
+tree hash (group roots, the hashed siblings, a path's root) and the ledger's reading of the parameters and of Dust
+coins, which the Rust library gives.
 
 <!-- common: start (the same section in all four repositories) -->
 ## The four repositories

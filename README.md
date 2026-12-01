@@ -12,6 +12,10 @@ The iOS shell of the IPIR+SP client: a Swift package over the static libraries a
 | `scripts/vendor-umbradb-vectors.sh` | copies those vectors from a commit of an UmbraDB clone, without the server's own (`table-follow/`, `answer-at-a-height/`) |
 | `Sources/UmbraClient/` | UmbraDB's private-sync client library in Swift, ported from its TypeScript: the table layer (profile, shapes, placement, cells, capacity, the manifest, calls, refusals, routes, changes), the record formats (shielded, Dust spends and first coins, the date map, LEB128), the Merkle paths with the tree hash given by the caller, the IPIR+SP sizes and the masks file. It depends on nothing else in the package |
 | `Tests/UmbraClientTests/` | one XCTest file a vector folder, run on macOS (`scripts/test-client.sh`) |
+| `Sources/UmbraWallet/` | the wallet, ported from the web wallet's `src/` (`umbra-web-client`): HTTP and its meter, the PIR reader and its padding, storage, the scan over the CPU's cores, the shielded sync, the wallet and its view. The Dust sync comes next |
+| `Sources/umbra-sync/` | the macOS command line: one sync of a wallet, its reading written as the web wallet's `scripts/headless-sync.ts` writes it |
+| `Tests/UmbraWalletTests/` | the web wallet's tests ported case for case, the Dust commitment paths with the ledger's tree hash, the requests and the stores |
+| `scripts/stand-in-server.mjs`, `compare-web-wallet.*`, `failure-cases.sh` | the tools that compare `umbra-sync` with the web wallet against a real server, and its failure cases |
 
 `Frameworks/` and `Sources/PsClient/ps_client.swift` are build outputs, copied in by `scripts/test.sh` and not
 committed. For distribution they would be zipped into a release asset and referenced with
@@ -41,6 +45,33 @@ also runs `BindingsTests`, and the round trip is skipped because `PS_SERVER` is 
 `vendor/umbradb/test/private-sync/vectors/`, or the folder `UMBRADB_VECTORS` names. What the vectors hold that only the
 ledger computes is not asserted here: the tree hash (group roots, the hashed siblings, a path's root), Dust coins
 derived from a record or a spend, and the parameters' own bytes; the Rust library gives those.
+
+## UmbraWallet and umbra-sync
+
+`UmbraWallet` (`Sources/UmbraWallet/`) is the wallet over `UmbraClient` and the Rust library: so far the shielded half
+(the manifest, the files by byte range with `If-Match`, the scan on the device, the candidates' records and the paths
+by padded PIR calls, the spends from the nullifier file), as the web wallet syncs it. `umbra-sync` syncs one wallet on
+the Mac. The mnemonic is read from an environment variable (`PSS_MNEMONIC_A` by default) and is never printed or
+written; the wallet's data is kept in memory, or in a folder with `--storage`:
+
+```sh
+swift build -c release --product umbra-sync
+(set -a; . <a file that sets PSS_MNEMONIC_A>; set +a; .build/release/umbra-sync --no-dust --server http://127.0.0.1:10540 --padding full --out reading.json)
+```
+
+`--no-dust` is required until the Dust sync is built. The other options are `headless-sync.ts`'s: `--env`, `--syncs`,
+`--wait`, `--history`, `--genesis`, `--start-date`, `--calls`, `--short`.
+
+`scripts/compare-web-wallet.sh` syncs one wallet with `umbra-sync` and then with the web wallet's `headless-sync.ts`
+through `scripts/stand-in-server.mjs`, which pins the server's latest manifests at one height so both read the same
+height, and compares the two readings field by field and the requests phase by phase (`compare-web-wallet.mjs`).
+`scripts/failure-cases.sh` runs a stored wallet through the stand-in while it answers another genesis, `412`, a height
+that left the window, or closes every connection, and checks the reason is reported and the wallet unchanged.
+
+Measured on 2026-11-30 against a local Preprod server (an M4 Max, release build): for the two test wallets and each of
+the five padding policies, the readings and the requests equal the web wallet's; a first sync reads 3.4 MB and takes
+1.5 s, of which 1.2 s is the scan of 76,098 entries on 8 threads; a second sync with no new entry downloads 20 kB. Not
+measured: a phone, and a first sync with a start date.
 
 ## Build and test
 

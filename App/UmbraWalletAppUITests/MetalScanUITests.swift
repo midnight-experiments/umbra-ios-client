@@ -13,6 +13,7 @@ extension UmbraWalletAppUITests {
     /// The line Details shows of the last scan ("Last scan: metal (…).").
     func lastScan(_ app: XCUIApplication) -> String {
         tab(app, "Details")
+        app.openSection("scan")
         let line = app.staticTexts["last-scan"]
         bring(app, line)
         XCTAssertTrue(line.waitForExistence(timeout: 10), "the last scan's line")
@@ -50,8 +51,7 @@ extension UmbraWalletAppUITests {
         XCTAssertTrue(metal.hasPrefix("Last scan: metal ("), metal)
         let setup = scanSetup(app)
         XCTAssertTrue(setup.hasPrefix("Metal on ") && setup.contains("the known scan passed"), setup)
-        let header = lastSyncHeader(app)
-        bring(app, header)
+        let header = syncHeader(app, full: true)
         record("scan.txt", "metal first sync\t\(header.label)\t\(metal)\t\(setup)")
         try shot("scan-details-metal")
 
@@ -80,8 +80,7 @@ extension UmbraWalletAppUITests {
         let cpu = lastScan(app)
         XCTAssertTrue(cpu.hasPrefix("Last scan: cpu (") && !cpu.contains("Metal not used"), cpu)
         // The header is at the list's top, out of the tree while the scan's section is in view.
-        let cpuHeader = lastSyncHeader(app)
-        bring(app, cpuHeader)
+        let cpuHeader = syncHeader(app, full: true)
         record("scan.txt", "cpu chosen\t\(cpuHeader.label)\t\(cpu)")
 
         // Kept for the next launch: the wallet opens from the Keychain and scans on the CPU.

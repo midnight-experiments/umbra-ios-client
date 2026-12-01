@@ -85,6 +85,12 @@ public final class FileStorage: Storage {
         if files.fileExists(atPath: file.path) { try files.removeItem(at: file) }
     }
 
+    /// Removes the folder of the keys under `key/`, with whatever it still holds; nothing when there is none.
+    public func deleteFolder(_ key: String) throws {
+        let folder = try url(key)
+        if files.fileExists(atPath: folder.path) { try files.removeItem(at: folder) }
+    }
+
     public func keys(prefix: String) throws -> [String] {
         guard let walker = files.enumerator(at: root, includingPropertiesForKeys: [.isRegularFileKey]) else { return [] }
         let base = root.standardizedFileURL.path

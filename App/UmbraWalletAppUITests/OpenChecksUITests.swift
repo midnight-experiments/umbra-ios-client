@@ -1,5 +1,6 @@
-// The checks phases 5 and 6 of plan 00067 left open (task 7.0.1), as UI tests on the simulator: Save and sync with a
-// wallet open, each padding policy, keeping synced data off, the start date, Defaults, the Copy buttons, Read where coins
+// The checks phases 5 and 6 of plan 00067 left open (task 7.0.1), as UI tests on the simulator: Save Changes and Sync
+// with a wallet open, each padding policy, keeping synced data off, the start date, Restore Default Settings, the Copy
+// buttons, Read where coins
 // were spent, a wallet opened from a Zswap seed, the sync on return after a minute, the background entered in the middle
 // of a sync, and a sync that fails while following.
 //
@@ -117,7 +118,7 @@ extension UmbraWalletAppUITests {
         XCTAssertTrue(app.staticTexts[text].waitForExistence(timeout: 5), "Config shows \(text)")
     }
 
-    /// Save (and sync, with a wallet open) on Config, and waits for its notice.
+    /// Save Changes (and Sync, with a wallet open) on Config, and waits for its notice.
     func save(_ app: XCUIApplication, expect notice: String) {
         let button = app.buttons["save-config"]
         bring(app, button)
@@ -154,17 +155,22 @@ extension UmbraWalletAppUITests {
         waitForSynced(app)
     }
 
-    /// The header of the last sync on Details ("Last first sync, 1.37 s", with "failed: …" beside it after a failure); not
-    /// the scan's line "Last scan: …" further down.
-    func lastSyncHeader(_ app: XCUIApplication) -> XCUIElement {
-        app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Last ' AND NOT (label BEGINSWITH 'Last scan')")).firstMatch
+    /// The header of the last full or the last incremental sync on Details, scrolled into view: its label is "Last full
+    /// sync, 1.37 s" and the time, with "failed: …" after a failure, or the name alone before the first of its kind.
+    func syncHeader(_ app: XCUIApplication, full: Bool) -> XCUIElement {
+        let header = app.sectionHeader(full ? "last-full" : "last-incremental")
+        app.reveal(header)
+        return header
     }
 
-    /// The text under the last sync on Details: its requests, bytes, PIR calls and padding.
-    func lastSyncFooter(_ app: XCUIApplication) -> String {
+    /// The text under the last full or the last incremental sync on Details, its section opened (the other one folded,
+    /// whose text is the same but for its figures): its requests, bytes, PIR calls and padding.
+    func syncFooter(_ app: XCUIApplication, full: Bool) -> String {
+        app.closeSection(full ? "last-incremental" : "last-full")
+        app.openSection(full ? "last-full" : "last-incremental")
         let footer = app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'The files and masks are the same for every wallet'")).firstMatch
         bring(app, footer)
-        XCTAssertTrue(footer.exists, "the last sync's footer")
+        XCTAssertTrue(footer.exists, "the sync's footer")
         return footer.label
     }
 
@@ -180,9 +186,9 @@ extension UmbraWalletAppUITests {
         return Int(String(digits)) ?? 0
     }
 
-    // MARK: - Config: Save and sync, padding, keeping synced data, the start date, Defaults
+    // MARK: - Config: Save Changes and Sync, padding, keeping synced data, the start date, Restore Default Settings
 
-    /// With a wallet open and keeping synced data off: each padding policy chosen in Config, Save and sync, and the
+    /// With a wallet open and keeping synced data off: each padding policy chosen in Config, Save Changes and Sync, and the
     /// sync's requests in Details (written to `CHECKS/padding.txt`; the stand-in's log, marked before each, has their
     /// bytes for the comparison with `umbra-sync --padding`). Each is a first sync, as nothing is kept; and a new launch
     /// opens the wallet from the Keychain and syncs from nothing again.
@@ -197,12 +203,12 @@ extension UmbraWalletAppUITests {
             choosePadding(app, name)
             save(app, expect: "Saved and synced.")
             tab(app, "Details")
-            let header = lastSyncHeader(app)
-            bring(app, header)
-            // Read before the footer is scrolled to: a list keeps only the rows in view.
-            let title = header.label
-            XCTAssertTrue(title.hasPrefix("Last first sync"), title)
-            let footer = lastSyncFooter(app)
+            // Read before the footer is scrolled to: a list keeps only the rows in view. Every sync is a full one, as
+            // nothing is kept and nothing follows.
+            let title = syncHeader(app, full: true).label
+            XCTAssertTrue(title.hasPrefix("Last full sync, "), title)
+            XCTAssertEqual(syncHeader(app, full: false).label, "Last incremental sync", "no incremental sync")
+            let footer = syncFooter(app, full: true)
             XCTAssertTrue(footer.contains("(\(name))"), footer)
             record("padding.txt", "\(name)\t\(title)\t\(footer)")
         }
@@ -213,21 +219,20 @@ extension UmbraWalletAppUITests {
         again.launch()
         waitForSynced(again)
         tab(again, "Details")
-        let header = lastSyncHeader(again)
-        bring(again, header)
-        let title = header.label
-        XCTAssertTrue(title.hasPrefix("Last first sync"), title)
-        record("padding.txt", "launch again\t\(title)\t\(lastSyncFooter(again))")
+        let title = syncHeader(again, full: true).label
+        XCTAssertTrue(title.hasPrefix("Last full sync, "), title)
+        record("padding.txt", "launch again\t\(title)\t\(syncFooter(again, full: true))")
     }
 
     /// A start date: the first sync reads the date map of each module and starts its files there; with the date off
-    /// again, Save and sync reads every file from its start.
+    /// again, Save Changes and Sync reads every file from its start.
     func testStartDate() throws {
         let app = launch(fixture: false)
         try configureStandIn(app, persist: false, follow: false, startDate: true)
         control("mark", body: "start date on")
         restore(app, Self.publicPhrase)
         tab(app, "Details")
+        app.openSection("last-full")
         for phase in ["shielded · date map", "dust · date map"] {
             let row = app.staticTexts[phase]
             bring(app, row)
@@ -238,18 +243,19 @@ extension UmbraWalletAppUITests {
             record("start-date.txt", "\(phase)\t\(note.label)")
             row.tap()
         }
-        record("start-date.txt", "with the date\t\(lastSyncFooter(app))")
+        record("start-date.txt", "with the date\t\(syncFooter(app, full: true))")
         // The date off: every file from its start.
         control("mark", body: "start date off")
         tab(app, "Config")
         setSwitch(app, "start-date-switch", false)
         save(app, expect: "Saved and synced.")
         tab(app, "Details")
+        app.revealSection("last-full")
         XCTAssertFalse(app.staticTexts["shielded · date map"].exists)
-        record("start-date.txt", "without the date\t\(lastSyncFooter(app))")
+        record("start-date.txt", "without the date\t\(syncFooter(app, full: true))")
     }
 
-    /// Defaults: what was saved goes back to the defaults, and they are kept for the next launch.
+    /// Restore Default Settings: what was saved goes back to the defaults, and they are kept for the next launch.
     func testDefaults() throws {
         let app = launch(fixture: false)
         tab(app, "Config")
@@ -281,13 +287,14 @@ extension UmbraWalletAppUITests {
         XCTAssertEqual(again.switches["persist-switch"].value as? String, "0")
         XCTAssertTrue(again.staticTexts[Self.paddings[0].text].exists)
 
-        // Defaults.
+        // Restore Default Settings.
         let defaults = again.buttons["defaults"]
         bring(again, defaults)
+        XCTAssertEqual(defaults.label, "Restore Default Settings")
         defaults.tap()
         let notice = again.staticTexts["config-notice"]
         XCTAssertTrue(notice.waitForExistence(timeout: 5))
-        XCTAssertEqual(notice.label, "Defaults restored; an open wallet takes them at Save and sync.")
+        XCTAssertEqual(notice.label, "Default settings restored; an open wallet takes them at Save Changes and Sync.")
         func checkDefaults(_ a: XCUIApplication) {
             bring(a, a.textFields["address-server"])
             XCTAssertEqual(a.textFields["address-server"].value as? String, Self.publicServer)
@@ -335,11 +342,12 @@ extension UmbraWalletAppUITests {
         bring(app, height)
         XCTAssertTrue(height.waitForExistence(timeout: 60), "the spend's height")
         XCTAssertFalse(app.buttons["Read where coins were spent"].exists)
+        // In Details, among the earlier syncs, by its own name: neither a full sync nor an incremental one.
         tab(app, "Details")
-        let header = lastSyncHeader(app)
-        bring(app, header)
-        XCTAssertTrue(header.label.hasPrefix("Last read of where coins were spent"), header.label)
-        record("read-spends.txt", "\(header.label)\t\(lastSyncFooter(app))")
+        XCTAssertEqual(syncHeader(app, full: false).label, "Last incremental sync")
+        let earlier = earlierSyncs(app)
+        XCTAssertTrue(earlier.hasPrefix("read of where coins were spent, "), earlier)
+        record("read-spends.txt", earlier)
     }
 
     /// A wallet opened from a Zswap seed: it syncs its shielded half, says it has no Dust key, has the shielded address
@@ -361,15 +369,15 @@ extension UmbraWalletAppUITests {
         app.buttons["Done"].tap()
         // Following: the shielded topic only; a few heights and their syncs, none failed.
         tab(app, "Details")
-        let state = app.staticTexts["socket-state"]
-        bring(app, state)
-        wait(for: [expectation(for: NSPredicate(format: "label == 'Connected'"), evaluatedWith: state)], timeout: 60)
+        let state = app.sectionHeader("socket")
+        app.revealSection("socket")
+        wait(for: [expectation(for: NSPredicate(format: "label CONTAINS 'Connected'"), evaluatedWith: state)], timeout: 60)
         let start = statusHeight(app)
         XCTAssertTrue(poll(90) { statusHeight(app) >= start + 2 }, "two heights followed")
-        let header = lastSyncHeader(app)
-        bring(app, header)
-        XCTAssertFalse(app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'failed: '")).firstMatch.exists, header.label)
-        record("seed.txt", "\(header.label)\t\(lastSyncFooter(app))")
+        let full = syncHeader(app, full: true).label, header = syncHeader(app, full: false).label
+        XCTAssertFalse(full.contains("failed: "), full)
+        XCTAssertFalse(header.contains("failed: "), header)
+        record("seed.txt", "\(full)\t\(header)\t\(syncFooter(app, full: false))")
     }
 
     /// Receive's three Copy buttons: what each puts on the pasteboard is the address shown (pasted back on the Restore
@@ -388,10 +396,7 @@ extension UmbraWalletAppUITests {
             copy.tap()
             XCTAssertTrue(app.buttons["Copied"].waitForExistence(timeout: 5))
             app.buttons["Done"].tap()
-            tab(app, "Config")
-            let remove = app.buttons["remove-key"]
-            bring(app, remove)
-            remove.tap()
+            logout(app)
             XCTAssertTrue(app.buttons["restore-wallet"].waitForExistence(timeout: 10))
             app.buttons["restore-wallet"].tap()
             let paste = app.buttons["paste-words"].exists ? app.buttons["paste-words"] : app.buttons["Paste"]
@@ -422,10 +427,7 @@ extension UmbraWalletAppUITests {
         let address = app.staticTexts["address-shielded"].label
         app.buttons["Done"].tap()
         app.buttons["hide-words"].tap()
-        tab(app, "Config")
-        let remove = app.buttons["remove-key"]
-        bring(app, remove)
-        remove.tap()
+        logout(app)
         XCTAssertTrue(app.buttons["restore-wallet"].waitForExistence(timeout: 10))
         app.buttons["restore-wallet"].tap()
         let paste = app.buttons["paste-words"].exists ? app.buttons["paste-words"] : app.buttons["Paste"]
@@ -463,9 +465,8 @@ extension UmbraWalletAppUITests {
         XCTAssertTrue(poll(60) { received("/mod-shielded/manifest") > manifests }, "a sync on the return")
         waitForSynced(app)
         tab(app, "Details")
-        let header = lastSyncHeader(app)
-        bring(app, header)
-        XCTAssertTrue(header.label.hasPrefix("Last incremental sync"), header.label)
+        let header = syncHeader(app, full: false)
+        XCTAssertTrue(header.label.hasPrefix("Last incremental sync, "), header.label)
         record("return.txt", "after 70 s\t\(header.label)")
     }
 
@@ -495,12 +496,10 @@ extension UmbraWalletAppUITests {
         wait(for: [expectation(for: following, evaluatedWith: app.buttons["sync-status"])], timeout: 120)
         XCTAssertTrue(publicPhraseToken(app).label.contains("0 coins, 1 spent"))
         tab(app, "Details")
-        let state = app.staticTexts["socket-state"]
-        bring(app, state)
-        wait(for: [expectation(for: NSPredicate(format: "label == 'Connected'"), evaluatedWith: state)], timeout: 60)
-        let header = lastSyncHeader(app)
-        bring(app, header)
-        record("background.txt", "following\t\(header.label)\t\(earlierSyncs(app))")
+        let state = app.sectionHeader("socket")
+        app.revealSection("socket")
+        wait(for: [expectation(for: NSPredicate(format: "label CONTAINS 'Connected'"), evaluatedWith: state)], timeout: 60)
+        record("background.txt", "following\t\(syncHeader(app, full: false).label)\t\(earlierSyncs(app))")
 
         // Not following: Sync now, held the same way.
         tab(app, "Config")
@@ -520,16 +519,16 @@ extension UmbraWalletAppUITests {
         waitForSynced(app)
         XCTAssertTrue(publicPhraseToken(app).label.contains("0 coins, 1 spent"))
         tab(app, "Details")
-        bring(app, header)
-        record("background.txt", "not following\t\(header.label)\t\(earlierSyncs(app))")
+        record("background.txt", "not following\t\(syncHeader(app, full: false).label)\t\(earlierSyncs(app))")
     }
 
-    /// The earlier syncs' rows on Details, joined: their kinds, times and whether they failed.
+    /// The earlier syncs' rows on Details (the last 4), joined: their kinds and times; and the button to all of them.
     func earlierSyncs(_ app: XCUIApplication) -> String {
-        let title = app.staticTexts["Earlier syncs"]
-        bring(app, title)
-        let rows = app.staticTexts.matching(NSPredicate(format: "label CONTAINS ' sync, ' AND label ENDSWITH ' UTC'"))
-        return rows.allElementsBoundByIndex.map(\.label).joined(separator: " | ")
+        app.openSection("earlier")
+        let all = app.buttons["earlier-all"]
+        if all.exists { bring(app, all) }
+        let rows = app.staticTexts.matching(NSPredicate(format: "label ENDSWITH ' UTC' AND (label CONTAINS ' sync, ' OR label BEGINSWITH 'read of where')"))
+        return (rows.allElementsBoundByIndex.map(\.label) + (all.exists ? [all.label] : [])).joined(separator: " | ")
     }
 
     /// While following, the Dust routes close every connection: the follower's syncs fail, the wallet keeps what it
@@ -544,23 +543,22 @@ extension UmbraWalletAppUITests {
         tab(app, "Details")
         control("mark", body: "Dust routes failing")
         control("fail", body: #"{"prefix":"/mod-dust/"}"#)
-        let failed = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'failed: '")).firstMatch
-        let header = lastSyncHeader(app)
-        bring(app, header)
-        XCTAssertTrue(failed.waitForExistence(timeout: 90), "a follower's sync failed")
-        let reason = failed.label
+        // The failure shows in the header of the last incremental sync.
+        let header = syncHeader(app, full: false)
+        wait(for: [expectation(for: NSPredicate(format: "label CONTAINS 'failed: '"), evaluatedWith: header)], timeout: 90)
+        let reason = header.label
         let heightAtFailure = statusHeight(app)
         // The wallet keeps what it showed, and keeps following.
-        let state = app.staticTexts["socket-state"]
-        bring(app, state)
-        XCTAssertEqual(state.label, "Connected")
+        let state = app.sectionHeader("socket")
+        app.revealSection("socket")
+        XCTAssertTrue(state.label.contains("Connected"), state.label)
         tab(app, "Wallet")
         XCTAssertTrue(publicPhraseToken(app).label.contains("0 coins, 1 spent"))
         tab(app, "Details")
         control("mark", body: "Dust routes answer again")
         control("clear")
-        bring(app, header)
-        XCTAssertTrue(failed.waitForNonExistence(timeout: 90), "a later sync passed")
+        app.revealSection("last-incremental")
+        wait(for: [expectation(for: NSPredicate(format: "NOT (label CONTAINS 'failed: ')"), evaluatedWith: header)], timeout: 90)
         XCTAssertTrue(poll(60) { statusHeight(app) > heightAtFailure }, "the files moved on")
         record("fail-following.txt", "\(reason)\t\(header.label)\t\(earlierSyncs(app))")
     }

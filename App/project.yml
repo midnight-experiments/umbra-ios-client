@@ -51,7 +51,7 @@ targets:
           NSAllowsLocalNetworking: true
         # What iOS shows when the app first reaches an address of the local network (a server typed in Config).
         NSLocalNetworkUsageDescription: Syncs this wallet from the UmbraDB server on your local network, set in Config.
-        # The addresses Config starts from, and Defaults brings back; a person changes them in Config.
+        # The addresses Config starts from, and Restore Default Settings brings back; a person changes them in Config.
         UmbraDefaultServer: $(UMBRA_DEFAULT_SERVER)
         UmbraDefaultProver: $(UMBRA_DEFAULT_PROVER)
         UmbraDefaultNode: $(UMBRA_DEFAULT_NODE)

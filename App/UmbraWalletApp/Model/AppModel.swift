@@ -38,6 +38,8 @@ enum Sheet: String, Identifiable {
     case receive, send
     /// Every frame the WebSocket's log keeps.
     case frames
+    /// Every earlier sync of Details.
+    case syncs
     var id: String { rawValue }
 }
 
@@ -83,7 +85,8 @@ final class AppModel: ObservableObject {
     @Published private(set) var config: AppConfig
     /// What the Config screen holds, typed and not saved yet: applied by Save.
     @Published var draft: AppConfig
-    /// The rows of the Wallet and Details screens that are open: `dust`, a token type, `coin:<commitment>`, …
+    /// The rows and sections of the Wallet and Details screens that are open: `dust`, a token type, `coin:<commitment>`,
+    /// `section:<key>`, … None at launch, and none again when a wallet is opened.
     @Published var open: Set<String> = []
     /// A new wallet's words, shown until dismissed.
     @Published private(set) var newWords = ""
@@ -237,6 +240,7 @@ final class AppModel: ObservableObject {
     /// configuration says so.
     private func openWallet(_ secret: String, keep: Bool) async {
         let c = config
+        open.removeAll()
         guard await run("Deriving the keys…", .open(server: c.serverTrimmed, secret: secret, options: c.walletOptions, persist: c.persist, scanner: c.scanner)),
               state != nil else { return }
         if keep {
@@ -317,27 +321,32 @@ final class AppModel: ObservableObject {
         await run("Measuring the scan…", .measureScan)
     }
 
-    /// Remove key: the wallet closes, the Keychain entry is deleted, and the first screen returns. What was synced
-    /// stays on the device until Forget synced data.
-    func removeKey() async {
+    /// Logout: the wallet closes, everything stored for it on this device is deleted (what each server it synced from
+    /// gave), then its key in the Keychain, and the first screen returns. Config's settings stay. Opening the wallet again
+    /// takes its words, and its first sync reads everything again.
+    func logout() async {
+        guard let walletId = state?.view.walletId else { return }
         notice = ""
-        _ = try? await model.handle(.close)
+        var problems: [String] = []
+        do {
+            _ = try await model.handle(.logout(walletId: walletId))
+        } catch {
+            problems.append(message(error))
+        }
         do {
             try KeyStore.delete()
         } catch {
-            self.error = message(error)
+            problems.append(message(error))
         }
+        error = problems.joined(separator: " ")
         state = nil
+        syncFailure = nil
         newWords = ""
         restoring = false
         open.removeAll()
         sheet = nil
         send = SendState()
         tab = .wallet
-    }
-
-    func forget() async {
-        if await run("Forgetting…", .forget) { notice = "Synced data dropped: the next sync reads everything again." }
     }
 
     /// The Dust balance grows with time: the view is asked again while the Wallet screen shows and nothing runs.
@@ -393,8 +402,8 @@ final class AppModel: ObservableObject {
 
     // MARK: - Config
 
-    /// Save (and sync, with a wallet open): the configuration typed becomes the one in effect; an open wallet moves to
-    /// it with the keys it holds.
+    /// Save Changes (and Sync, with a wallet open): the configuration typed becomes the one in effect; an open wallet
+    /// moves to it with the keys it holds.
     func applyConfig() async {
         draft.every = max(0, draft.every)
         config = draft
@@ -416,7 +425,7 @@ final class AppModel: ObservableObject {
         config = AppConfig.defaults
         draft = config
         config.save()
-        notice = "Defaults restored; an open wallet takes them at Save and sync."
+        notice = "Default settings restored; an open wallet takes them at Save Changes and Sync."
     }
 
     /// One of the Preprod servers Config offers: its address in the field, and the Preprod network with its genesis.

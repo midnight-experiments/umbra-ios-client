@@ -94,6 +94,10 @@ public final class Wallet {
     /// Nil for a wallet with no Dust key, or opened with `dust` off.
     public let dust: DustWallet?
     public private(set) var reports: [SyncReport] = []
+    /// The last full sync's report (kind `first`: the wallet's first sync, or the first after its data was dropped),
+    /// kept apart from the 60 in `reports`, which a wallet that syncs at every height fills with incremental syncs
+    /// within minutes. Kept with them, in memory: neither is written to storage.
+    public private(set) var lastFullSync: SyncReport?
     /// The core's ledger parameters, read at each sync.
     public private(set) var parameters: JSONValue?
     public let prover: String?
@@ -150,6 +154,16 @@ public final class Wallet {
 
     /// Where this wallet's data is stored: `wallet/<wallet identifier>/<first 12 hex digits of the server's SHA-256>`.
     public var storagePrefix: String { prefix }
+
+    /// Deletes everything `storage` holds for the wallet `walletId`, whatever server it was synced from: every key under
+    /// `wallet/<wallet identifier>/`, and in a store of files the folder that held them. For a wallet no one has open
+    /// (the app's Logout closes it first).
+    public static func deleteStored(walletId: String, storage: Storage) throws {
+        let folder = "wallet/\(walletId)"
+        try checkStorageKey(folder)
+        for key in try storage.keys(prefix: folder + "/") { try storage.delete(key) }
+        if let files = storage as? FileStorage { try files.deleteFolder(folder) }
+    }
 
     /// Whether an earlier session left a synced state.
     public var synced: Bool { shielded.state.manifest != nil }
@@ -241,10 +255,12 @@ public final class Wallet {
         return report
     }
 
-    /// Keeps a report, and only the last 60: a wallet that syncs at every height makes one every few seconds.
-    private func keep(_ report: SyncReport) {
+    /// Keeps a report, and only the last 60: a wallet that syncs at every height makes one every few seconds. A full
+    /// sync's is kept apart too, until the next full sync.
+    func keep(_ report: SyncReport) {
         reports.append(report)
         if reports.count > syncReportsKept { reports.removeFirst(reports.count - syncReportsKept) }
+        if report.kind == "first" { lastFullSync = report }
     }
 
     /// Reads, on demand, where the spent coins were spent (the nullifier table).

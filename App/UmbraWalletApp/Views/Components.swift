@@ -1,7 +1,7 @@
 // The pieces the screens share, in native controls: the brand's colours and the Midnight mark, a badge, a pair of a
 // name and a value, a folded row (the web wallet's accordion rows, here a disclosure group whose open state the model
-// keeps), a sync's phases, and a message. Each screen has the web wallet's context: the Wallet on the brand's blue, the
-// Details light, the Config dark.
+// keeps), a section that starts folded (its header alone, a tap opening it), a sync's phases, and a message. Each screen
+// has the web wallet's context: the Wallet on the brand's blue, the Details light, the Config dark.
 
 import SwiftUI
 import UmbraWallet
@@ -130,6 +130,64 @@ struct Fold<Label: View, Content: View>: View {
         } label: {
             label()
         }
+    }
+}
+
+/// A section of a list that starts folded: its header alone shows, as the section's first row, with a chevron; a tap on
+/// it opens or closes the section. `key` names it among what the model keeps open (`section:<key>`), and the UI tests
+/// find its header as `section-<key>`. A section folds the same way with one call:
+/// `FoldingSection(key: "prover") { Text("Prover") } content: { … }`.
+struct FoldingSection<Header: View, Content: View, Footer: View>: View {
+    @EnvironmentObject var model: AppModel
+    let key: String
+    @ViewBuilder let header: () -> Header
+    @ViewBuilder let content: () -> Content
+    @ViewBuilder let footer: () -> Footer
+
+    init(key: String, @ViewBuilder header: @escaping () -> Header, @ViewBuilder content: @escaping () -> Content,
+         @ViewBuilder footer: @escaping () -> Footer) {
+        self.key = key
+        self.header = header
+        self.content = content
+        self.footer = footer
+    }
+
+    private var open: Bool { model.open.contains("section:\(key)") }
+
+    var body: some View {
+        Section {
+            Button {
+                withAnimation(.easeInOut(duration: 0.2)) {
+                    if open { model.open.remove("section:\(key)") } else { model.open.insert("section:\(key)") }
+                }
+            } label: {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    header()
+                        .font(.headline)
+                        .foregroundStyle(Color.primary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    Image(systemName: "chevron.right")
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                        .rotationEffect(.degrees(open ? 90 : 0))
+                        .accessibilityHidden(true)
+                }
+                .padding(.vertical, 6)
+                .contentShape(Rectangle())
+            }
+            .accessibilityIdentifier("section-\(key)")
+            .accessibilityValue(open ? "Open" : "Folded")
+            .accessibilityHint(open ? "Folds the section." : "Opens the section.")
+            if open { content() }
+        } footer: {
+            if open { footer() }
+        }
+    }
+}
+
+extension FoldingSection where Footer == EmptyView {
+    init(key: String, @ViewBuilder header: @escaping () -> Header, @ViewBuilder content: @escaping () -> Content) {
+        self.init(key: key, header: header, content: content, footer: { EmptyView() })
     }
 }
 

@@ -1,6 +1,7 @@
 // The wallet's model: one actor that owns the open wallet and takes the requests of the web wallet's `src/worker.ts`
-// (open, configure, sync, history, measure the scan, view, follow, unfollow, close, forget), one at a time in the order
-// they came, and answers each with the state the screens draw.
+// (open, configure, sync, history, measure the scan, view, follow, unfollow, close, forget), and Logout's (the wallet
+// closed, then everything stored for it deleted), one at a time in the order they came, and answers each with the state
+// the screens draw.
 //
 // The secret reaches it once, at open, and is not kept here: the keys stay in the Rust library behind the wallet's
 // `WalletKeys`, and the Keychain holds the secret (`KeyStore`). A move to another server or other options
@@ -34,12 +35,16 @@ enum WalletRequest: Sendable {
     case unfollow
     case close
     case forget
+    /// Closes the wallet and deletes everything Application Support holds for the wallet `walletId`, from every server.
+    case logout(walletId: String)
 }
 
 /// What the screens draw: the wallet's view, its reports, and what the model knows of it.
 struct WalletState: Sendable {
     let view: WalletView
     let reports: [SyncReport]
+    /// The last full sync's report, kept apart from the 60 `reports` (it can be older than all of them).
+    let lastFull: SyncReport?
     let synced: Bool
     let scanner: String
     /// How the Metal scan was prepared at this launch, or why it is not used.
@@ -50,7 +55,7 @@ struct WalletState: Sendable {
 
     /// The same state with the following's status and the socket's record of a later moment.
     func with(following: FollowingStatus?, socket: SocketView?, version: Int) -> WalletState {
-        WalletState(view: view.with(following: following, socket: socket), reports: reports, synced: synced, scanner: scanner,
+        WalletState(view: view.with(following: following, socket: socket), reports: reports, lastFull: lastFull, synced: synced, scanner: scanner,
                     scanSetup: scanSetup, scanMeasurements: scanMeasurements, version: version)
     }
 }
@@ -68,8 +73,8 @@ protocol OpenWallet: AnyObject {
 
 extension Wallet: OpenWallet {
     func currentState(version: Int, scanSetup: String?) throws -> WalletState {
-        WalletState(view: try view(), reports: reports, synced: synced, scanner: scanner.name, scanSetup: scanSetup, scanMeasurements: scanMeasurements,
-                    version: version)
+        WalletState(view: try view(), reports: reports, lastFull: lastFullSync, synced: synced, scanner: scanner.name, scanSetup: scanSetup,
+                    scanMeasurements: scanMeasurements, version: version)
     }
 
     func syncNow(progress: (@Sendable ([PhaseCost]) -> Void)?) async -> SyncReport { await sync(progress: progress) }
@@ -226,6 +231,11 @@ actor WalletModel {
             stopFollowing()
             try wallet?.forgetData()
             return try state()
+        case let .logout(walletId):
+            stopFollowing()
+            wallet = nil
+            try Wallet.deleteStored(walletId: walletId, storage: try FileStorage.applicationSupport())
+            return nil
         }
     }
 

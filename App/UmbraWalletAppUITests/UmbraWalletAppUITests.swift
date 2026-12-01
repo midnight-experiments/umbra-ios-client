@@ -92,8 +92,21 @@ final class UmbraWalletAppUITests: XCTestCase {
 
     // MARK: - the first screen, against the stand-in server
 
+    /// Logout on Config, confirmed: the wallet closes, its key and what was synced for it are deleted, and the first
+    /// screen returns.
+    func logout(_ app: XCUIApplication) {
+        tab(app, "Config")
+        let button = app.buttons["logout"]
+        centre(app, button)
+        button.tap()
+        let alert = app.alerts.firstMatch
+        XCTAssertTrue(alert.waitForExistence(timeout: 5), "Logout's confirmation")
+        alert.buttons["Logout"].tap()
+        XCTAssertTrue(app.buttons["create-wallet"].waitForExistence(timeout: 10))
+    }
+
     /// Create new wallet: 24 words shown once, the wallet syncs through the stand-in, the words go away at "I saved
-    /// them"; Remove key brings the first screen back.
+    /// them"; Logout brings the first screen back.
     func testCreateNewWallet() throws {
         let app = launch(fixture: false)
         try useStandIn(app)
@@ -106,10 +119,7 @@ final class UmbraWalletAppUITests: XCTestCase {
         XCTAssertEqual(app.staticTexts["no-coins"].label, "No shielded coin found.")
         app.buttons["hide-words"].tap()
         XCTAssertFalse(app.staticTexts["new-words"].exists)
-        tab(app, "Config")
-        reveal(app, app.buttons["remove-key"])
-        app.buttons["remove-key"].tap()
-        XCTAssertTrue(app.buttons["create-wallet"].waitForExistence(timeout: 10))
+        logout(app)
     }
 
     /// Restore wallet: the field, Back to the choice, a phrase whose checksum fails refused with nothing derived, and
@@ -199,11 +209,11 @@ final class UmbraWalletAppUITests: XCTestCase {
         app.buttons["open-wallet"].tap()
         waitForSynced(app)
         tab(app, "Details")
-        let state = app.staticTexts["socket-state"]
-        reveal(app, state)
-        XCTAssertTrue(state.waitForExistence(timeout: 30))
-        wait(for: [expectation(for: NSPredicate(format: "label == 'Connected'"), evaluatedWith: state)], timeout: 60)
-        XCTAssertTrue(app.staticTexts["socket-frames"].exists)
+        // The card's header names the socket's state.
+        let state = app.sectionHeader("socket")
+        app.openSection("socket")
+        wait(for: [expectation(for: NSPredicate(format: "label CONTAINS 'Connected'"), evaluatedWith: state)], timeout: 60)
+        XCTAssertTrue(app.staticTexts["socket-frames"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.staticTexts["socket-heights"].label.hasPrefix("shielded "), app.staticTexts["socket-heights"].label)
         try shot("socket-card-top")
         // Enough frames for the card to list 4 and send the rest to its sheet: the server's and the stand-in's.
@@ -237,13 +247,13 @@ final class UmbraWalletAppUITests: XCTestCase {
         XCTAssertTrue(resync.waitForExistence(timeout: 10))
         // The card's header, scrolled back into view (a list draws only the rows in view).
         for _ in 0..<8 where !(state.exists && state.isHittable) { app.swipeDown() }
-        wait(for: [expectation(for: NSPredicate(format: "label == 'Stopped'"), evaluatedWith: state)], timeout: 10)
+        wait(for: [expectation(for: NSPredicate(format: "label CONTAINS 'Stopped'"), evaluatedWith: state)], timeout: 10)
         try shot("socket-stopped")
         centre(app, resync)
         resync.tap()
         XCTAssertTrue(stop.waitForExistence(timeout: Self.syncTimeout), "the socket opens again after the sync")
         for _ in 0..<8 where !(state.exists && state.isHittable) { app.swipeDown() }
-        wait(for: [expectation(for: NSPredicate(format: "label == 'Connected'"), evaluatedWith: state)], timeout: 60)
+        wait(for: [expectation(for: NSPredicate(format: "label CONTAINS 'Connected'"), evaluatedWith: state)], timeout: 60)
     }
 
     // MARK: - Config's tests of the three addresses
@@ -376,17 +386,21 @@ final class UmbraWalletAppUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Synced to height 3,652,800"].exists)
         app.buttons["Details →"].tap()
 
-        // Details: the last sync, its phases and requests, the sizes, the scan, the parameters.
-        XCTAssertTrue(app.staticTexts["Last first sync, 1.37 s"].waitForExistence(timeout: 5))
-        XCTAssertTrue(app.staticTexts["shielded · scan"].exists)
-        XCTAssertTrue(el(app, "requests").exists)
-        el(app, "requests").tap()
+        // Details: the last full sync, its phases and requests, the sizes, the scan, the parameters.
+        let full = app.sectionHeader("last-full")
+        XCTAssertTrue(full.waitForExistence(timeout: 5))
+        XCTAssertTrue(full.label.hasPrefix("Last full sync, 1.37 s"), full.label)
+        app.openSection("last-full")
+        XCTAssertTrue(app.staticTexts["shielded · scan"].waitForExistence(timeout: 5))
+        XCTAssertTrue(el(app, "requests-full").exists)
+        el(app, "requests-full").tap()
         XCTAssertTrue(app.staticTexts["GET /mod-shielded/manifest"].waitForExistence(timeout: 5))
-        reveal(app, app.buttons["measure-scan"])
+        app.openSection("scan")
+        app.reveal(app.buttons["measure-scan"])
         app.buttons["measure-scan"].tap()
         XCTAssertTrue(app.staticTexts["75,000 entries"].waitForExistence(timeout: 10))
-        reveal(app, app.staticTexts["Ledger parameters of the last sync"])
-        XCTAssertTrue(app.staticTexts["Ledger parameters of the last sync"].exists)
+        app.openSection("parameters")
+        XCTAssertTrue(app.sectionHeader("parameters").label.hasPrefix("Ledger parameters of the last sync"))
 
         // Config: the Preprod servers, the three addresses with Test, the network, the sync, this wallet.
         tab(app, "Config")
@@ -397,9 +411,8 @@ final class UmbraWalletAppUITests: XCTestCase {
         XCTAssertEqual(app.textFields["address-prover"].value as? String, Self.emptyAddress)
         XCTAssertEqual(app.textFields["address-node"].value as? String, Self.publicNode)
         XCTAssertTrue(app.buttons["test-server"].exists)
-        reveal(app, app.buttons["remove-key"])
-        XCTAssertTrue(app.buttons["remove-key"].exists)
-        XCTAssertTrue(app.buttons["forget-data"].exists)
+        reveal(app, app.buttons["logout"])
+        XCTAssertTrue(app.buttons["logout"].exists)
 
         // Receive: the three addresses, each with Copy.
         app.openReceive()
@@ -414,7 +427,7 @@ final class UmbraWalletAppUITests: XCTestCase {
 
     /// Receive and Send in the tab bar: absent with no wallet open (three entries); with the fixture wallet open, five in
     /// order; each sheet opened on the first tap from each screen, twice in a row, and after it closes the screen is
-    /// still the one shown and the one selected, Receive and Send never selected; gone again after Remove key.
+    /// still the one shown and the one selected, Receive and Send never selected; gone again after Logout.
     func testReceiveAndSendInTheTabBar() {
         let none = launch(fixture: false)
         XCTAssertTrue(none.buttons["create-wallet"].waitForExistence(timeout: 20))
@@ -429,7 +442,7 @@ final class UmbraWalletAppUITests: XCTestCase {
         // What shows that a screen is the one shown.
         let screens: [(name: String, mark: XCUIElement)] = [
             ("Wallet", app.staticTexts["dust-balance"]),
-            ("Details", app.staticTexts["Last first sync, 1.37 s"]),
+            ("Details", app.sectionHeader("last-full")),
             ("Config", app.textFields["address-server"]),
         ]
         func stillShown(_ name: String, _ mark: XCUIElement, after what: String) {
@@ -460,10 +473,8 @@ final class UmbraWalletAppUITests: XCTestCase {
             }
         }
 
-        // Remove key closes the wallet: the two entries go with it.
-        reveal(app, app.buttons["remove-key"])
-        app.buttons["remove-key"].tap()
-        XCTAssertTrue(app.buttons["create-wallet"].waitForExistence(timeout: 10))
+        // Logout closes the wallet: the two entries go with it.
+        logout(app)
         XCTAssertEqual(app.tabBars.buttons.allElementsBoundByIndex.map(\.label), ["Wallet", "Details", "Config"])
     }
 
@@ -611,6 +622,54 @@ extension XCUIApplication {
     /// Opens the Send sheet over the screen shown.
     func openSend() {
         sendEntry.tap()
+    }
+
+    /// A section's header on Details (`FoldingSection`), by its key: `last-full`, `last-incremental`, `socket`, `sizes`,
+    /// `scan`, `parameters`, `earlier`. Its label is what the header shows; its value "Open" or "Folded".
+    func sectionHeader(_ key: String) -> XCUIElement {
+        buttons["section-\(key)"]
+    }
+
+    /// Scrolls until `element` is on the screen clear of the bars: towards the top first, where the sections' headers
+    /// are, then down; then by short drags until it is between a sixth and two thirds of the screen's height (a row at
+    /// the foot of a list can be in view and still under the tab bar, where a tap does not reach it).
+    func reveal(_ element: XCUIElement) {
+        for _ in 0..<6 where !element.exists { swipeDown() }
+        for _ in 0..<14 where !element.exists { swipeUp() }
+        for _ in 0..<8 {
+            guard element.exists else { return }
+            let y = element.frame.midY, height = frame.height
+            if y > height / 6 && y < height * 2 / 3 { return }
+            let start = coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+            start.press(forDuration: 0.05, thenDragTo: coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: y >= height * 2 / 3 ? 0.3 : 0.7)))
+            if element.exists && abs(element.frame.midY - y) < 1 { return }
+        }
+    }
+
+    /// Scrolls a section's header of Details into view.
+    func revealSection(_ key: String) {
+        reveal(sectionHeader(key))
+    }
+
+    /// Opens a section of Details, the one way the tests do: its header scrolled into view and tapped, unless the section
+    /// is open already.
+    func openSection(_ key: String, file: StaticString = #filePath, line: UInt = #line) {
+        setSection(key, open: true, file: file, line: line)
+    }
+
+    /// Folds a section of Details.
+    func closeSection(_ key: String, file: StaticString = #filePath, line: UInt = #line) {
+        setSection(key, open: false, file: file, line: line)
+    }
+
+    private func setSection(_ key: String, open: Bool, file: StaticString, line: UInt) {
+        let header = sectionHeader(key)
+        reveal(header)
+        XCTAssertTrue(header.waitForExistence(timeout: 5), "the section \(key)", file: file, line: line)
+        let wanted = open ? "Open" : "Folded"
+        if header.value as? String != wanted { header.tap() }
+        let done = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", wanted), object: header)
+        XCTAssertEqual(XCTWaiter.wait(for: [done], timeout: 5), .completed, "the section \(key) \(wanted)", file: file, line: line)
     }
 }
 

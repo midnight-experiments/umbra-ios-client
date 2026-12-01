@@ -24,6 +24,8 @@ final class FixtureWallet: OpenWallet {
     private let addresses: WalletAddressesView
     private let walletId: String
     private var reports: [SyncReport] = []
+    /// The last report of kind `first`, as the live wallet keeps it.
+    private var lastFull: SyncReport? { reports.last { $0.kind == "first" } }
     private var forgotten = false
     private var measurements: [ScanMeasurement] = []
     /// Whether it shows the made-up following (`-UmbraUITestFixtureFollowing`).
@@ -145,10 +147,10 @@ final class FixtureWallet: OpenWallet {
             held: [("shielded: commitments file", synced ? 2_739_528 : 0), ("dust: spend entries", synced ? 7_128_000 : 0)],
             padding: options.sync.padding.rawValue)
         guard following, synced else {
-            return WalletState(view: view, reports: reports, synced: synced, scanner: "cpu (fixture)", scanSetup: nil, scanMeasurements: measurements,
-                               version: version)
+            return WalletState(view: view, reports: reports, lastFull: lastFull, synced: synced, scanner: "cpu (fixture)", scanSetup: nil,
+                               scanMeasurements: measurements, version: version)
         }
-        return WalletState(view: followingView(view), reports: reports, synced: synced, scanner: "cpu (fixture)", scanSetup: nil,
+        return WalletState(view: followingView(view), reports: reports, lastFull: lastFull, synced: synced, scanner: "cpu (fixture)", scanSetup: nil,
                            scanMeasurements: measurements, version: version)
     }
 

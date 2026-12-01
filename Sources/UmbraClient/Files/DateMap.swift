@@ -33,6 +33,10 @@ public struct DateMap: Hashable, Sendable {
     public let t0: Int
     /// Pointer j of each day j: the counters before the first block of the day.
     public let pointers: [DateMapCounters]
+    public init(t0: Int, pointers: [DateMapCounters]) {
+        self.t0 = t0
+        self.pointers = pointers
+    }
 }
 
 /// The date map `bytes`, decoded. Refuses a file shorter than T0 and one pair, a pair cut short, and a sum past 2^53.

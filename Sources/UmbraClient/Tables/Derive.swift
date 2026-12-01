@@ -50,11 +50,24 @@ public struct MaskPart: Hashable, Sendable {
     public let block: Int
     /// The route's parts after the module's prefix: `<height>/masks/<name>/<table>/<block>`.
     public let route: String
+    public init(name: String, table: Int, block: Int, route: String) {
+        self.name = name
+        self.table = table
+        self.block = block
+        self.route = route
+    }
 }
 
 /// The route of one column block's masks at `height`.
 public func maskRoute(height: Int, name: String, table: Int, block: Int) -> String {
     "\(height)/masks/\(name)/\(table)/\(block)"
+}
+
+/// One padded call to a name: ⌈`callRequests` / N⌉ requests to each of its N tables.
+public struct PaddedCall: Hashable, Sendable {
+    public let tables: Int
+    public let requestsPerTable: Int
+    public let requests: Int
 }
 
 /// What identifies the setup of table k: the profile, the rows, the seed and the snapshot.
@@ -225,6 +238,13 @@ extension Manifest {
         try checkCount(key, "a key")
         if key >= t.records { throw RangeError("\(name) has \(t.records) records at height \(height), no key \(key)") }
         return try profile.placeRecord(recordBytes: t.recordBytes, layout: t.placement, key: key)
+    }
+
+    /// The call a wallet sends to `name`, whatever it reads: ⌈`callRequests` / N⌉ requests to each of its N tables.
+    public func callOf(_ name: String) throws -> PaddedCall {
+        let tables = try tablesOf(name).tables
+        let perTable = try profile.requestsPerTable(tables: tables)
+        return PaddedCall(tables: tables, requestsPerTable: perTable, requests: tables * perTable)
     }
 
     /// The setup inputs of table k of `name`: the same for every table of a name, the seed and snapshot zeros.

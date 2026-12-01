@@ -207,6 +207,11 @@ public struct NullifierSpendAt: Hashable, Sendable {
     public let position: Int
     public let height: UInt32
     public let transactionIndex: UInt32
+    public init(position: Int, height: UInt32, transactionIndex: UInt32) {
+        self.position = position
+        self.height = height
+        self.transactionIndex = transactionIndex
+    }
 }
 
 private func checkNullifier(_ nullifier: [UInt8]) throws {

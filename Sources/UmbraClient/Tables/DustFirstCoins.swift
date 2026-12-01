@@ -73,6 +73,10 @@ public struct FirstCoinChange: Hashable, Sendable {
     public let index: Int
     /// Its new spent time, seconds since 1970.
     public let spentTime: UInt64
+    public init(index: Int, spentTime: UInt64) {
+        self.index = index
+        self.spentTime = spentTime
+    }
 }
 
 /// One entry of the map that matches a key.
@@ -81,6 +85,10 @@ public struct FirstCoinMatch: Hashable, Sendable {
     public let index: Int
     /// Which of the keys it matches (its position in the list given).
     public let key: Int
+    public init(index: Int, key: Int) {
+        self.index = index
+        self.key = key
+    }
 }
 
 /// A value the record or a file entry cannot hold.

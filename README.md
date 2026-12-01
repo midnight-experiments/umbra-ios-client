@@ -35,8 +35,9 @@ simulator and no server:
 scripts/test-client.sh
 ```
 
-It runs `swift test` with `UMBRA_WITHOUT_PS_CLIENT=1`, which leaves `PsClient` and its tests out of the package
-(`Package.swift`) for an XCFramework with no Mac slice; without the variable the package is as before. The vectors are
+It runs `swift test`. In a checkout with no `Frameworks/` it sets `UMBRA_WITHOUT_PS_CLIENT=1`, which leaves `PsClient`
+and its tests out of the package (`Package.swift`), so nothing has to be built first; with the XCFramework in place it
+also runs `BindingsTests`, and the round trip is skipped because `PS_SERVER` is not set. The vectors are
 `vendor/umbradb/test/private-sync/vectors/`, or the folder `UMBRADB_VECTORS` names. What the vectors hold that only the
 ledger computes is not asserted here: the tree hash (group roots, the hashed siblings, a path's root), Dust coins
 derived from a record or a spend, and the parameters' own bytes; the Rust library gives those.
@@ -58,7 +59,7 @@ them, decodes, and asserts that the decoded row equals the table's row byte for 
 
 With the XCFramework's Mac slice, the package also builds on macOS: once `scripts/test.sh` (or the Rust repository's
 `scripts/build-ios.sh` and the two copies it makes) has put `Frameworks/` and `Sources/PsClient/ps_client.swift` in
-place, `swift test --filter BindingsTests` runs the bindings' test with no simulator and no server.
+place, `swift test` runs the bindings' test and UmbraClient's with no simulator and no server.
 
 <!-- common: start (the same section in all four repositories) -->
 ## The four repositories

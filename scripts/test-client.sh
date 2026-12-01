@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
-# UmbraClient's tests on macOS, over UmbraDB's client vectors in vendor/umbradb/test/private-sync/vectors/: no simulator,
-# no server. UMBRA_WITHOUT_PS_CLIENT=1 leaves PsClient out of the package while the XCFramework has no macOS slice (see
-# Package.swift); remove it here once it has one.
+# The tests that need no simulator and no server, on macOS: UmbraClient's, over UmbraDB's client vectors in
+# vendor/umbradb/test/private-sync/vectors/, and, when Frameworks/ holds the XCFramework (scripts/test.sh or the Rust
+# repository's scripts/build-ios.sh put it there), the bindings' test. The round trip is skipped: it needs the server.
+# With no Frameworks/, UMBRA_WITHOUT_PS_CLIENT=1 leaves PsClient out of the package (see Package.swift).
 set -euo pipefail
 cd "$(dirname "$0")/.."
-UMBRA_WITHOUT_PS_CLIENT=1 nice -n 10 swift test -j 4 "$@"
+if [[ ! -d Frameworks/ps_clientFFI.xcframework ]]; then export UMBRA_WITHOUT_PS_CLIENT=1; fi
+nice -n 10 swift test -j 4 "$@"

@@ -23,9 +23,10 @@ package.targets.append(contentsOf: [
     .testTarget(name: "UmbraClientTests", dependencies: ["UmbraClient"]),
 ])
 
-// Until the XCFramework has a macOS slice, `UMBRA_WITHOUT_PS_CLIENT=1 swift test` leaves PsClient, its binary target
-// and its tests out, so UmbraClient's tests build and run on macOS (scripts/test-client.sh). Without the variable the
-// package is as it was, and the iOS build is unchanged. Remove this once the XCFramework has a macOS slice.
+// `Frameworks/` is a build output and is not committed. In a checkout that has none, `UMBRA_WITHOUT_PS_CLIENT=1 swift test`
+// leaves PsClient, its binary target and its tests out, so UmbraClient's tests run on a Mac with nothing built first
+// (scripts/test-client.sh sets it when Frameworks/ is absent). It is an environment variable and not a look at the
+// folder here, because SwiftPM caches a manifest's result by its text and the environment, not by the files it read.
 import Foundation
 if ProcessInfo.processInfo.environment["UMBRA_WITHOUT_PS_CLIENT"] == "1" {
     package.targets.removeAll { ["ps_clientFFI", "PsClient", "PsClientTests"].contains($0.name) }

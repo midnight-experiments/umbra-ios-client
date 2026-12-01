@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # The iOS round trip from a clean checkout: builds the XCFramework, the Swift bindings and the test server in the Rust
 # repository (RUST_CLIENT, default ../universal-gpu-reinspire-client), copies them into this package, starts the
-# server, and runs the XCTest on an iOS simulator (SIMULATOR, default "iPhone 17").
+# server, and runs every test of the package on an iOS simulator (SIMULATOR, default "iPhone 17"). The scheme is the
+# package's own (PsClient-Package): with two libraries, a library's scheme has no test action.
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")/.." && pwd)"
 RUST="$(cd "${RUST_CLIENT:-$HERE/../universal-gpu-reinspire-client}" && pwd)"
@@ -28,7 +29,7 @@ for _ in $(seq 1 120); do curl -s -o /dev/null "$BASE/tables" && break; sleep 0.
 
 cd "$HERE"
 # TEST_RUNNER_<name> reaches the test process as <name>.
-TEST_RUNNER_PS_SERVER="$BASE" nice -n 10 xcodebuild test -scheme PsClient \
+TEST_RUNNER_PS_SERVER="$BASE" nice -n 10 xcodebuild test -scheme PsClient-Package \
   -destination "platform=iOS Simulator,name=$SIMULATOR" -derivedDataPath build/DerivedData -jobs 4 \
   > results/xcodebuild.log 2>&1 || { tail -40 results/xcodebuild.log >&2; exit 1; }
 grep -E "^REPORT|Executed|TEST SUCCEEDED" results/xcodebuild.log

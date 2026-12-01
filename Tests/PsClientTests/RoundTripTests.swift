@@ -38,6 +38,10 @@ struct Setup: Decodable { let name: String; let rows: UInt32; let cols: UInt32; 
 
 final class RoundTripTests: XCTestCase {
     func testRoundTripEveryTable() async throws {
+        // scripts/test.sh starts the test server and names it; a plain `swift test` has none.
+        guard ProcessInfo.processInfo.environment["PS_SERVER"] != nil else {
+            throw XCTSkip("PS_SERVER is not set: the round trip needs the test server (scripts/test.sh)")
+        }
         let tables = try JSONDecoder().decode([Setup].self, from: try await http("/tables"))
         XCTAssertFalse(tables.isEmpty)
         let clock = ContinuousClock()

@@ -2,8 +2,9 @@
 // mnemonic against a stand-in server (`scripts/stand-in-server.mjs` in front of the local server, started by
 // `scripts/ui-test.sh`, whose address reaches the tests as `STAND_IN`); the WebSocket's card and its sheet while the
 // wallet follows the stand-in's topics (the server's frames relayed, made-up ones between them); Config's Preprod
-// servers and its Tests; and each screen, a token's rows and the Send form's checks on the fixture wallet
-// (`-UmbraUITestFixture`, Debug builds only: made-up coins, no request sent).
+// servers and its Tests; and each screen, Receive and Send in the tab bar, a token's rows and the Send form's checks on
+// the fixture wallet (`-UmbraUITestFixture`, Debug builds only: made-up coins, no request sent). Receive and Send are
+// opened through `openReceive()` and `openSend()` only, so the tests do not depend on how the bar is built.
 //
 // Config starts from the public Preprod servers (task 7.0.6). No test syncs from them or tests them: a test that opens a
 // live wallet first points Config at the stand-in, and the Tests reach this Mac's servers, as before.
@@ -150,7 +151,7 @@ final class UmbraWalletAppUITests: XCTestCase {
         XCTAssertTrue(token.waitForExistence(timeout: 5))
         XCTAssertTrue(token.label.contains("0 coins, 1 spent"), token.label)
         // Its keys are the ones umbra-sync derives: the same shielded address.
-        app.buttons["receive"].tap()
+        app.openReceive()
         XCTAssertTrue(app.staticTexts["address-shielded"].waitForExistence(timeout: 5))
         XCTAssertEqual(app.staticTexts["address-shielded"].label, Self.publicPhraseAddress)
         app.buttons["Done"].tap()
@@ -159,7 +160,7 @@ final class UmbraWalletAppUITests: XCTestCase {
     // MARK: - following new heights, through the stand-in's topics
 
     /// Scrolls the screen by short drags until `element` is in the middle of it: a button at the foot of a list can be
-    /// in view and still under the Receive and Send bar or the tab bar, where a tap would not reach it.
+    /// in view and still under the tab bar, where a tap would not reach it.
     func centre(_ app: XCUIApplication, _ element: XCUIElement) {
         let height = app.frame.height
         for _ in 0..<16 {
@@ -401,7 +402,7 @@ final class UmbraWalletAppUITests: XCTestCase {
         XCTAssertTrue(app.buttons["forget-data"].exists)
 
         // Receive: the three addresses, each with Copy.
-        app.buttons["receive"].tap()
+        app.openReceive()
         XCTAssertTrue(app.staticTexts["address-shielded"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.staticTexts["address-shielded"].label.hasPrefix("mn_shield-addr_preprod1"))
         XCTAssertTrue(app.staticTexts["address-unshielded"].label.hasPrefix("mn_addr_preprod1"))
@@ -409,6 +410,61 @@ final class UmbraWalletAppUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["address-dust"].label.hasPrefix("mn_dust_preprod1"))
         XCTAssertTrue(app.buttons["copy-shielded"].exists)
         app.buttons["Done"].tap()
+    }
+
+    /// Receive and Send in the tab bar: absent with no wallet open (three entries); with the fixture wallet open, five in
+    /// order; each sheet opened on the first tap from each screen, twice in a row, and after it closes the screen is
+    /// still the one shown and the one selected, Receive and Send never selected; gone again after Remove key.
+    func testReceiveAndSendInTheTabBar() {
+        let none = launch(fixture: false)
+        XCTAssertTrue(none.buttons["create-wallet"].waitForExistence(timeout: 20))
+        XCTAssertEqual(none.tabBars.buttons.allElementsBoundByIndex.map(\.label), ["Wallet", "Details", "Config"])
+        XCTAssertFalse(none.receiveEntry.exists)
+        XCTAssertFalse(none.sendEntry.exists)
+        none.terminate()
+
+        let app = launch(fixture: true)
+        XCTAssertTrue(el(app, "token-twUSDC").waitForExistence(timeout: 20))
+        XCTAssertEqual(app.tabBars.buttons.allElementsBoundByIndex.map(\.label), ["Wallet", "Receive", "Send", "Details", "Config"])
+        // What shows that a screen is the one shown.
+        let screens: [(name: String, mark: XCUIElement)] = [
+            ("Wallet", app.staticTexts["dust-balance"]),
+            ("Details", app.staticTexts["Last first sync, 1.37 s"]),
+            ("Config", app.textFields["address-server"]),
+        ]
+        func stillShown(_ name: String, _ mark: XCUIElement, after what: String) {
+            XCTAssertTrue(mark.waitForExistence(timeout: 5), "\(name) still shown after \(what)")
+            XCTAssertTrue(app.tabBars.buttons[name].isSelected, "\(name) still selected after \(what)")
+            XCTAssertFalse(app.receiveEntry.isSelected, "Receive selected after \(what)")
+            XCTAssertFalse(app.sendEntry.isSelected, "Send selected after \(what)")
+            for other in screens where other.name != name {
+                XCTAssertFalse(app.tabBars.buttons[other.name].isSelected, "\(other.name) selected after \(what)")
+            }
+        }
+        for (name, mark) in screens {
+            tab(app, name)
+            stillShown(name, mark, after: "its tap")
+            for round in 1...2 {
+                app.openReceive()
+                XCTAssertTrue(app.staticTexts["address-shielded"].waitForExistence(timeout: 5), "Receive from \(name), tap \(round)")
+                app.buttons["Done"].tap()
+                XCTAssertTrue(app.staticTexts["address-shielded"].waitForNonExistence(timeout: 5))
+                stillShown(name, mark, after: "Receive \(round)")
+            }
+            for round in 1...2 {
+                app.openSend()
+                XCTAssertTrue(app.buttons["send-review"].waitForExistence(timeout: 5), "Send from \(name), tap \(round)")
+                app.buttons["Close"].tap()
+                XCTAssertTrue(app.buttons["send-review"].waitForNonExistence(timeout: 5))
+                stillShown(name, mark, after: "Send \(round)")
+            }
+        }
+
+        // Remove key closes the wallet: the two entries go with it.
+        reveal(app, app.buttons["remove-key"])
+        app.buttons["remove-key"].tap()
+        XCTAssertTrue(app.buttons["create-wallet"].waitForExistence(timeout: 10))
+        XCTAssertEqual(app.tabBars.buttons.allElementsBoundByIndex.map(\.label), ["Wallet", "Details", "Config"])
     }
 
     /// A token's rows: its coins one line each, a coin's details on a tap.
@@ -478,13 +534,13 @@ final class UmbraWalletAppUITests: XCTestCase {
         XCTAssertTrue(el(app, "token-twUSDC").waitForExistence(timeout: 20))
 
         // The fixture's own addresses, from Receive.
-        app.buttons["receive"].tap()
+        app.openReceive()
         XCTAssertTrue(app.staticTexts["address-shielded"].waitForExistence(timeout: 5))
         let own = app.staticTexts["address-shielded"].label
         let unshielded = app.staticTexts["address-unshielded"].label
         app.buttons["Done"].tap()
 
-        app.buttons["send"].tap()
+        app.openSend()
         let review = app.buttons["send-review"]
         XCTAssertTrue(review.waitForExistence(timeout: 5))
         let problem = app.staticTexts["send-problem"]
@@ -539,6 +595,22 @@ final class UmbraWalletAppUITests: XCTestCase {
         eth.tap()
         type(app, "send-amount", "0.01")
         refused("The wallet can send 0 twETH now (the rest waits for a sync).")
+    }
+}
+
+extension XCUIApplication {
+    /// Receive's and Send's entries of the tab bar, there while a wallet is open.
+    var receiveEntry: XCUIElement { tabBars.buttons["Receive"] }
+    var sendEntry: XCUIElement { tabBars.buttons["Send"] }
+
+    /// Opens the Receive sheet over the screen shown: the one place the tests say how.
+    func openReceive() {
+        receiveEntry.tap()
+    }
+
+    /// Opens the Send sheet over the screen shown.
+    func openSend() {
+        sendEntry.tap()
     }
 }
 

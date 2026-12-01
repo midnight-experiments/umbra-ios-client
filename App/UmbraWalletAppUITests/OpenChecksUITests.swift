@@ -1,0 +1,568 @@
+// The checks phases 5 and 6 of plan 00067 left open (task 7.0.1), as UI tests on the simulator: Save and sync with a
+// wallet open, each padding policy, keeping synced data off, the start date, Defaults, the Copy buttons, Read where coins
+// were spent, a wallet opened from a Zswap seed, the sync on return after a minute, the background entered in the middle
+// of a sync, and a sync that fails while following.
+//
+// They run through the stand-in server (`scripts/stand-in-server.mjs --control`, started by `scripts/ui-test.sh`), whose
+// control routes mark its log, hold a request or close every request of a module while a test runs. No test wallet's
+// words are typed or pasted here: the wallets are the BIP-39 test phrase of zero entropy, a made-up Zswap seed, a wallet
+// created by the test and thrown away, and the fixture wallet. What a test reads on the screens for a comparison with
+// `umbra-sync` is written to the folder `CHECKS` names (`scripts/compare-app-requests.mjs` reads it with the stand-in's
+// log).
+
+import XCTest
+
+extension UmbraWalletAppUITests {
+    /// A Zswap seed made up for these tests (SHA-256 of a sentence): a shielded-only wallet with no coin on Preprod
+    /// (read by `umbra-sync` on 2026-12-01). Not a secret.
+    static let madeUpSeed = "ddfb8383a3248813cddf26df4158a808fbfd95f94cd5dfdfc6040a3f3c538fb4"
+    /// Its shielded address on Preprod, as `umbra-sync` derives it.
+    static let madeUpSeedAddress =
+        "mn_shield-addr_preprod1gn00fvedf5lzhcds2pj7watkdtlk9xuc8kl9fjzujvartvw40w6rpp08u6m89xxnt0ssgrhrmxvaw6hzqnzaky2tl674k3cjwf4xl4gmklv83"
+    /// The padding policies and the line Config shows under each.
+    static let paddings: [(name: String, text: String)] = [
+        ("full", "Always 32 requests. The server learns nothing from sizes"),
+        ("pad8", "8 when 8 or fewer rows are read, 32 otherwise"),
+        ("pad4", "4, 16 or 32"),
+        ("pow2", "The next power of two, at least 1. The server cannot tell 0 rows from 1"),
+        ("none", "No padding, and no call with nothing to read. The server learns the exact counts"),
+    ]
+
+    // MARK: - helpers
+
+    /// A call to the stand-in's control routes; returns the answer's text.
+    @discardableResult
+    func control(_ route: String, method: String = "POST", body: String = "") -> String {
+        guard !standIn.isEmpty, let url = URL(string: "\(standIn)/__stand-in/\(route)") else { return "" }
+        var request = URLRequest(url: url, timeoutInterval: 10)
+        request.httpMethod = method
+        if !body.isEmpty { request.httpBody = Data(body.utf8) }
+        let done = expectation(description: "the stand-in's \(route)")
+        let answer = Answer()
+        URLSession.shared.dataTask(with: request) { data, _, error in
+            answer.text = data.map { String(decoding: $0, as: UTF8.self) } ?? "no answer: \(String(describing: error))"
+            done.fulfill()
+        }.resume()
+        wait(for: [done], timeout: 15)
+        return answer.text
+    }
+
+    /// How many requests the stand-in received so far whose path starts with `prefix`.
+    func received(_ prefix: String) -> Int {
+        let text = control("count?prefix=\(prefix)", method: "GET")
+        let digits = text.split(whereSeparator: { !$0.isNumber })
+        return digits.first.flatMap { Int($0) } ?? -1
+    }
+
+    /// Appends a line to `CHECKS/<file>`, when `CHECKS` is set.
+    func record(_ file: String, _ line: String) {
+        guard let folder = ProcessInfo.processInfo.environment["CHECKS"] else { return }
+        let dir = URL(fileURLWithPath: folder, isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let url = dir.appendingPathComponent(file)
+        let data = Data((line + "\n").utf8)
+        if let handle = try? FileHandle(forWritingTo: url) {
+            handle.seekToEndOfFile()
+            handle.write(data)
+            try? handle.close()
+        } else {
+            try? data.write(to: url)
+        }
+    }
+
+    /// Scrolls until `element` is on the screen and can be tapped: up first, then down.
+    func bring(_ app: XCUIApplication, _ element: XCUIElement) {
+        for _ in 0..<8 where !(element.exists && element.isHittable) { app.swipeUp() }
+        for _ in 0..<14 where !(element.exists && element.isHittable) { app.swipeDown() }
+    }
+
+    /// Checks `condition` every second until it holds or `timeout` seconds pass; returns whether it held.
+    @discardableResult
+    func poll(_ timeout: TimeInterval, _ condition: () -> Bool) -> Bool {
+        let end = Date().addingTimeInterval(timeout)
+        while Date() < end {
+            if condition() { return true }
+            Thread.sleep(forTimeInterval: 1)
+        }
+        return condition()
+    }
+
+    /// The first element of any kind whose label is `label`.
+    func labelled(_ app: XCUIApplication, _ label: String) -> XCUIElement {
+        app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", label)).firstMatch
+    }
+
+    /// Sets a switch of Config: a tap at the switch itself, at the row's right edge (a tap at the row's middle lands on
+    /// its label).
+    func setSwitch(_ app: XCUIApplication, _ id: String, _ on: Bool) {
+        let s = app.switches[id]
+        bring(app, s)
+        XCTAssertTrue(s.waitForExistence(timeout: 5), id)
+        if (s.value as? String == "1") != on {
+            s.coordinate(withNormalizedOffset: CGVector(dx: 0.94, dy: 0.5)).tap()
+        }
+        wait(for: [expectation(for: NSPredicate(format: "value == %@", on ? "1" : "0"), evaluatedWith: s)], timeout: 5)
+    }
+
+    /// Chooses a padding policy in Config's picker.
+    func choosePadding(_ app: XCUIApplication, _ name: String) {
+        let picker = app.buttons["padding-picker"]
+        bring(app, picker)
+        picker.tap()
+        let item = app.buttons[name]
+        XCTAssertTrue(item.waitForExistence(timeout: 5), "the menu's \(name)")
+        item.tap()
+        let text = Self.paddings.first { $0.name == name }!.text
+        XCTAssertTrue(app.staticTexts[text].waitForExistence(timeout: 5), "Config shows \(text)")
+    }
+
+    /// Save (and sync, with a wallet open) on Config, and waits for its notice.
+    func save(_ app: XCUIApplication, expect notice: String) {
+        let button = app.buttons["save-config"]
+        bring(app, button)
+        let shown = app.staticTexts["config-notice"]
+        button.tap()
+        if notice == "Saved and synced." {
+            // The notice of an earlier Save goes while this one runs: wait for it to go, then for the new one.
+            _ = shown.waitForNonExistence(timeout: 20)
+        }
+        XCTAssertTrue(shown.waitForExistence(timeout: Self.syncTimeout), "the notice \(notice)")
+        XCTAssertEqual(shown.label, notice)
+    }
+
+    /// Points Config at the stand-in, then sets keeping synced data, following and the start date, and saves; with no
+    /// wallet open.
+    func configureStandIn(_ app: XCUIApplication, persist: Bool, follow: Bool, startDate: Bool = false) throws {
+        try useStandIn(app)
+        tab(app, "Config")
+        setSwitch(app, "persist-switch", persist)
+        setSwitch(app, "follow-switch", follow)
+        setSwitch(app, "start-date-switch", startDate)
+        save(app, expect: "Saved.")
+        tab(app, "Wallet")
+    }
+
+    /// Restore with `secret` typed (a public phrase or a made-up seed only), then waits for the first sync.
+    func restore(_ app: XCUIApplication, _ secret: String) {
+        app.buttons["restore-wallet"].tap()
+        let field = app.textViews["mnemonic-field"]
+        XCTAssertTrue(field.waitForExistence(timeout: 5))
+        field.tap()
+        field.typeText(secret)
+        app.buttons["open-wallet"].tap()
+        waitForSynced(app)
+    }
+
+    /// The header of the last sync on Details ("Last first sync, 1.37 s", with "failed: …" beside it after a failure).
+    func lastSyncHeader(_ app: XCUIApplication) -> XCUIElement {
+        app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Last '")).firstMatch
+    }
+
+    /// The text under the last sync on Details: its requests, bytes, PIR calls and padding.
+    func lastSyncFooter(_ app: XCUIApplication) -> String {
+        let footer = app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'The files and masks are the same for every wallet'")).firstMatch
+        bring(app, footer)
+        XCTAssertTrue(footer.exists, "the last sync's footer")
+        return footer.label
+    }
+
+    /// The token row of the public phrase's one coin, spent.
+    func publicPhraseToken(_ app: XCUIApplication) -> XCUIElement {
+        el(app, "token-12a7a6df…")
+    }
+
+    /// The height the status at the top names, from its label "Height 3,654,830, …".
+    func statusHeight(_ app: XCUIApplication) -> Int {
+        let label = app.buttons["sync-status"].label
+        let digits = label.dropFirst("Height ".count).prefix { $0.isNumber || $0 == "," }.filter(\.isNumber)
+        return Int(String(digits)) ?? 0
+    }
+
+    // MARK: - Config: Save and sync, padding, keeping synced data, the start date, Defaults
+
+    /// With a wallet open and keeping synced data off: each padding policy chosen in Config, Save and sync, and the
+    /// sync's requests in Details (written to `CHECKS/padding.txt`; the stand-in's log, marked before each, has their
+    /// bytes for the comparison with `umbra-sync --padding`). Each is a first sync, as nothing is kept; and a new launch
+    /// opens the wallet from the Keychain and syncs from nothing again.
+    func testSaveAndSyncEachPadding() throws {
+        let app = launch(fixture: false)
+        try configureStandIn(app, persist: false, follow: false)
+        control("mark", body: "padding pow2 (the restore)")
+        restore(app, Self.publicPhrase)
+        for (name, _) in Self.paddings {
+            control("mark", body: "padding \(name)")
+            tab(app, "Config")
+            choosePadding(app, name)
+            save(app, expect: "Saved and synced.")
+            tab(app, "Details")
+            let header = lastSyncHeader(app)
+            bring(app, header)
+            // Read before the footer is scrolled to: a list keeps only the rows in view.
+            let title = header.label
+            XCTAssertTrue(title.hasPrefix("Last first sync"), title)
+            let footer = lastSyncFooter(app)
+            XCTAssertTrue(footer.contains("(\(name))"), footer)
+            record("padding.txt", "\(name)\t\(title)\t\(footer)")
+        }
+        // Nothing kept: the next launch opens the wallet from the Keychain, with no words, and reads everything again.
+        control("mark", body: "launch again, nothing kept")
+        app.terminate()
+        let again = XCUIApplication()
+        again.launch()
+        waitForSynced(again)
+        tab(again, "Details")
+        let header = lastSyncHeader(again)
+        bring(again, header)
+        let title = header.label
+        XCTAssertTrue(title.hasPrefix("Last first sync"), title)
+        record("padding.txt", "launch again\t\(title)\t\(lastSyncFooter(again))")
+    }
+
+    /// A start date: the first sync reads the date map of each module and starts its files there; with the date off
+    /// again, Save and sync reads every file from its start.
+    func testStartDate() throws {
+        let app = launch(fixture: false)
+        try configureStandIn(app, persist: false, follow: false, startDate: true)
+        control("mark", body: "start date on")
+        restore(app, Self.publicPhrase)
+        tab(app, "Details")
+        for phase in ["shielded · date map", "dust · date map"] {
+            let row = app.staticTexts[phase]
+            bring(app, row)
+            XCTAssertTrue(row.exists, "the phase \(phase)")
+            row.tap()
+            let note = app.staticTexts.matching(NSPredicate(format: "label CONTAINS ' days; start at '")).firstMatch
+            XCTAssertTrue(note.waitForExistence(timeout: 5))
+            record("start-date.txt", "\(phase)\t\(note.label)")
+            row.tap()
+        }
+        record("start-date.txt", "with the date\t\(lastSyncFooter(app))")
+        // The date off: every file from its start.
+        control("mark", body: "start date off")
+        tab(app, "Config")
+        setSwitch(app, "start-date-switch", false)
+        save(app, expect: "Saved and synced.")
+        tab(app, "Details")
+        XCTAssertFalse(app.staticTexts["shielded · date map"].exists)
+        record("start-date.txt", "without the date\t\(lastSyncFooter(app))")
+    }
+
+    /// Defaults: what was saved goes back to the defaults, and they are kept for the next launch.
+    func testDefaults() throws {
+        let app = launch(fixture: false)
+        tab(app, "Config")
+        let server = app.textFields["address-server"]
+        XCTAssertTrue(server.waitForExistence(timeout: 10))
+        server.clearText()
+        server.tap()
+        server.typeText("http://127.0.0.1:1\n")
+        // The interval first: its stepper is disabled once following is off.
+        let stepper = app.steppers.firstMatch
+        bring(app, stepper)
+        stepper.buttons.element(boundBy: 1).tap()
+        stepper.buttons.element(boundBy: 1).tap()
+        XCTAssertTrue(labelled(app, "A sync every 2 heights").waitForExistence(timeout: 5))
+        choosePadding(app, "full")
+        setSwitch(app, "persist-switch", false)
+        setSwitch(app, "follow-switch", false)
+        setSwitch(app, "start-date-switch", true)
+        save(app, expect: "Saved.")
+
+        // Kept: a new launch shows what was saved.
+        app.terminate()
+        let again = XCUIApplication()
+        again.launch()
+        tab(again, "Config")
+        XCTAssertTrue(again.textFields["address-server"].waitForExistence(timeout: 10))
+        XCTAssertEqual(again.textFields["address-server"].value as? String, "http://127.0.0.1:1")
+        bring(again, again.switches["persist-switch"])
+        XCTAssertEqual(again.switches["persist-switch"].value as? String, "0")
+        XCTAssertTrue(again.staticTexts[Self.paddings[0].text].exists)
+
+        // Defaults.
+        let defaults = again.buttons["defaults"]
+        bring(again, defaults)
+        defaults.tap()
+        let notice = again.staticTexts["config-notice"]
+        XCTAssertTrue(notice.waitForExistence(timeout: 5))
+        XCTAssertEqual(notice.label, "Defaults restored; an open wallet takes them at Save and sync.")
+        func checkDefaults(_ a: XCUIApplication) {
+            bring(a, a.textFields["address-server"])
+            XCTAssertEqual(a.textFields["address-server"].value as? String, "http://127.0.0.1:10540")
+            XCTAssertEqual(a.textFields["address-prover"].value as? String, "http://127.0.0.1:10573")
+            bring(a, a.switches["persist-switch"])
+            XCTAssertEqual(a.switches["persist-switch"].value as? String, "1")
+            XCTAssertEqual(a.switches["follow-switch"].value as? String, "1")
+            XCTAssertEqual(a.switches["start-date-switch"].value as? String, "0")
+            XCTAssertTrue(labelled(a, "A sync at every new height (0)").exists)
+            XCTAssertTrue(a.staticTexts[Self.paddings[3].text].exists, "pow2")
+        }
+        checkDefaults(again)
+        // And kept.
+        again.terminate()
+        let third = XCUIApplication()
+        third.launch()
+        tab(third, "Config")
+        XCTAssertTrue(third.textFields["address-server"].waitForExistence(timeout: 10))
+        checkDefaults(third)
+    }
+
+    // MARK: - the Wallet screen
+
+    /// Read where coins were spent: the public phrase's coin is spent at a height the sync does not read; the button
+    /// reads it (the height `umbra-sync --history` reads) and goes.
+    func testReadWhereCoinsWereSpent() throws {
+        let app = launch(fixture: false)
+        try configureStandIn(app, persist: true, follow: false)
+        restore(app, Self.publicPhrase)
+        let token = publicPhraseToken(app)
+        XCTAssertTrue(token.waitForExistence(timeout: 10))
+        token.tap()
+        let coin = el(app, "coin-69310")
+        XCTAssertTrue(coin.waitForExistence(timeout: 5))
+        coin.tap()
+        XCTAssertTrue(app.staticTexts["height not read yet"].waitForExistence(timeout: 5))
+        let read = app.buttons["Read where coins were spent"]
+        bring(app, read)
+        XCTAssertTrue(read.exists)
+        control("mark", body: "read where coins were spent")
+        read.tap()
+        let height = app.staticTexts["height 3,424,230"]
+        bring(app, height)
+        XCTAssertTrue(height.waitForExistence(timeout: 60), "the spend's height")
+        XCTAssertFalse(app.buttons["Read where coins were spent"].exists)
+        tab(app, "Details")
+        let header = lastSyncHeader(app)
+        bring(app, header)
+        XCTAssertTrue(header.label.hasPrefix("Last read of where coins were spent"), header.label)
+        record("read-spends.txt", "\(header.label)\t\(lastSyncFooter(app))")
+    }
+
+    /// A wallet opened from a Zswap seed: it syncs its shielded half, says it has no Dust key, has the shielded address
+    /// alone (the one `umbra-sync` derives), and follows new heights without a failed sync.
+    func testZswapSeedWallet() throws {
+        let app = launch(fixture: false)
+        try useStandIn(app)
+        restore(app, Self.madeUpSeed)
+        XCTAssertEqual(app.staticTexts["no-coins"].label, "No shielded coin found.")
+        let noDust = app.staticTexts["no-dust"]
+        XCTAssertTrue(noDust.exists)
+        XCTAssertTrue(noDust.label.hasPrefix("This wallet has no Dust key"), noDust.label)
+        try shot("seed-wallet")
+        app.buttons["receive"].tap()
+        XCTAssertTrue(app.staticTexts["address-shielded"].waitForExistence(timeout: 5))
+        XCTAssertEqual(app.staticTexts["address-shielded"].label, Self.madeUpSeedAddress)
+        XCTAssertFalse(app.staticTexts["address-unshielded"].exists)
+        XCTAssertFalse(app.staticTexts["address-dust"].exists)
+        app.buttons["Done"].tap()
+        // Following: the shielded topic only; a few heights and their syncs, none failed.
+        tab(app, "Details")
+        let state = app.staticTexts["socket-state"]
+        bring(app, state)
+        wait(for: [expectation(for: NSPredicate(format: "label == 'Connected'"), evaluatedWith: state)], timeout: 60)
+        let start = statusHeight(app)
+        XCTAssertTrue(poll(90) { statusHeight(app) >= start + 2 }, "two heights followed")
+        let header = lastSyncHeader(app)
+        bring(app, header)
+        XCTAssertFalse(app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'failed: '")).firstMatch.exists, header.label)
+        record("seed.txt", "\(header.label)\t\(lastSyncFooter(app))")
+    }
+
+    /// Receive's three Copy buttons: what each puts on the pasteboard is the address shown (pasted back on the Restore
+    /// screen, whose Paste button the app answers without a prompt).
+    func testCopyButtons() throws {
+        for which in ["shielded", "unshielded", "dust"] {
+            let app = launch(fixture: true)
+            XCTAssertTrue(el(app, "token-twUSDC").waitForExistence(timeout: 20))
+            app.buttons["receive"].tap()
+            let address = app.staticTexts["address-\(which)"]
+            bring(app, address)
+            XCTAssertTrue(address.waitForExistence(timeout: 5))
+            let shown = address.label
+            let copy = app.buttons["copy-\(which)"]
+            bring(app, copy)
+            copy.tap()
+            XCTAssertTrue(app.buttons["Copied"].waitForExistence(timeout: 5))
+            app.buttons["Done"].tap()
+            tab(app, "Config")
+            let remove = app.buttons["remove-key"]
+            bring(app, remove)
+            remove.tap()
+            XCTAssertTrue(app.buttons["restore-wallet"].waitForExistence(timeout: 10))
+            app.buttons["restore-wallet"].tap()
+            let paste = app.buttons["paste-words"].exists ? app.buttons["paste-words"] : app.buttons["Paste"]
+            XCTAssertTrue(paste.waitForExistence(timeout: 5))
+            paste.tap()
+            let field = app.textViews["mnemonic-field"]
+            wait(for: [expectation(for: NSPredicate(format: "value == %@", shown), evaluatedWith: field)], timeout: 5)
+            record("copy.txt", "\(which)\tpasted back equal to the address shown")
+            app.buttons["back"].tap()
+            app.terminate()
+        }
+    }
+
+    /// A new wallet's Copy: the 24 words pasted back on the Restore screen open the same wallet (its shielded address
+    /// equal). The wallet is made by the test and thrown away.
+    func testNewWordsCopy() throws {
+        let app = launch(fixture: false)
+        try useStandIn(app)
+        app.buttons["create-wallet"].tap()
+        let words = app.staticTexts["new-words"]
+        XCTAssertTrue(words.waitForExistence(timeout: 30))
+        let shown = words.label
+        app.buttons["copy-words"].tap()
+        XCTAssertTrue(app.buttons["Copied"].waitForExistence(timeout: 5))
+        waitForSynced(app)
+        app.buttons["receive"].tap()
+        XCTAssertTrue(app.staticTexts["address-shielded"].waitForExistence(timeout: 5))
+        let address = app.staticTexts["address-shielded"].label
+        app.buttons["Done"].tap()
+        app.buttons["hide-words"].tap()
+        tab(app, "Config")
+        let remove = app.buttons["remove-key"]
+        bring(app, remove)
+        remove.tap()
+        XCTAssertTrue(app.buttons["restore-wallet"].waitForExistence(timeout: 10))
+        app.buttons["restore-wallet"].tap()
+        let paste = app.buttons["paste-words"].exists ? app.buttons["paste-words"] : app.buttons["Paste"]
+        XCTAssertTrue(paste.waitForExistence(timeout: 5))
+        paste.tap()
+        let field = app.textViews["mnemonic-field"]
+        wait(for: [expectation(for: NSPredicate(format: "value == %@", shown), evaluatedWith: field)], timeout: 5)
+        app.buttons["open-wallet"].tap()
+        waitForSynced(app)
+        app.buttons["receive"].tap()
+        XCTAssertTrue(app.staticTexts["address-shielded"].waitForExistence(timeout: 5))
+        XCTAssertEqual(app.staticTexts["address-shielded"].label, address)
+        app.buttons["Done"].tap()
+        record("copy.txt", "new words\tpasted back, the same wallet opened")
+    }
+
+    // MARK: - the background and the return
+
+    /// Not following: back within a minute of the last sync, no sync; back after more than a minute, a sync.
+    func testSyncOnReturnAfterAMinute() throws {
+        let app = launch(fixture: false)
+        try configureStandIn(app, persist: true, follow: false)
+        restore(app, Self.publicPhrase)
+        let manifests = received("/mod-shielded/manifest")
+        control("mark", body: "home, back after 15 s")
+        XCUIDevice.shared.press(.home)
+        Thread.sleep(forTimeInterval: 15)
+        app.activate()
+        Thread.sleep(forTimeInterval: 8)
+        XCTAssertEqual(received("/mod-shielded/manifest"), manifests, "no sync within a minute of the last")
+        control("mark", body: "home, back after 70 s")
+        XCUIDevice.shared.press(.home)
+        Thread.sleep(forTimeInterval: 70)
+        app.activate()
+        XCTAssertTrue(poll(60) { received("/mod-shielded/manifest") > manifests }, "a sync on the return")
+        waitForSynced(app)
+        tab(app, "Details")
+        let header = lastSyncHeader(app)
+        bring(app, header)
+        XCTAssertTrue(header.label.hasPrefix("Last incremental sync"), header.label)
+        record("return.txt", "after 70 s\t\(header.label)")
+    }
+
+    /// The background entered while a sync waits for an answer the stand-in holds (the Dust half's first request, 20 s),
+    /// with and without following: the app returns after the hold ended, and the wallet ends synced, unchanged, and
+    /// following again when it followed.
+    func testBackgroundDuringSync() throws {
+        let app = launch(fixture: false)
+        try useStandIn(app)
+        restore(app, Self.publicPhrase)
+        let token = publicPhraseToken(app)
+        XCTAssertTrue(token.waitForExistence(timeout: 10))
+        XCTAssertTrue(token.label.contains("0 coins, 1 spent"), token.label)
+        let following = NSPredicate(format: "label ENDSWITH 'following new heights'")
+        wait(for: [expectation(for: following, evaluatedWith: app.buttons["sync-status"])], timeout: 60)
+
+        // Following: the next sync (the follower's, at the next height) is held in its Dust half.
+        control("mark", body: "hold while following")
+        control("hold", body: #"{"prefix":"/mod-dust/manifest","ms":20000,"times":1}"#)
+        let held = { self.control("held", method: "GET").contains(#""waiting":1"#) }
+        XCTAssertTrue(poll(60, held), "a request held")
+        control("mark", body: "home during the held sync")
+        XCUIDevice.shared.press(.home)
+        Thread.sleep(forTimeInterval: 25)
+        control("mark", body: "back")
+        app.activate()
+        wait(for: [expectation(for: following, evaluatedWith: app.buttons["sync-status"])], timeout: 120)
+        XCTAssertTrue(publicPhraseToken(app).label.contains("0 coins, 1 spent"))
+        tab(app, "Details")
+        let state = app.staticTexts["socket-state"]
+        bring(app, state)
+        wait(for: [expectation(for: NSPredicate(format: "label == 'Connected'"), evaluatedWith: state)], timeout: 60)
+        let header = lastSyncHeader(app)
+        bring(app, header)
+        record("background.txt", "following\t\(header.label)\t\(earlierSyncs(app))")
+
+        // Not following: Sync now, held the same way.
+        tab(app, "Config")
+        setSwitch(app, "follow-switch", false)
+        save(app, expect: "Saved and synced.")
+        tab(app, "Wallet")
+        control("mark", body: "hold, not following")
+        control("hold", body: #"{"prefix":"/mod-dust/manifest","ms":20000,"times":1}"#)
+        app.buttons["sync-status"].tap()
+        app.buttons["sync-now"].tap()
+        XCTAssertTrue(poll(60, held), "a request held")
+        control("mark", body: "home during the held sync, not following")
+        XCUIDevice.shared.press(.home)
+        Thread.sleep(forTimeInterval: 25)
+        control("mark", body: "back, not following")
+        app.activate()
+        waitForSynced(app)
+        XCTAssertTrue(publicPhraseToken(app).label.contains("0 coins, 1 spent"))
+        tab(app, "Details")
+        bring(app, header)
+        record("background.txt", "not following\t\(header.label)\t\(earlierSyncs(app))")
+    }
+
+    /// The earlier syncs' rows on Details, joined: their kinds, times and whether they failed.
+    func earlierSyncs(_ app: XCUIApplication) -> String {
+        let title = app.staticTexts["Earlier syncs"]
+        bring(app, title)
+        let rows = app.staticTexts.matching(NSPredicate(format: "label CONTAINS ' sync, ' AND label ENDSWITH ' UTC'"))
+        return rows.allElementsBoundByIndex.map(\.label).joined(separator: " | ")
+    }
+
+    /// While following, the Dust routes close every connection: the follower's syncs fail, the wallet keeps what it
+    /// showed and keeps following; once they answer again, the next sync passes and the files reach the heights missed.
+    func testSyncFailsWhileFollowing() throws {
+        let app = launch(fixture: false)
+        try useStandIn(app)
+        restore(app, Self.publicPhrase)
+        let status = app.buttons["sync-status"]
+        let following = NSPredicate(format: "label ENDSWITH 'following new heights'")
+        wait(for: [expectation(for: following, evaluatedWith: status)], timeout: 60)
+        tab(app, "Details")
+        control("mark", body: "Dust routes failing")
+        control("fail", body: #"{"prefix":"/mod-dust/"}"#)
+        let failed = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'failed: '")).firstMatch
+        let header = lastSyncHeader(app)
+        bring(app, header)
+        XCTAssertTrue(failed.waitForExistence(timeout: 90), "a follower's sync failed")
+        let reason = failed.label
+        let heightAtFailure = statusHeight(app)
+        // The wallet keeps what it showed, and keeps following.
+        let state = app.staticTexts["socket-state"]
+        bring(app, state)
+        XCTAssertEqual(state.label, "Connected")
+        tab(app, "Wallet")
+        XCTAssertTrue(publicPhraseToken(app).label.contains("0 coins, 1 spent"))
+        tab(app, "Details")
+        control("mark", body: "Dust routes answer again")
+        control("clear")
+        bring(app, header)
+        XCTAssertTrue(failed.waitForNonExistence(timeout: 90), "a later sync passed")
+        XCTAssertTrue(poll(60) { statusHeight(app) > heightAtFailure }, "the files moved on")
+        record("fail-following.txt", "\(reason)\t\(header.label)\t\(earlierSyncs(app))")
+    }
+}
+
+/// The answer of a control call, written by URLSession's queue and read after the wait.
+private final class Answer: @unchecked Sendable {
+    var text = ""
+}

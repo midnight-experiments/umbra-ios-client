@@ -22,7 +22,7 @@ final class UmbraWalletAppUITests: XCTestCase {
     /// A first sync of a new wallet through the stand-in reads every file: give it time on a Debug build.
     static let syncTimeout = 240.0
 
-    private var standIn: String {
+    var standIn: String {
         ProcessInfo.processInfo.environment["STAND_IN"] ?? ""
     }
 
@@ -30,7 +30,7 @@ final class UmbraWalletAppUITests: XCTestCase {
         continueAfterFailure = false
     }
 
-    private func launch(fixture: Bool) -> XCUIApplication {
+    func launch(fixture: Bool) -> XCUIApplication {
         let app = XCUIApplication()
         app.launchArguments = ["-UmbraUITestReset"] + (fixture ? ["-UmbraUITestFixture"] : [])
         app.launch()
@@ -38,7 +38,7 @@ final class UmbraWalletAppUITests: XCTestCase {
     }
 
     /// Waits until the status at the top names a height and no sync runs.
-    private func waitForSynced(_ app: XCUIApplication) {
+    func waitForSynced(_ app: XCUIApplication) {
         let status = app.buttons["sync-status"]
         XCTAssertTrue(status.waitForExistence(timeout: Self.syncTimeout))
         let synced = NSPredicate(format: "label BEGINSWITH 'Height 3,' AND NOT (label CONTAINS 'syncing')")
@@ -46,21 +46,21 @@ final class UmbraWalletAppUITests: XCTestCase {
     }
 
     /// The first element of any kind with this identifier (a row's label and the row itself can both carry it).
-    private func el(_ app: XCUIApplication, _ id: String) -> XCUIElement {
+    func el(_ app: XCUIApplication, _ id: String) -> XCUIElement {
         app.descendants(matching: .any).matching(identifier: id).firstMatch
     }
 
     /// Scrolls the screen up until `element` is on it: a list draws its rows only as they come into view.
-    private func reveal(_ app: XCUIApplication, _ element: XCUIElement) {
+    func reveal(_ app: XCUIApplication, _ element: XCUIElement) {
         for _ in 0..<8 where !(element.exists && element.isHittable) { app.swipeUp() }
     }
 
-    private func tab(_ app: XCUIApplication, _ name: String) {
+    func tab(_ app: XCUIApplication, _ name: String) {
         app.tabBars.buttons[name].tap()
     }
 
     /// Points Config at the stand-in and saves, with no wallet open.
-    private func useStandIn(_ app: XCUIApplication) throws {
+    func useStandIn(_ app: XCUIApplication) throws {
         try XCTSkipIf(standIn.isEmpty, "STAND_IN is not set: run scripts/ui-test.sh")
         tab(app, "Config")
         let field = app.textFields["address-server"]
@@ -149,7 +149,7 @@ final class UmbraWalletAppUITests: XCTestCase {
 
     /// Scrolls the screen by short drags until `element` is in the middle of it: a button at the foot of a list can be
     /// in view and still under the Receive and Send bar or the tab bar, where a tap would not reach it.
-    private func centre(_ app: XCUIApplication, _ element: XCUIElement) {
+    func centre(_ app: XCUIApplication, _ element: XCUIElement) {
         let height = app.frame.height
         for _ in 0..<16 {
             guard element.exists else {
@@ -165,7 +165,7 @@ final class UmbraWalletAppUITests: XCTestCase {
     }
 
     /// A screenshot to the folder `SHOTS` names, when it is set: what the card and its sheet look like.
-    private func shot(_ name: String) throws {
+    func shot(_ name: String) throws {
         guard let folder = ProcessInfo.processInfo.environment["SHOTS"] else { return }
         let shots = URL(fileURLWithPath: folder, isDirectory: true)
         try FileManager.default.createDirectory(at: shots, withIntermediateDirectories: true)
@@ -369,11 +369,11 @@ final class UmbraWalletAppUITests: XCTestCase {
     static let otherAddress = "mn_shield-addr_preprod1ywxc2p9986usecc9xert79afzq4m9x35u62sx0a4e2tc5w6mta5ulwhc432vhrlpnvygfep3pxcdt8tgzfstesrm6tf7hjc5jgpl20g4qnup6"
 
     /// A field of the Send form: a one-line text field, or the text view a vertical one is.
-    private func field(_ app: XCUIApplication, _ id: String) -> XCUIElement {
+    func field(_ app: XCUIApplication, _ id: String) -> XCUIElement {
         app.textViews[id].exists ? app.textViews[id] : app.textFields[id]
     }
 
-    private func type(_ app: XCUIApplication, _ id: String, _ text: String) {
+    func type(_ app: XCUIApplication, _ id: String, _ text: String) {
         let f = field(app, id)
         f.clearText()
         f.tap()

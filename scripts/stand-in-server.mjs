@@ -5,7 +5,7 @@
 //
 //   node scripts/stand-in-server.mjs --upstream http://127.0.0.1:10540 --port 10901 --log requests.jsonl
 //        [--pin [--hold-back-nullifiers K]] [--manifest-genesis HEX] [--fail-file NAME --fail-times K] [--gone-after N]
-//        [--topics [--made-up-frames [--made-up-every K]]]
+//        [--topics [--made-up-frames [--made-up-every K]]] [--control]
 //
 // --topics              the topics' WebSocket too: an upgrade at any path opens a socket to the upstream server's, and
 //                       every frame is relayed both ways (the wallet's subscription up, the server's frames down). Each
@@ -48,6 +48,17 @@
 // --gone-after N        after N requests, every connection is closed without an answer, as when the server is gone.
 // --gone-path PREFIX    every request whose path starts with PREFIX (`/mod-dust/`, say) is closed without an answer:
 //                       one module's routes gone while the other's answer.
+// --control             routes under `/__stand-in/` that a running test calls to change what the wallet sees from then
+//                       on; they are answered by the stand-in and never forwarded:
+//                         POST /__stand-in/mark     the body (text) becomes a line of the log (`method` `MARK`)
+//                         POST /__stand-in/hold     {"prefix", "ms", "times"}: the next `times` requests whose path
+//                                                   starts with `prefix` wait `ms` milliseconds before they are forwarded
+//                         GET  /__stand-in/held     {"waiting", "held"}: requests waiting now, and held so far
+//                         POST /__stand-in/fail     {"prefix"}: every request whose path starts with `prefix` is closed
+//                                                   without an answer, until `clear`
+//                         POST /__stand-in/clear    ends the holds and failures set
+//                         GET  /__stand-in/count?prefix=P
+//                                                   {"count"}: the requests received so far whose path starts with P
 //
 // Each line of the log: { seq, method, path, status, bytesUp, bytesDown, range, ifMatch, note }.
 
@@ -74,6 +85,7 @@ const { values } = parseArgs({
     topics: { type: "boolean", default: false },
     "made-up-frames": { type: "boolean", default: false },
     "made-up-every": { type: "string", default: "1" },
+    control: { type: "boolean", default: false },
   },
 });
 if (values.port === undefined || values.log === undefined) {
@@ -205,6 +217,45 @@ function record(entry) {
   appendFileSync(values.log, `${JSON.stringify(entry)}\n`);
 }
 
+/** With --control: the holds set (`{ prefix, ms, times }`), the prefixes failed, and every path received, in order. */
+const control = { holds: [], failing: new Set(), waiting: 0, held: 0, paths: [] };
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/** Answers a route under `/__stand-in/`; nothing of it reaches the upstream server. */
+function answerControl(req, path, body, log, answer) {
+  const json = (object) => answer(200, { "content-type": "application/json" }, Buffer.from(JSON.stringify(object)), `control: ${path}`);
+  let input = {};
+  if (req.method === "POST" && path !== "/__stand-in/mark" && body.length > 0) {
+    try { input = JSON.parse(body.toString("utf8")); } catch { return answer(400, {}, Buffer.from("not JSON"), "control: not JSON"); }
+  }
+  const url = new URL(path, "http://stand-in");
+  switch (`${req.method} ${url.pathname}`) {
+    case "POST /__stand-in/mark":
+      record({ ...log, method: "MARK", note: body.toString("utf8").slice(0, 200) });
+      return answer(200, { "content-type": "text/plain" }, Buffer.from("marked"), "control: mark");
+    case "POST /__stand-in/hold":
+      if (typeof input.prefix !== "string" || !Number.isInteger(input.ms) || !Number.isInteger(input.times)) return answer(400, {}, Buffer.from("prefix, ms, times"), "control: bad hold");
+      control.holds.push({ prefix: input.prefix, ms: input.ms, times: input.times });
+      return json({ holds: control.holds.length });
+    case "GET /__stand-in/held":
+      return json({ waiting: control.waiting, held: control.held });
+    case "POST /__stand-in/fail":
+      if (typeof input.prefix !== "string") return answer(400, {}, Buffer.from("prefix"), "control: bad fail");
+      control.failing.add(input.prefix);
+      return json({ failing: [...control.failing] });
+    case "POST /__stand-in/clear":
+      control.holds = [];
+      control.failing.clear();
+      return json({ cleared: true });
+    case "GET /__stand-in/count": {
+      const prefix = url.searchParams.get("prefix") ?? "";
+      return json({ count: control.paths.filter((p) => p.startsWith(prefix)).length });
+    }
+    default:
+      return answer(404, {}, Buffer.from("no such control route"), "control: unknown");
+  }
+}
+
 function withGenesis(text) {
   const genesis = values["manifest-genesis"];
   return genesis === undefined ? text : text.replace(/"genesis":"[0-9a-f]{64}"/, `"genesis":"${genesis}"`);
@@ -224,6 +275,27 @@ const server = createServer(async (req, res) => {
     res.end(bytes);
     record({ ...log, status, bytesDown: bytes.length, note });
   };
+  if (values.control && path.startsWith("/__stand-in/")) {
+    answerControl(req, path, body, log, answer);
+    return;
+  }
+  if (values.control) {
+    control.paths.push(path);
+    if ([...control.failing].some((prefix) => path.startsWith(prefix))) {
+      record({ ...log, note: "connection closed: failed by the control route" });
+      req.socket.destroy();
+      return;
+    }
+    const hold = control.holds.find((h) => h.times > 0 && path.startsWith(h.prefix));
+    if (hold !== undefined) {
+      hold.times--;
+      control.waiting++;
+      record({ ...log, method: "HOLD", note: `${req.method} held ${hold.ms} ms by the control route` });
+      await sleep(hold.ms);
+      control.waiting--;
+      control.held++;
+    }
+  }
   if (n > goneAfter || (values["gone-path"] !== undefined && path.startsWith(values["gone-path"]))) {
     record({ ...log, note: "connection closed: the server is gone" });
     req.socket.destroy();

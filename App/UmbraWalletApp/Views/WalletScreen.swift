@@ -2,8 +2,9 @@
 // one over the other, Restore's field with OK and Back, and the server's line at the foot. With a wallet open, as the
 // web wallet's Wallet tab (`walletTab` in `src/ui/main.ts`), in its order: the coins seen and not fetched (with, while
 // following with a sync every N heights, in how many blocks the fetch is due), a new wallet's 24 words (shown once),
-// the Dust total with its chains on a tap, a problem or a notice, and one row a shielded token with its coins on a
-// tap, a coin's details on a tap, and "Read where coins were spent".
+// the Dust total with its chains on a tap (or, for a wallet opened from a Zswap seed, that it has no Dust key), a
+// problem or a notice, and one row a shielded token with its coins on a tap, a coin's details on a tap, and "Read where
+// coins were spent".
 
 import SwiftUI
 import UmbraWallet
@@ -40,6 +41,8 @@ struct WalletScreen: View {
         }
         if let dust = v.dust {
             DustSection(dust: dust).listRowBackground(row)
+        } else {
+            NoDustSection().listRowBackground(row)
         }
         if !model.error.isEmpty || !model.notice.isEmpty {
             Section {
@@ -237,6 +240,7 @@ struct NewWordsSection: View {
                         copied = true
                     }
                     .buttonStyle(.bordered)
+                    .accessibilityIdentifier("copy-words")
                     Button("I saved them") { model.hideWords() }
                         .buttonStyle(.borderedProminent).tint(.white).foregroundStyle(Brand.blue)
                         .accessibilityIdentifier("hide-words")
@@ -306,6 +310,22 @@ struct DustSection: View {
         }
         .padding(.vertical, 4)
         .accessibilityIdentifier("chain-\(c.index)")
+    }
+}
+
+/// In place of the Dust total, for a wallet with no Dust key (one opened from a Zswap seed): what it does not do.
+struct NoDustSection: View {
+    var body: some View {
+        Section {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("DUST").font(.caption.weight(.semibold)).foregroundStyle(.white.opacity(0.75))
+                Text("This wallet has no Dust key: it was opened from a Zswap seed, which holds shielded keys only. Its Dust is not read, and it cannot pay a fee.")
+                    .font(.footnote)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("no-dust")
+            }
+            .padding(.vertical, 4)
+        }
     }
 }
 

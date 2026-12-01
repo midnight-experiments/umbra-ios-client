@@ -1,0 +1,383 @@
+// What the screens show and what their buttons do: the web wallet's page state (`ui` in `src/ui/main.ts`) and its
+// actions, over the wallet's model (`WalletModel`), the Keychain (`KeyStore`) and the configuration (`AppConfig`).
+//
+// The secret passes through here twice and is not kept: from the Restore field (emptied as soon as OK is pressed) or a
+// new wallet's words to the model and the Keychain, and from the Keychain to the model at launch. A new wallet's words
+// stay in memory to be shown once, until "I saved them". Nothing of a secret is logged.
+
+import Foundation
+import SwiftUI
+import UIKit
+import PsClient
+import UmbraWallet
+
+enum Tab: String, CaseIterable, Identifiable {
+    case wallet, details, config
+    var id: String { rawValue }
+}
+
+enum Sheet: String, Identifiable {
+    case receive, send
+    var id: String { rawValue }
+}
+
+/// The three addresses of Config, each with a Test button.
+enum UrlKey: String, CaseIterable {
+    case server, prover, node
+}
+
+struct UrlTest: Equatable {
+    enum Outcome { case running, ok, failed }
+    let outcome: Outcome
+    let text: String
+}
+
+/// The Send sheet: the form, then the review of its figures.
+struct SendState {
+    var reviewing = false
+    var type = ""
+    var address = ""
+    var amount = ""
+    var problem = ""
+    var review: SendReview?
+}
+
+@MainActor
+final class AppModel: ObservableObject {
+    @Published var tab: Tab = .wallet
+    @Published private(set) var state: WalletState?
+    /// What runs now, in words; empty when nothing does.
+    @Published private(set) var busy = ""
+    /// The phases of the sync running.
+    @Published private(set) var phases: [PhaseCost] = []
+    @Published var error = ""
+    @Published var notice = ""
+    /// The configuration in effect.
+    @Published private(set) var config: AppConfig
+    /// What the Config screen holds, typed and not saved yet: applied by Save.
+    @Published var draft: AppConfig
+    /// The rows of the Wallet and Details screens that are open: `dust`, a token type, `coin:<commitment>`, …
+    @Published var open: Set<String> = []
+    /// A new wallet's words, shown until dismissed.
+    @Published private(set) var newWords = ""
+    /// With no wallet open: false shows the choice between a new wallet and a restored one, true the mnemonic's field.
+    @Published var restoring = false
+    @Published private(set) var tests: [UrlKey: UrlTest] = [:]
+    @Published var sheet: Sheet?
+    @Published var send = SendState()
+    /// Whether the launch has read the Keychain yet.
+    @Published private(set) var launched = false
+
+    private let model: WalletModel
+    private var lastSync = Date.distantPast
+    private var refresher: Timer?
+
+    init() {
+        var fixture = false
+        #if DEBUG
+        // The UI tests' launch arguments: a clean start, and the fixture wallet instead of a live one.
+        let arguments = ProcessInfo.processInfo.arguments
+        if arguments.contains("-UmbraUITestReset") { Self.resetForUITests() }
+        fixture = arguments.contains("-UmbraUITestFixture")
+        #endif
+        let loaded = AppConfig.load()
+        config = loaded
+        draft = loaded
+        model = WalletModel(fixture: fixture)
+        Task { await self.launch(fixture: fixture) }
+    }
+
+    #if DEBUG
+    /// Deletes the Keychain entry, the configuration and every wallet's stored data: a UI test starts from nothing.
+    private static func resetForUITests() {
+        try? KeyStore.delete()
+        AppConfig.removeSaved()
+        if let storage = try? FileStorage.applicationSupport() { try? FileManager.default.removeItem(at: storage.root) }
+    }
+    #endif
+
+    // MARK: - opening
+
+    /// At launch: the secret the Keychain keeps opens the wallet, with no words typed.
+    private func launch(fixture: Bool) async {
+        defer { launched = true }
+        #if DEBUG
+        if fixture {
+            await openWallet(FixtureWallet.mnemonic, keep: false)
+            return
+        }
+        #endif
+        do {
+            guard let secret = try KeyStore.load() else { return }
+            await openWallet(secret, keep: false)
+        } catch {
+            self.error = message(error)
+        }
+    }
+
+    /// Runs one request, with `what` shown while it runs; returns whether it passed.
+    @discardableResult
+    private func run(_ what: String, _ request: WalletRequest) async -> Bool {
+        busy = what
+        error = ""
+        phases = []
+        defer { busy = "" }
+        do {
+            let report: @Sendable ([PhaseCost]) -> Void = { [weak self] phases in
+                Task { @MainActor in
+                    if self?.busy.isEmpty == false { self?.phases = phases }
+                }
+            }
+            let next = try await model.handle(request, phases: report)
+            state = next
+            if case .sync = request { lastSync = Date() }
+            switch request {
+            case .sync, .history:
+                if let failed = next?.reports.last?.error { error = failed }
+            default:
+                break
+            }
+        } catch {
+            self.error = message(error)
+        }
+        return error.isEmpty
+    }
+
+    /// Opens the wallet of `secret`, keeps the secret in the Keychain when `keep` is set, syncs, and follows when the
+    /// configuration says so.
+    private func openWallet(_ secret: String, keep: Bool) async {
+        let c = config
+        guard await run("Deriving the keys…", .open(server: c.serverTrimmed, secret: secret, options: c.walletOptions, persist: c.persist)),
+              state != nil else { return }
+        if keep {
+            do {
+                try KeyStore.save(secret)
+            } catch {
+                _ = try? await model.handle(.close)
+                state = nil
+                self.error = message(error)
+                return
+            }
+        }
+        await run("Syncing…", .sync)
+        if c.follow { await run("", .follow(everyHeights: c.every)) }
+    }
+
+    /// OK on the Restore screen: the words typed open the wallet; an invalid phrase is refused before anything is
+    /// derived.
+    func restore(_ secret: String) async {
+        notice = ""
+        if secret.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            error = "Type your wallet's words."
+            return
+        }
+        guard secretOpensWallet(secret) else {
+            error = invalidSecretMessage
+            return
+        }
+        await openWallet(secret, keep: true)
+        if state != nil { restoring = false }
+    }
+
+    /// Create new wallet: 24 new words, shown once, open a wallet.
+    func createWallet() async {
+        notice = ""
+        do {
+            let words = try newWalletMnemonic()
+            newWords = words
+            await openWallet(words, keep: true)
+            if state == nil { newWords = "" }
+        } catch {
+            self.error = message(error)
+        }
+    }
+
+    func hideWords() {
+        newWords = ""
+    }
+
+    /// Copies text to the pasteboard: on this device only, and for two minutes when it is a wallet's words.
+    func copy(_ text: String, secret: Bool = false) {
+        if secret {
+            UIPasteboard.general.setItems([["public.utf8-plain-text": text]],
+                                          options: [.localOnly: true, .expirationDate: Date().addingTimeInterval(120)])
+        } else {
+            UIPasteboard.general.string = text
+        }
+    }
+
+    func choose(restoring: Bool) {
+        self.restoring = restoring
+        error = ""
+    }
+
+    // MARK: - the wallet's requests
+
+    func sync() async {
+        notice = ""
+        await run("Syncing…", .sync)
+    }
+
+    func readSpendPlaces() async {
+        notice = ""
+        await run("Reading where coins were spent…", .history)
+    }
+
+    func measureScan() async {
+        await run("Measuring the scan…", .measureScan)
+    }
+
+    /// Remove key: the wallet closes, the Keychain entry is deleted, and the first screen returns. What was synced
+    /// stays on the device until Forget synced data.
+    func removeKey() async {
+        notice = ""
+        _ = try? await model.handle(.close)
+        do {
+            try KeyStore.delete()
+        } catch {
+            self.error = message(error)
+        }
+        state = nil
+        newWords = ""
+        restoring = false
+        open.removeAll()
+        sheet = nil
+        send = SendState()
+        tab = .wallet
+    }
+
+    func forget() async {
+        if await run("Forgetting…", .forget) { notice = "Synced data dropped: the next sync reads everything again." }
+    }
+
+    /// The Dust balance grows with time: the view is asked again while the Wallet screen shows and nothing runs.
+    func refreshView() async {
+        guard state != nil, busy.isEmpty, tab == .wallet else { return }
+        if let next = try? await model.handle(.view), busy.isEmpty { state = next }
+    }
+
+    /// Coming back to the app after a minute or more: a sync, as at launch. (The web wallet skips it while it follows new
+    /// heights; nothing follows before phase 6.)
+    func becameActive() async {
+        guard state != nil, busy.isEmpty, Date().timeIntervalSince(lastSync) >= 60 else { return }
+        await run("Syncing…", .sync)
+    }
+
+    func startRefreshing() {
+        refresher?.invalidate()
+        refresher = Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self] _ in
+            Task { @MainActor in await self?.refreshView() }
+        }
+    }
+
+    func stopRefreshing() {
+        refresher?.invalidate()
+        refresher = nil
+    }
+
+    // MARK: - Config
+
+    /// Save (and sync, with a wallet open): the configuration typed becomes the one in effect; an open wallet moves to
+    /// it with the keys it holds.
+    func applyConfig() async {
+        draft.every = max(0, draft.every)
+        config = draft
+        config.save()
+        notice = ""
+        guard state != nil else {
+            notice = "Saved."
+            return
+        }
+        let c = config
+        guard await run("Applying the configuration…", .configure(server: c.serverTrimmed, options: c.walletOptions, persist: c.persist)) else { return }
+        guard await run("Syncing…", .sync) else { return }
+        await run("", c.follow ? .follow(everyHeights: c.every) : .unfollow)
+        notice = "Saved and synced."
+    }
+
+    func restoreDefaults() {
+        config = AppConfig.defaults
+        draft = config
+        config.save()
+        notice = "Defaults restored; an open wallet takes them at Save and sync."
+    }
+
+    /// A network picked brings its genesis with it.
+    func pickNetwork(_ key: String) {
+        draft.network = key
+        draft.genesis = networks.first { $0.key == key }?.genesis ?? ""
+    }
+
+    /// Tests the address as typed, saved or not.
+    func test(_ which: UrlKey) async {
+        tests[which] = UrlTest(outcome: .running, text: "Testing…")
+        let d = draft
+        let genesis = d.genesis.trimmingCharacters(in: .whitespaces)
+        let started = Date()
+        do {
+            let found: String
+            switch which {
+            case .server: found = try await AddressTests.server(d.server, genesis: genesis)
+            case .prover: found = try await AddressTests.prover(d.prover)
+            case .node: found = try await AddressTests.node(d.node, genesis: genesis)
+            }
+            tests[which] = UrlTest(outcome: .ok, text: "Works (\(ms(Date().timeIntervalSince(started) * 1000))): \(found).")
+        } catch {
+            var reason = message(error)
+            while reason.hasSuffix(".") { reason.removeLast() }
+            tests[which] = UrlTest(outcome: .failed, text: "Failed: \(reason).")
+        }
+    }
+
+    // MARK: - Send
+
+    func openSend() {
+        send = SendState()
+        sheet = .send
+    }
+
+    /// Review: checks the form, and shows the coins the transfer would spend and the change.
+    func reviewSend() {
+        guard let view = state?.view else { return }
+        switch reviewSendForm(view, type: send.type, address: send.address, amountText: send.amount) {
+        case let .failure(problem):
+            send.problem = problem.text
+        case let .success(review):
+            send.problem = ""
+            send.review = review
+            send.reviewing = true
+        }
+    }
+
+    func cancelReview() {
+        send.reviewing = false
+        send.review = nil
+    }
+
+    /// Max: every unit of the token the wallet can send now.
+    func sendMax() {
+        guard let view = state?.view else { return }
+        send.amount = exactUnits(sumValues(spendableCoins(view, type: send.type)), tokenOf(send.type).decimals)
+    }
+
+    // MARK: - what the screens read
+
+    var view: WalletView? { state?.view }
+
+    /// The last sync proper: a read of where coins were spent is a report too, and not a sync.
+    var lastSyncReport: SyncReport? { state?.reports.last { $0.shielded != nil } }
+
+    var running: Bool { !busy.isEmpty }
+}
+
+/// An error in words: the app's own as they are, the Rust library's reason, and the wallet's as the web wallet writes
+/// them (`Error: …`, `NetworkError: …`, `Refusal: …`).
+func message(_ error: Error) -> String {
+    switch error {
+    case let e as ModelError: return e.description
+    case let e as KeyStore.Failure: return e.description
+    case let e as AddressTests.Failure: return e.description
+    case let PsError.Failed(reason): return "Error: \(reason)"
+    default: return describeError(error)
+    }
+}

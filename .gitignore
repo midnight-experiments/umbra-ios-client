@@ -4,3 +4,5 @@ Sources/PsClient/ps_client.swift
 .swiftpm/
 build/
 results/
+App/*.xcodeproj/
+App/UmbraWalletApp/Info.plist

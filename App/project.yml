@@ -1,0 +1,92 @@
+# The iOS app "UmbraDB PIR Wallet" and its UI tests, generated with XcodeGen: `xcodegen generate --spec App/project.yml`
+# writes App/UmbraWalletApp.xcodeproj and App/UmbraWalletApp/Info.plist (build outputs, not committed). The app depends
+# on this repository's package (`..`): UmbraWallet, UmbraClient and the Rust library's bindings, PsClient, whose
+# XCFramework `Frameworks/` must be in place first (scripts/test.sh, or the Rust repository's scripts/build-ios.sh and
+# the two copies it makes). scripts/app.sh generates, builds and runs it on a simulator; scripts/ui-test.sh runs its UI
+# tests.
+name: UmbraWalletApp
+options:
+  bundleIdPrefix: local.umbradb
+  deploymentTarget:
+    iOS: "16.0"
+  createIntermediateGroups: true
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    MARKETING_VERSION: "0.1"
+    CURRENT_PROJECT_VERSION: "1"
+    # The Rust library's simulator slice is arm64 only (an Apple-silicon Mac's simulator).
+    EXCLUDED_ARCHS[sdk=iphonesimulator*]: x86_64
+packages:
+  PsClient:
+    path: ..
+targets:
+  UmbraWalletApp:
+    type: application
+    platform: iOS
+    sources:
+      - path: UmbraWalletApp
+    dependencies:
+      - package: PsClient
+        product: UmbraWallet
+      - package: PsClient
+        product: UmbraClient
+      - package: PsClient
+        product: PsClient
+      - sdk: Security.framework
+    info:
+      path: UmbraWalletApp/Info.plist
+      properties:
+        CFBundleDisplayName: UmbraDB PIR Wallet
+        CFBundleName: UmbraDB PIR Wallet
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        UILaunchScreen: {}
+        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
+        UIApplicationSupportsIndirectInputEvents: true
+        ITSAppUsesNonExemptEncryption: false
+        # Plain HTTP to local addresses only (the simulator reaches the Mac's servers at 127.0.0.1).
+        NSAppTransportSecurity:
+          NSAllowsLocalNetworking: true
+        # The addresses Config starts from; a person changes them in Config.
+        UmbraDefaultServer: $(UMBRA_DEFAULT_SERVER)
+        UmbraDefaultProver: $(UMBRA_DEFAULT_PROVER)
+        UmbraDefaultNode: $(UMBRA_DEFAULT_NODE)
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: local.umbradb.pir-wallet
+        PRODUCT_NAME: UmbraWalletApp
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon   # drawn by App/icon/make-icon.swift
+        TARGETED_DEVICE_FAMILY: "1"
+        CODE_SIGN_STYLE: Automatic
+        ENABLE_USER_SCRIPT_SANDBOXING: YES
+        UMBRA_DEFAULT_SERVER: http://127.0.0.1:10540
+        UMBRA_DEFAULT_PROVER: http://127.0.0.1:10573
+        UMBRA_DEFAULT_NODE: ""
+  UmbraWalletAppUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources:
+      - path: UmbraWalletAppUITests
+    dependencies:
+      - target: UmbraWalletApp
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: local.umbradb.pir-wallet.ui-tests
+        TEST_TARGET_NAME: UmbraWalletApp
+        GENERATE_INFOPLIST_FILE: YES
+        CODE_SIGN_STYLE: Automatic
+schemes:
+  UmbraWalletApp:
+    build:
+      targets:
+        UmbraWalletApp: all
+        UmbraWalletAppUITests: [test]
+    run:
+      config: Debug
+    test:
+      config: Debug
+      targets:
+        - UmbraWalletAppUITests
+    archive:
+      config: Release

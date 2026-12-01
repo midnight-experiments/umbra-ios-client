@@ -1,0 +1,365 @@
+// The Wallet screen, on the brand's blue. With no wallet open, the first screen: Create new wallet and Restore wallet
+// one over the other, Restore's field with OK and Back, and the server's line at the foot. With a wallet open, as the
+// web wallet's Wallet tab (`walletTab` in `src/ui/main.ts`), in its order: the coins seen and not fetched, a new
+// wallet's 24 words (shown once), the Dust total with its chains on a tap, a problem or a notice, and one row a
+// shielded token with its coins on a tap, a coin's details on a tap, and "Read where coins were spent".
+
+import SwiftUI
+import UmbraWallet
+
+struct WalletScreen: View {
+    @EnvironmentObject var model: AppModel
+
+    var body: some View {
+        List {
+            if let state = model.state {
+                walletSections(state)
+            } else if model.launched {
+                WelcomeSections()
+            } else {
+                Section { ProgressView().frame(maxWidth: .infinity) }
+                    .listRowBackground(Color.white.opacity(0.1))
+            }
+        }
+        .scrollContentBackground(.hidden)
+        .background(Brand.blue.ignoresSafeArea())
+        .foregroundStyle(.white)
+        .tint(.white)
+    }
+
+    @ViewBuilder
+    private func walletSections(_ s: WalletState) -> some View {
+        let v = s.view
+        let row = Color.white.opacity(0.1)
+        if v.pending + (v.dust?.pending ?? 0) > 0 {
+            PendingBanner(coins: v.pending, dust: v.dust?.pending ?? 0).listRowBackground(Color.white.opacity(0.16))
+        }
+        if !model.newWords.isEmpty {
+            NewWordsSection().listRowBackground(Color.white.opacity(0.16))
+        }
+        if let dust = v.dust {
+            DustSection(dust: dust).listRowBackground(row)
+        }
+        if !model.error.isEmpty || !model.notice.isEmpty {
+            Section {
+                if !model.error.isEmpty { Message(text: model.error, onBlue: true) }
+                if !model.notice.isEmpty { Message(text: model.notice, bad: false, onBlue: true) }
+            }
+            .listRowBackground(row)
+        }
+        TokensSection(view: v).listRowBackground(row)
+    }
+}
+
+/// The first screen: a new wallet or a restored one, and where it would sync from.
+struct WelcomeSections: View {
+    @EnvironmentObject var model: AppModel
+    @State private var secret = ""
+    @FocusState private var fieldFocused: Bool
+
+    var body: some View {
+        Section {
+            if model.restoring { restore } else { choice }
+            if model.running { Text(model.busy).font(.callout) }
+            if !model.error.isEmpty { Message(text: model.error, onBlue: true) }
+        } footer: {
+            // The server's line at the foot, with a link to Config.
+            Text(serverLine)
+                .font(.footnote)
+                .foregroundStyle(.white.opacity(0.75))
+                .tint(.white)
+                .environment(\.openURL, OpenURLAction { _ in
+                    model.tab = .config
+                    return .handled
+                })
+                .accessibilityIdentifier("server-line")
+        }
+        .listRowBackground(Color.white.opacity(0.1))
+    }
+
+    private var serverLine: AttributedString {
+        var line = AttributedString("Server \(model.config.serverTrimmed) on \(networkLabel(model.config.network)). Change it in ")
+        var link = AttributedString("Config")
+        link.link = URL(string: "umbra-wallet:config")
+        link.underlineStyle = .single
+        line.append(link)
+        line.append(AttributedString("."))
+        return line
+    }
+
+    private var choice: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text("Your wallet").font(.title2.weight(.semibold))
+            Button {
+                Task { await model.createWallet() }
+            } label: {
+                Text("Create new wallet").frame(maxWidth: .infinity)
+            }
+            .buttonStyle(.borderedProminent)
+            .tint(.white)
+            .foregroundStyle(Brand.blue)
+            .accessibilityIdentifier("create-wallet")
+            Button {
+                model.choose(restoring: true)
+                fieldFocused = true
+            } label: {
+                Text("Restore wallet").frame(maxWidth: .infinity)
+            }
+            .buttonStyle(.bordered)
+            .accessibilityIdentifier("restore-wallet")
+        }
+        .controlSize(.large)
+        .disabled(model.running)
+        .padding(.vertical, 6)
+    }
+
+    private var restore: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Restore wallet").font(.title2.weight(.semibold))
+            Text("Type or paste your wallet's words. They are kept in this device's Keychain only: never in a file, a log or a request.")
+                .font(.footnote).foregroundStyle(.white.opacity(0.75))
+            Text("Mnemonic (12 to 24 words)").font(.subheadline.weight(.medium))
+            TextEditor(text: $secret)
+                .focused($fieldFocused)
+                .font(.body.monospaced())
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .keyboardType(.asciiCapable)
+                .scrollContentBackground(.hidden)
+                .padding(6)
+                // A fixed height: words pasted or typed scroll inside the field, and the buttons under it stay put.
+                .frame(height: 120)
+                .background(RoundedRectangle(cornerRadius: 10).fill(Brand.deepBlue.opacity(0.35)))
+                .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(.white.opacity(0.35)))
+                .privacySensitive()
+                .accessibilityIdentifier("mnemonic-field")
+            HStack {
+                Button {
+                    // The field is emptied as soon as the words are handed to the model.
+                    let words = secret
+                    secret = ""
+                    fieldFocused = false
+                    Task { await model.restore(words) }
+                } label: {
+                    Text("OK").frame(minWidth: 64)
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(.white)
+                .foregroundStyle(Brand.blue)
+                .accessibilityIdentifier("open-wallet")
+                Button("Back") {
+                    secret = ""
+                    model.choose(restoring: false)
+                }
+                .buttonStyle(.bordered)
+                .accessibilityIdentifier("back")
+                Spacer()
+                PasteButton(payloadType: String.self) { strings in
+                    guard let text = strings.first else { return }
+                    Task { @MainActor in
+                        secret = text
+                        // Words pasted are not left on the pasteboard.
+                        UIPasteboard.general.items = []
+                    }
+                }
+                .labelStyle(.titleAndIcon)
+                .buttonBorderShape(.capsule)
+                .accessibilityIdentifier("paste-words")
+            }
+            .controlSize(.large)
+        }
+        .disabled(model.running)
+        .padding(.vertical, 6)
+    }
+}
+
+/// The banner of coins the wallet knows of and has not fetched: their records come with the next sync's PIR call.
+struct PendingBanner: View {
+    @EnvironmentObject var model: AppModel
+    let coins: Int
+    let dust: Int
+
+    var body: some View {
+        Section {
+            VStack(alignment: .leading, spacing: 8) {
+                let what = [coins > 0 ? plural(coins, "new coin") : "", dust > 0 ? plural(dust, "new Dust coin") : ""].filter { !$0.isEmpty }
+                    .joined(separator: " and ")
+                Text("\(what) not fetched yet").font(.headline)
+                Text("Seen on the chain; \(coins + dust == 1 ? "its amount arrives" : "their amounts arrive") with the next fetch.").font(.footnote)
+                Button(model.running ? "Syncing…" : "Sync now") { Task { await model.sync() } }
+                    .buttonStyle(.borderedProminent).tint(.white).foregroundStyle(Brand.blue)
+                    .disabled(model.running)
+            }
+            .padding(.vertical, 4)
+        }
+    }
+}
+
+/// A new wallet's 24 words, shown once, until "I saved them".
+struct NewWordsSection: View {
+    @EnvironmentObject var model: AppModel
+    @State private var copied = false
+
+    var body: some View {
+        Section {
+            VStack(alignment: .leading, spacing: 10) {
+                Text("Your new wallet's 24 words").font(.headline)
+                Text("Write them down now. Only this device's Keychain keeps them: after Remove key, or on another device, this wallet opens only from them.")
+                    .font(.footnote)
+                Text(model.newWords)
+                    .font(.callout.monospaced())
+                    .fixedSize(horizontal: false, vertical: true)
+                    .privacySensitive()
+                    .accessibilityIdentifier("new-words")
+                HStack {
+                    Button(copied ? "Copied" : "Copy") {
+                        model.copy(model.newWords, secret: true)
+                        copied = true
+                    }
+                    .buttonStyle(.bordered)
+                    Button("I saved them") { model.hideWords() }
+                        .buttonStyle(.borderedProminent).tint(.white).foregroundStyle(Brand.blue)
+                        .accessibilityIdentifier("hide-words")
+                }
+            }
+            .padding(.vertical, 4)
+        }
+    }
+}
+
+/// The Dust total, and its chains on a tap.
+struct DustSection: View {
+    @EnvironmentObject var model: AppModel
+    let dust: DustView
+
+    var body: some View {
+        Section {
+            Fold(key: "dust") {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("DUST").font(.caption.weight(.semibold)).foregroundStyle(.white.opacity(0.75))
+                    HStack(alignment: .firstTextBaseline, spacing: 6) {
+                        Text(units(dust.balance, 15))
+                            .font(.system(size: 34, weight: .semibold).monospacedDigit())
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.5)
+                            .accessibilityIdentifier("dust-balance")
+                        Text("DUST").font(.callout.weight(.medium))
+                    }
+                    Text(plural(dust.chains.count, "chain")).font(.footnote).foregroundStyle(.white.opacity(0.75))
+                }
+                .padding(.vertical, 4)
+            } content: {
+                if dust.chains.isEmpty {
+                    Text("No Dust chain found. Dust comes from Night registered for it.").font(.footnote)
+                } else {
+                    ForEach(dust.chains, id: \.index) { c in chainRow(c) }
+                }
+                Text("Valued at \(clockOf(dust.at)) UTC; synced to height \(dust.height.map(int) ?? "–"), era from \(dust.eraFirstHeight.map(int) ?? "–").")
+                    .font(.footnote).foregroundStyle(.white.opacity(0.75))
+            }
+        }
+    }
+
+    private func chainRow(_ c: ChainView) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Pair(name: "First coin", value: int(c.index))
+            Pair(name: "Night", value: units(c.nightValue, 6))
+            HStack {
+                Text("Night state").foregroundStyle(.secondary)
+                Spacer()
+                if let spent = c.nightSpentTime, let seconds = Double(spent) {
+                    Badge(text: "spent \(String(isoString(milliseconds: Int64(seconds * 1000)).prefix(10)))")
+                } else {
+                    Badge(text: "unspent", tone: .success)
+                }
+            }
+            .font(.callout)
+            Pair(name: "Coin now at", value: int(c.position))
+            Pair(name: "Fees paid", value: String(c.steps))
+            HStack {
+                Text("Check").foregroundStyle(.secondary)
+                Spacer()
+                Badge(text: c.status, tone: c.status == "checked" ? .success : .warning)
+            }
+            .font(.callout)
+            Pair(name: "Worth, DUST", value: units(c.value, 15))
+        }
+        .padding(.vertical, 4)
+        .accessibilityIdentifier("chain-\(c.index)")
+    }
+}
+
+/// One row a shielded token: its unspent balance; its coins on a tap, one line each; a coin's details on a tap.
+struct TokensSection: View {
+    @EnvironmentObject var model: AppModel
+    let view: WalletView
+
+    var body: some View {
+        let types = view.coins.reduce(into: [String]()) { if !$0.contains($1.type) { $0.append($1.type) } }
+        let unreadSpends = view.coins.contains { $0.spent && $0.spentHeight == nil }
+        Section {
+            if types.isEmpty {
+                Text("No shielded coin found\(view.shieldedHeight == nil ? " yet" : "").").font(.callout).foregroundStyle(.white.opacity(0.8))
+                    .accessibilityIdentifier("no-coins")
+            }
+            ForEach(types, id: \.self) { type in tokenRow(type) }
+            if unreadSpends {
+                Button("Read where coins were spent") { Task { await model.readSpendPlaces() } }
+                    .disabled(model.running)
+                    .accessibilityHint("Reads the nullifier table: it shows the server that this wallet holds a spent coin")
+            }
+        } header: {
+            Text("Shielded tokens").font(.headline).foregroundStyle(.white).textCase(nil)
+        }
+    }
+
+    private func tokenRow(_ type: String) -> some View {
+        let t = tokenOf(type)
+        let coins = view.coins.filter { $0.type == type }
+        let unspent = coins.filter { !$0.spent }
+        let balance = unspent.reduce("0") { addDecimal($0, $1.value) }
+        return Fold(key: type) {
+            HStack(alignment: .center) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(t.symbol).font(.headline)
+                    Text("\(plural(unspent.count, "coin"))\(coins.count > unspent.count ? ", \(int(coins.count - unspent.count)) spent" : "")")
+                        .font(.caption).foregroundStyle(.white.opacity(0.75))
+                }
+                Spacer(minLength: 8)
+                Text(units(balance, t.decimals)).font(.title3.weight(.semibold).monospacedDigit()).lineLimit(1).minimumScaleFactor(0.6)
+            }
+            .padding(.vertical, 2)
+            .accessibilityElement(children: .combine)
+            .accessibilityIdentifier("token-\(t.symbol)")
+        } content: {
+            ForEach(coins, id: \.commitment) { c in coinRow(c, decimals: t.decimals) }
+            Pair(name: "Token type", value: type, mono: true, long: true)
+        }
+    }
+
+    private func coinRow(_ c: CoinView, decimals: Int) -> some View {
+        Fold(key: "coin:\(c.commitment)") {
+            HStack {
+                Text(units(c.value, decimals)).font(.callout.monospacedDigit())
+                Spacer()
+                if c.spent {
+                    Badge(text: "spent")
+                } else if c.sentIn != nil {
+                    Badge(text: "sent, not seen yet", tone: .warning)
+                } else {
+                    Badge(text: "unspent", tone: .success)
+                }
+            }
+            .accessibilityElement(children: .combine)
+            .accessibilityIdentifier("coin-\(c.position)")
+        } content: {
+            Pair(name: "Position", value: int(c.position))
+            if c.spent {
+                Pair(name: "Spent at", value: c.spentHeight.map { "height \(int($0))" } ?? "height not read yet")
+            }
+            Pair(name: "Path", value: c.spent ? "–" : c.pathHeight.map { "to the root of \(int($0))\(c.groupReadFull ? "" : " (group still filling)")" }
+                ?? "group not read yet")
+            Pair(name: "Commitment", value: c.commitment, mono: true, long: true)
+        }
+    }
+}

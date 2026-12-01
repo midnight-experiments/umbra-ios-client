@@ -17,9 +17,9 @@ The iOS shell of the IPIR+SP client: a Swift package over the static libraries a
 | `Tests/UmbraWalletTests/` | the web wallet's tests ported case for case (`shielded`, `padding`, `pir`, `dust`), the vectors that need the ledger's functions (Dust first coins, commitment and generation paths, the walk and the check of the chains), the requests, the stores and the journal a failed sync rolls back; the following of new heights against the web wallet's own answer (`FollowTests`, `Fixtures/follow-web-wallet.json`) and against a real server (`FollowLiveTests`) |
 | `scripts/stand-in-server.mjs`, `compare-web-wallet.*`, `dust-value-at.mts`, `failure-cases.sh` | the tools that compare `umbra-sync` with the web wallet against a real server, and its failure cases; the stand-in also relays the topics' WebSocket, with made-up frames between the server's (`--topics --made-up-frames`), and has control routes a running test calls to mark its log, hold a request or close a module's requests (`--control`) |
 | `scripts/follow-web-wallet.mts` | drives the web wallet's own `Follow` with made-up frames through a stand-in socket and writes what it showed after each step, for `FollowTests` to replay |
-| `Sources/UmbraWallet/Send/` | a transfer up to the unproved transaction, ported from the web wallet's `src/send/`: the coins and their paths, the Dust coin that pays and its paths, the Rust library's `draftTransfer` (see "Sending" below) |
+| `Sources/UmbraWallet/Send/` | a transfer, ported from the web wallet's `src/send/` and `src/wallet.ts`: the coins and their paths, the Dust coin that pays and its paths, the Rust library's `draftTransfer` (see "Sending" below); the node's client; the root against the node, the node's verdict and the submission, with a time for a node that does not answer (`Sending.swift`); the transfers sent, their marks on the coins and their settling after a sync (`SentTransfer.swift`) |
 | `scripts/transfer-web-wallet.mts`, `compare-transfer.*`, `draft-web-wallet.mts`, `prove-transfer.mts` | the web wallet's answers for a synthetic chain of made-up keys (`TransferTests`' fixture); a wallet's transfers drafted by `umbra-sync --draft` and by the web wallet's own code, compared; the made-up wallet's transfers proved by a local proof server and judged by a native ledger verifier |
-| `scripts/stand-in-node.mjs`, `node-web-wallet.mts`, `compare-node.sh` | a stand-in Midnight node on `127.0.0.1` (JSON-RPC over a WebSocket; it takes nothing further); the web wallet's node client on a recorded metadata (`NodeTests`' fixture) and against the stand-in; the two clients compared over real sockets |
+| `scripts/stand-in-node.mjs`, `node-web-wallet.mts`, `compare-node.sh` | a stand-in Midnight node on `127.0.0.1` (JSON-RPC over a WebSocket; it takes nothing further; a made-up chain's root, the transactions it is sent kept for a verifier, and ways to refuse, expire a root or not answer, for the Send sheet's UI tests); the web wallet's node client on a recorded metadata (`NodeTests`' fixture) and against the stand-in; the two clients compared over real sockets |
 | `App/project.yml` | the iOS app "UmbraDB PIR Wallet" and its UI tests, generated with XcodeGen into `App/UmbraWalletApp.xcodeproj` (not committed) |
 | `App/UmbraWalletApp/` | the app: its model (an actor that owns the wallet), the Keychain store, the configuration, and the web wallet's screens in SwiftUI |
 | `App/UmbraWalletAppUITests/` | the UI tests (against a stand-in server, and with a fixture wallet), and a screenshot tour of the fixture wallet |
@@ -221,7 +221,8 @@ entries, one call above. The simulator's are the package's tests on the "iPhone 
 `Sources/UmbraWallet/Send/` is the first step of the web wallet's `draftTransfer` (`src/send/transfer.ts`): Swift
 gathers what a shielded transfer takes from the wallet's last sync, and the Rust library's `draftTransfer` builds the
 unproved transaction with the ledger crate (`midnight-ledger-v9` 1.0.2, the prover's release), as the web wallet builds
-it with the ledger's package. Nothing is proved, signed or sent here, and the app does not call it yet.
+it with the ledger's package. Nothing is proved, signed or sent here: the Send sheet calls it as its Build step (see
+"Sending from the app").
 
 - **`transferInputs(_:now:)`** (`Wallet`), all of it public: the coins of the token that can be spent now (`spendable`),
   the ones that pay the amount (`chooseCoins`: the smallest that holds it, or the largest first), each one's commitment
@@ -241,7 +242,7 @@ it with the ledger's package. Nothing is proved, signed or sent here, and the ap
   build, a value whose encoding comes out a byte shorter shifts the transaction's size, and the fee follows it. Two
   builds of the same transfer (the app's and the web wallet's, or the app's twice) can differ in the fee by a few
   thousandths of a percent, and in the fee's rounds.
-- The Send sheet shows the coins of `chooseCoins`, the choice the transfer makes; what it says is unchanged.
+- The Send sheet shows the coins of `chooseCoins`, the choice the transfer makes.
 
 ```sh
 swift test --filter TransferTests      # the web wallet's answers for a synthetic chain of made-up keys
@@ -287,8 +288,8 @@ Measured on 2026-12-01 (UTC), an Apple M4 Max:
   `@midnightntwrk/ledger-v9` 1.0.2 (the same bytes written back, well formed against the synthetic state with balancing
   enforced), proved by a local proof server 9.0.0 in 1.7 to 3.9 s (3 to 5 proofs), and accepted and applied by a native
   ledger verifier; the 48 copies with one byte changed were all refused.
-- **Not measured**: a transfer proved in the app (the prover is a later phase) or on a phone; a test wallet's transfer
-  proved anywhere (its unproved transaction is never given to a server).
+- **Not measured here**: a transfer proved in the app (see "Sending from the app") or on a phone; a test wallet's
+  transfer proved anywhere (its unproved transaction is never given to a server).
 - **The app's size**, Release, arm64, with the library that builds the transaction linked (each static library 18.5
   MB, was 11.4): 12.53 MB for a phone (8.08 MB with its symbols stripped), 12.43 MB for the simulator (7.99 MB
   stripped), against 5.59 MB (3.08 MB) before.
@@ -332,16 +333,17 @@ Measured on 2026-12-01 (UTC): `NodeTests` passed, 8 tests. `scripts/compare-node
 8 ways of answering, Swift's results equal the web wallet's, a closed connection and a port where nothing listens give
 the same words, and the stand-in received the same 89 requests from each client, whose 16 extrinsics were one. The
 public Preprod node's genesis is Preprod's, its Zswap root at the local server's latest height (3,660,620) is that
-manifest's root, and the extrinsic built from its metadata equals the web wallet's. **Not done**: a submission to a real
-node (a later phase, with an explicit yes for each one on Preprod); a node's verdict on a real transaction.
+manifest's root, and the extrinsic built from its metadata equals the web wallet's. The app's Send sheet uses this client
+(see "Sending from the app"). **Not done**: a submission to a real node (each one on Preprod needs an explicit yes); a
+node's verdict on a real transaction.
 
 ### The prover
 
 `Sources/UmbraWallet/Prover/` proves a transfer on the device with the ledger's own prover, the code a proof server
 runs (`midnight-ledger` tag `ledger-9.1.0.2`), compiled natively in the Rust library (`prove(unproven:material:threads:)`,
 the library's feature `prover`, which `scripts/build-library.sh` builds). It stands where the web wallet posts the
-unproved transaction to a proof server (`src/send/prove.ts`); nothing leaves the device. The app does not send yet: it
-proves only the test transactions of Details' Prover section.
+unproved transaction to a proof server (`src/send/prove.ts`); nothing leaves the device. It proves the Send sheet's
+transfers and the test transactions of Details' Prover section, one request at a time.
 
 - **The proving material** (`MaterialStore`): the 12 public files a shielded transfer with its Dust fee needs (the
   Zswap spend and output circuits, the Dust spend circuit, the parameters for 2^13 to 2^15 rows; 29.95 MB), as the Rust
@@ -399,6 +401,53 @@ Measured on 2026-12-01 (UTC), an Apple M4 Max shared with other runs, the "iPhon
   stripped), 21.55 MB for the simulator (14.56 MB stripped), against 12.53 MB (8.08 MB) before it.
 - **Not measured here**: a phone (the room iOS reports, and the times, are a phone's to give); a proof refused for
   too little room outside the tests; the app suspended without the background time asked for.
+
+### Sending from the app
+
+The Send sheet sends a shielded token: after the review, **Send now** runs the web wallet's steps in its order
+(`reviewSend`, the draft's `finish`, `submitSend`), each shown with its state, its time and what it found
+(`App/UmbraWalletApp/Model/TransferModel.swift`):
+
+1. **Sync**, only when the wallet's last sync is more than 3 minutes old or read no ledger parameters (the web wallet's
+   `SYNC_FRESH_MS`). The parameters are not stored between launches: the fee is priced and the Dust spend dated from a
+   sync this recent anyway, so the first transfer after a launch syncs first, as the web wallet does after a reload.
+2. **Build**: the coins and their paths, the payment and the change, the fee in Dust (`Wallet.draft`, in the wallet
+   model's line of requests): the unproved transaction, held only by its `DraftedTransfer`.
+3. **Root against the node**: the node's genesis is the wallet's, and its Zswap root after the last sync's block is the
+   root the coins' paths lead to.
+4. **Prove**, on this device, by the app's one prover: one proof a coin spent, one a new coin (the payment, the change),
+   one for the Dust spend. A proof cannot be stopped: Cancel says it is still ending, and its result is discarded.
+5. **Node's verdict**, asked without submitting (`TaggedTransactionQueue_validate_transaction`).
+6. **Submit**: the coins and the Dust chain it spends are marked as sent as soon as the node takes it (its first status),
+   and it is followed into a block and to finality.
+
+The web wallet's "Check" step between the proofs and the verdict (the ledger package's `wellFormed` against a blank
+state) is not ported: the Rust library has no binding for it, and the node's verdict checks the same and more. Two
+additions for a phone: a node that gives no answer within 20 s fails its step with that reason (for a submission, until
+its first status: the node may still take it, and the record says so); and **a root that expired** (the node's verdict
+naming, by the ledger's codes, an unknown Zswap root, a Dust spend out of its window or an intent past its time to live
+(`Custom 241`, `171`, `242`, `228`), or the Dust spend's time passed before the submission) is said, and the transfer is
+synced, built and proved again, twice at most.
+
+The review says what sending takes on this device: the number of proofs and a time for them from the last proof made
+here (kept over launches), or "not measured on this device yet"; when the proving material is missing it says so and
+downloads it from Config's source; Send now needs the material and a node. While a transfer runs the sheet cannot be
+closed, so a second one cannot start.
+
+**After a transfer** (`Sources/UmbraWallet/Send/SentTransfer.swift`, the web wallet's `SentTransfer` and
+`#settleSent`): the record (recipient, token, amount, fee, the transaction's hash, the node's verdict, the blocks that took
+it, the coins spent and the change, the reason of a failure) is kept with the wallet's data (`transfers.json` under its
+prefix: Logout deletes it with the rest) and listed in Details, "Transfers sent". The coins it spends show "sent, not
+seen yet" until a sync sees them spent; the change is a coin of the wallet's that sync finds. A transfer the node refused
+or dropped takes its marks off at once; one that never reaches a block frees its coins once the chain can no longer take
+its Dust spend (`goodUntil`), and its record says so.
+
+**Tested with a transfer fixture and a stand-in node.** In Debug builds `-UmbraUITestTransferFixture` opens a live
+wallet holding the last sync of a made-up chain (`Tests/UmbraWalletTests/Fixtures/transfer-web-wallet.json`, the
+web wallet's own synthetic chain of `TransferTests`, network `local-test`, bundled in Debug builds only), dated at that
+chain's time; its sync reads no server and makes the height that holds each transfer arrive (its coins spent, its change
+a new coin). `scripts/ui-test.sh` with `SEND=1` starts `scripts/stand-in-node.mjs` for it on 127.0.0.1 (that chain's
+genesis and root; it keeps what it is sent, and sends nothing anywhere). A real node is not reached by any test.
 
 ## The app: UmbraDB PIR Wallet
 
@@ -468,9 +517,10 @@ Config holds the material's source (Proving material, by default `https://srs.mi
 addresses. Logout leaves the material on the device: it is public, the same for every wallet, and kept in its own
 folder of Application Support (`ProvingMaterial/`), outside the wallet's.
 
-Not built yet: **sending** (the Send sheet checks the token, the address and the amount, and shows the coins the
-transfer would spend and the change; Send now cannot be pressed and says so; nothing of a transfer is proved, signed or
-submitted).
+**Sending** (the Send sheet, see "Sending from the app"): the form and its review (the coins spent and the change, the
+proofs the transfer takes and their time on this device, the proving material and the node it needs), then Send now:
+each step with its state and time, the node's verdict, the submission, and the outcome; the transfers sent in Details
+("Transfers sent"), their coins shown as sent until a sync sees them spent.
 Unshielded tokens are not read. While the app is not active a plain cover hides the screen, so the system's snapshot
 of it never shows words.
 
@@ -479,12 +529,13 @@ of it never shows words.
 Needs `Frameworks/` (as for the tests below: `scripts/test.sh`, or the Rust repository's `scripts/build-ios.sh` and the
 two copies it makes) and XcodeGen (`brew install xcodegen`). Config starts from the public Preprod servers, over TLS:
 UmbraDB at `https://preprod-umbradb.zkdojo.com` and the node at `wss://preprod-rpc.zkdojo.com`, and no proof server, as
-the app does not send (`App/project.yml`, `UMBRA_DEFAULT_*`, `UMBRA_PUBLIC_*`). So a wallet syncs with no address typed,
+the app proves on the device (`App/project.yml`, `UMBRA_DEFAULT_*`, `UMBRA_PUBLIC_*`). So a wallet syncs with no address typed,
 on a simulator or a phone. Config's Preprod servers offer this Mac's UmbraDB server in one tap (This Mac,
 `http://127.0.0.1:10540`, `UMBRA_LOCAL_SERVER`; 127.0.0.1 is the Mac, so a phone cannot reach it), then Save; Public
 puts the public one back. Plain HTTP is allowed to local addresses only (`NSAllowsLocalNetworking`). Someone else runs
-the public servers: the UmbraDB server sees what any UmbraDB server sees (Details says what); the node is reached only
-by Config's Test, as the app submits nothing.
+the public servers: the UmbraDB server sees what any UmbraDB server sees (Details says what); the node is reached by
+Config's Test and by a transfer, which sends it the proved transaction (its verdict, then the submission) and nothing of
+the wallet's secrets.
 
 ```sh
 xcrun simctl boot "iPhone 17"
@@ -512,9 +563,11 @@ It builds the app and its tests once (`build-for-testing`), starts `scripts/stan
 request it received, relays the topics' WebSocket and sends a made-up frame after each height's: the same frame again,
 text that is not JSON, a topic of no wallet's module, a type the wallet does not know, a height 1,000 ahead; none
 appends a byte to a wallet's files; its control routes let a test mark its log, hold a request or close a module's
-requests while the test runs), and runs thirty-two tests: with `MATERIAL` (a folder holding the proving material) it
+requests while the test runs), and runs thirty-nine tests: with `MATERIAL` (a folder holding the proving material) it
 starts a second stand-in, `scripts/stand-in-material.mjs`, the prover's tests download from (without it they are
-skipped), and with `MATERIAL_PUBLIC=1` the one that downloads from Midnight's data provider runs too. No test syncs
+skipped), with `MATERIAL_PUBLIC=1` the one that downloads from Midnight's data provider runs too, and with `SEND=1` a
+stand-in node, `scripts/stand-in-node.mjs`, for the sending tests (without it they are skipped; with `TEXT_SIZE` they run
+the app at that text size). No test syncs
 from the public servers or tests them: a test that opens a live wallet first types the stand-in's address in Config.
 
 | Test | What it checks |
@@ -527,7 +580,14 @@ from the public servers or tests them: a test that opens a live wallet first typ
 | `testFirstSyncFailsThenTryAgain` | through the stand-in, every Dust request closed without an answer: "The first sync failed", its reason, Try again and no bar; once the requests answer, Try again syncs and the balances show |
 | `testReceiveAndSendInTheTabBar` | the tab bar: Wallet, Details and Config with no wallet open; with the fixture wallet, Wallet, Receive, Send, Details and Config; each sheet opened on the first tap from each of the three screens, twice in a row, and after it closes the same screen shown and selected, Receive and Send never selected; Logout takes the two entries away |
 | `testTokenRows` | the fixture wallet: a token's balance and counts, its coins, a coin's position, path and spend height, the Dust chains |
-| `testSendForm` | the fixture wallet: each refusal of the form in the web wallet's words (no address, not an address, another kind of address, the wallet's own, a bad amount, more than can be sent, a coin waiting for a sync), Max, the review's coins and change, Send now disabled |
+| `testSendForm` | the fixture wallet: each refusal of the form in the web wallet's words (no address, not an address, another kind of address, the wallet's own, a bad amount, more than can be sent, a coin waiting for a sync), Max, the review's coins and change, Send now disabled while the proving material is missing, and the review saying so |
+| `testSendAccepted` | with `SEND` and `MATERIAL`, the transfer fixture: the review's estimate ("not measured on this device yet") and the material missing, downloaded from the review; Send now: build, the root against the node, prove (5 proofs), the node's verdict and submit, each seen running and done; "Accepted: finalized in block 1,001" and the hash; the coins spent "sent, not seen yet"; the record in Details' Transfers sent; the fixture's sync: the coins spent, the change a new coin; the record and the coins over a new launch; none after Logout. The transaction the stand-in received is kept for a verifier outside the app |
+| `testSendRefused` | the node takes the transaction, then reports it invalid: refused, no coin marked, the record refused with the reason; then refused by the node's verdict: nothing submitted, no record |
+| `testSendNodeDoesNotAnswer` | a node that answers nothing (the root's step fails after 5 s), a port where nothing listens (unreachable), a node that never answers the submission (no coin marked; the record "no answer") |
+| `testSendProofFails` | `-UmbraUITestProverRoom 400`: the room iOS reports below what a proof needs; the proof refused with the reason, nothing submitted, no coin marked, no record |
+| `testSendNeedsTheMaterial` | the material's source missing a file: the download from the review stops naming it, Send now stays disabled; from the good source, enabled |
+| `testSendCancelDuringProof` | one thread; Cancel while the proofs run: "a proof cannot be stopped, so it is still ending"; cancelled, nothing submitted, no coin marked; the next transfer is accepted, after which the review times a transfer's proofs from that last proof |
+| `testSendExpiredRoot` | the node's verdict names an unknown Merkle root once: said, then a new sync, a new build and new proofs, and accepted; two verdicts asked, one submission |
 | `testAddressTests` | Config's three Tests against this Mac's server (This Mac tapped), the local proof server and the node (`NODE`, default the Preprod node), and against a port where nothing listens |
 | `testPreprodServerChoice` | Config starts from the public server (chosen), the public node and no proof server; one tap on This Mac puts the local server in the field, Save keeps it over a new launch, an address typed is neither, one tap on Public puts the public one back; no wallet is open, so neither server is asked anything |
 | `testWebSocketCard` | through the stand-in: the public test phrase follows its topics; the WebSocket card (Connected, the heights, the last 4 frames), the sheet of every frame with what became of each (applied, already held, unreadable, another topic, a gap), Stop WebSocket, and Resync connecting again; its screenshots go to `OUT/shots/` |

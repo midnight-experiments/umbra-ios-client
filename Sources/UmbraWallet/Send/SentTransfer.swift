@@ -151,4 +151,44 @@ extension Wallet {
         try shielded.save()
         try dust?.save()
     }
+
+    /// After a sync: a coin a transfer marked is unmarked once it is seen spent; once the chain can no longer take the
+    /// transfer (`now` past its `goodUntil`, milliseconds since 1970), every coin and the chain it marked are unmarked.
+    /// The web wallet's `#settleSent`; the records say what was found (`settled`). Returns whether anything changed.
+    @discardableResult
+    public func settleSent(now: Int64 = currentMilliseconds()) throws -> Bool {
+        var changed = false
+        var recordsChanged = false
+        for r in transfers.indices {
+            let hash = transfers[r].hash
+            let coins = shielded.state.coins.indices.filter { shielded.state.coins[$0].sentIn == hash }
+            let chains = dust?.state.chains.indices.filter { dust!.state.chains[$0].sentIn == hash } ?? []
+            if coins.isEmpty && chains.isEmpty { continue }
+            let expired = (try? millisecondsOf(iso: transfers[r].goodUntil)).map { now > $0 } ?? false
+            var allSpent = true
+            for i in coins {
+                if shielded.state.coins[i].isSpent || expired {
+                    shielded.state.coins[i].sentIn = nil
+                    changed = true
+                }
+                if !shielded.state.coins[i].isSpent { allSpent = false }
+            }
+            if expired, let dust {
+                for i in chains { dust.state.chains[i].sentIn = nil }
+                changed = true
+            }
+            // The first finding stays: a chain still marked after its coins were seen spent expires later.
+            let found = !coins.isEmpty && allSpent ? "spent" : expired ? "expired" : nil
+            if let found, transfers[r].settled == nil {
+                transfers[r].settled = found
+                recordsChanged = true
+            }
+        }
+        if changed {
+            try shielded.save()
+            try dust?.save()
+        }
+        if recordsChanged { try saveTransfers() }
+        return changed || recordsChanged
+    }
 }

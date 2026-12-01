@@ -7,7 +7,8 @@
 // kind. Then the WebSocket's card (`SocketCard.swift`); the sizes of the tables and of what is held on the device; the
 // scan (which ran last, how the Metal scan was prepared or why it is not used) and its measurement; the ledger
 // parameters of the last sync; and the earlier syncs, the read of where coins were spent among them: the last 4, and a
-// sheet of all of them (`SyncsSheet`). The transfers sent come with sending (phase 8 of the plan).
+// sheet of all of them (`SyncsSheet`). Then the transfers sent (`TransfersSection.swift`), and the prover
+// (`ProverSection.swift`).
 
 import SwiftUI
 import UmbraClient
@@ -30,6 +31,7 @@ struct DetailsScreen: View {
                 if let p = s.view.parameters { parameters(p) }
                 let earlier = earlierReports(s)
                 if !earlier.isEmpty { earlierSection(earlier) }
+                TransfersSection(sent: s.view.sent)
             } else {
                 Section {
                     Text("Open a wallet first: the details of each sync show here.").foregroundStyle(.secondary)

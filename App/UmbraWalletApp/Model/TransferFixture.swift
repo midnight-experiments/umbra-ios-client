@@ -154,6 +154,7 @@ final class TransferFixtureWallet: OpenWallet {
                 log.append("Height \(height) arrived: \(marked.count) coin(s) of \(t.hash.prefix(16))… spent\(t.change.map { ", change \($0) received" } ?? "").")
             }
             try wallet.saveHalves()
+            try wallet.settleSent(now: now)
         } catch let failure {
             error = describeError(failure)
         }

@@ -255,6 +255,12 @@ public final class Wallet {
             dustSummary = nil
         } else {
             syncedAt = currentMilliseconds()
+            // The transfers sent: a coin seen spent, or a transfer the chain can no longer take, frees its marks.
+            do {
+                try settleSent()
+            } catch {
+                log.add("The transfers sent could not be settled: \(errorMessage(error))")
+            }
         }
         let report = SyncReport(startedAt: startedAt, kind: kind, scanner: scanner.name, phases: meter.phases, totals: meter.totals(),
                                 requests: meter.requests, shielded: shieldedSummary, dust: dustSummary, log: log.all, error: error)

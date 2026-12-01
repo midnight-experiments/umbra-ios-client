@@ -2,7 +2,8 @@
 // the web wallet's shape: the keys in the order its objects are built, absent fields left out, values above 2^53 as
 // decimal strings. `umbra-sync --out` writes `{ view, reports }` with these, as `scripts/headless-sync.ts --out` does.
 // The Dust part is null for a wallet with no Dust half; until phase 6 of the plan `following` and `socket` are null, and
-// until phase 8 `send.prepared` is null and `send.sent` empty.
+// until phase 8 `send.prepared` is null and `send.sent` empty. Each type has a public initializer, so the app's fixture
+// wallet (its UI tests) can make a view without a sync.
 
 import Foundation
 import UmbraClient
@@ -23,6 +24,23 @@ public struct CoinView: Sendable {
     public let pathHeight: Int?
     public let sentIn: String?
     public let groupReadFull: Bool
+
+    public init(position: Int, commitment: String, nullifier: String, type: String, nonce: String, value: String, spent: Bool,
+                spentHeight: Int?, spentTransaction: Int?, foundAt: Int, pathHeight: Int?, sentIn: String?, groupReadFull: Bool) {
+        self.position = position
+        self.commitment = commitment
+        self.nullifier = nullifier
+        self.type = type
+        self.nonce = nonce
+        self.value = value
+        self.spent = spent
+        self.spentHeight = spentHeight
+        self.spentTransaction = spentTransaction
+        self.foundAt = foundAt
+        self.pathHeight = pathHeight
+        self.sentIn = sentIn
+        self.groupReadFull = groupReadFull
+    }
 }
 
 /// A table the wallet calls, as the last manifest gives it, with the sizes of a request and an answer.
@@ -36,6 +54,17 @@ public struct TableView: Sendable {
     public let cols: Int
     public let requestBytes: Int
     public let answerBytes: Int
+
+    public init(module: String, name: String, records: Int?, tables: Int, rows: Int, cols: Int, requestBytes: Int, answerBytes: Int) {
+        self.module = module
+        self.name = name
+        self.records = records
+        self.tables = tables
+        self.rows = rows
+        self.cols = cols
+        self.requestBytes = requestBytes
+        self.answerBytes = answerBytes
+    }
 }
 
 /// One Dust chain as the screens show it: where it stands, its Night, its last coin (the ledger's `QualifiedDustOutput`
@@ -69,6 +98,29 @@ public struct ChainView: Sendable {
     public let commitmentPathHeight: Int?
     public let generationPathHeight: Int?
     public let sentIn: String?
+
+    public init(index: Int, firstPosition: Int, position: Int, steps: Int, status: String, nightValue: String, nightSpentTime: String?,
+                initialValue: String, ctime: String, seq: Int, nonce: String, commitment: String, backingNight: String, value: String,
+                perSecond: String, commitmentPathHeight: Int?, generationPathHeight: Int?, sentIn: String?) {
+        self.index = index
+        self.firstPosition = firstPosition
+        self.position = position
+        self.steps = steps
+        self.status = status
+        self.nightValue = nightValue
+        self.nightSpentTime = nightSpentTime
+        self.initialValue = initialValue
+        self.ctime = ctime
+        self.seq = seq
+        self.nonce = nonce
+        self.commitment = commitment
+        self.backingNight = backingNight
+        self.value = value
+        self.perSecond = perSecond
+        self.commitmentPathHeight = commitmentPathHeight
+        self.generationPathHeight = generationPathHeight
+        self.sentIn = sentIn
+    }
 }
 
 /// The Dust half as the screens show it.
@@ -82,6 +134,16 @@ public struct DustView: Sendable {
     /// The time the chains are valued at, as `toISOString` writes it.
     public let at: String
     public let pending: Int
+
+    public init(height: Int?, blockTime: String?, eraFirstHeight: Int?, chains: [ChainView], balance: String, at: String, pending: Int) {
+        self.height = height
+        self.blockTime = blockTime
+        self.eraFirstHeight = eraFirstHeight
+        self.chains = chains
+        self.balance = balance
+        self.at = at
+        self.pending = pending
+    }
 }
 
 /// The wallet as the screens show it.
@@ -106,6 +168,31 @@ public struct WalletView: Sendable {
     public let tables: [TableView]
     public let held: [(what: String, bytes: Int)]
     public let padding: String
+
+    public init(walletId: String, server: String, network: String, addresses: WalletAddressesView, genesis: String?, shieldedHeight: Int?,
+                shieldedBlockTime: String?, entries: Int, coins: [CoinView], balances: [(type: String, value: String)], pending: Int,
+                dust: DustView?, parameters: JSONValue?, prover: String?, node: String?, feeReady: Bool, tables: [TableView],
+                held: [(what: String, bytes: Int)], padding: String) {
+        self.walletId = walletId
+        self.server = server
+        self.network = network
+        self.addresses = addresses
+        self.genesis = genesis
+        self.shieldedHeight = shieldedHeight
+        self.shieldedBlockTime = shieldedBlockTime
+        self.entries = entries
+        self.coins = coins
+        self.balances = balances
+        self.pending = pending
+        self.dust = dust
+        self.parameters = parameters
+        self.prover = prover
+        self.node = node
+        self.feeReady = feeReady
+        self.tables = tables
+        self.held = held
+        self.padding = padding
+    }
 }
 
 private func n(_ value: Int) -> JSONValue { .number(JSONNumber(value)) }

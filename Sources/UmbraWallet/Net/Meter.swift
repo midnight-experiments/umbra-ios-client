@@ -15,6 +15,16 @@ public struct RequestLog: Hashable, Sendable {
     public let bytesUp: Int
     public let bytesDown: Int
     public let ms: Double
+
+    public init(phase: String, method: String, path: String, status: Int, bytesUp: Int, bytesDown: Int, ms: Double) {
+        self.phase = phase
+        self.method = method
+        self.path = path
+        self.status = status
+        self.bytesUp = bytesUp
+        self.bytesDown = bytesDown
+        self.ms = ms
+    }
 }
 
 /// What one phase of a sync cost.
@@ -44,6 +54,17 @@ public struct CostTotals: Hashable, Sendable {
     public var bytesDown = 0
     public var ms = 0.0
     public var networkMs = 0.0
+
+    public init() {}
+
+    public init(requests: Int, calls: Int, bytesUp: Int, bytesDown: Int, ms: Double, networkMs: Double) {
+        self.requests = requests
+        self.calls = calls
+        self.bytesUp = bytesUp
+        self.bytesDown = bytesDown
+        self.ms = ms
+        self.networkMs = networkMs
+    }
 }
 
 /// Milliseconds on a monotonic clock.

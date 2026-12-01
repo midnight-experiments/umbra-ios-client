@@ -41,6 +41,37 @@ public struct SyncReport: Sendable {
     public let dust: DustSummary?
     public let log: [String]
     public let error: String?
+
+    public init(startedAt: String, kind: String, scanner: String, phases: [PhaseCost], totals: CostTotals, requests: [RequestLog],
+                shielded: ShieldedSummary?, dust: DustSummary?, log: [String], error: String?) {
+        self.startedAt = startedAt
+        self.kind = kind
+        self.scanner = scanner
+        self.phases = phases
+        self.totals = totals
+        self.requests = requests
+        self.shielded = shielded
+        self.dust = dust
+        self.log = log
+        self.error = error
+    }
+}
+
+/// One timing of the scan on this device.
+public struct ScanMeasurement: Sendable {
+    public let scanner: String
+    public let entries: Int
+    public let ms: Double
+    public let microsecondsPerEntry: Double
+    public let matches: Int
+
+    public init(scanner: String, entries: Int, ms: Double, microsecondsPerEntry: Double, matches: Int) {
+        self.scanner = scanner
+        self.entries = entries
+        self.ms = ms
+        self.microsecondsPerEntry = microsecondsPerEntry
+        self.matches = matches
+    }
 }
 
 /// How many sync reports a wallet keeps, the last ones.
@@ -124,10 +155,12 @@ public final class Wallet {
                     options: options, scanner: scanner, now: monotonicMilliseconds, log: { log.add($0) })
     }
 
-    /// One sync of both modules. A sync already running is joined, not doubled.
-    public func sync() async -> SyncReport {
+    /// One sync of both modules. A sync already running is joined, not doubled. `progress`, when given, is handed the
+    /// phases so far every quarter of a second while the sync runs, and once at its end (the screens show the phase
+    /// in progress); a caller that joins a running sync is not.
+    public func sync(progress: (@Sendable ([PhaseCost]) -> Void)? = nil) async -> SyncReport {
         if let running = syncing { return await running.value }
-        let task = Task { await self.runSync() }
+        let task = Task { await self.runSync(progress: progress) }
         syncing = task
         let report = await task.value
         syncing = nil
@@ -159,11 +192,23 @@ public final class Wallet {
         }
     }
 
-    private func runSync() async -> SyncReport {
+    private func runSync(progress: (@Sendable ([PhaseCost]) -> Void)?) async -> SyncReport {
         let meter = Meter()
         let log = LogLines()
         let startedAt = isoNow()
         let kind = synced ? "incremental" : "first"
+        let ticker = progress.map { tell in
+            Task {
+                while !Task.isCancelled {
+                    tell(meter.phases)
+                    try? await Task.sleep(nanoseconds: 250_000_000)
+                }
+            }
+        }
+        defer {
+            ticker?.cancel()
+            progress?(meter.phases)
+        }
         var shieldedSummary: ShieldedSummary?
         var dustSummary: DustSummary?
         let error = await keepingStateOnFailure {
@@ -209,6 +254,37 @@ public final class Wallet {
                                 requests: meter.requests, shielded: nil, dust: nil, log: log.all, error: error)
         keep(report)
         return report
+    }
+
+    /// The timings of the scan on this device, from the last `measureScan`.
+    public private(set) var scanMeasurements: [ScanMeasurement] = []
+
+    /// Times the scan on this device: the commitments file held, repeated to each size, with the wallet's own key.
+    /// Nothing is sent. The CPU's threads are timed up to 100,000 entries, as the web wallet's (which also times
+    /// WebGPU beyond them; this wallet scans on the CPU only). Ported from `measureScan` of the web wallet's
+    /// `src/wallet.ts`.
+    @discardableResult
+    public func measureScan(sizes: [Int] = [75_000, 250_000, 1_000_000]) async throws -> [ScanMeasurement] {
+        let file = shielded.commitments
+        if file.isEmpty { throw WalletError("no commitments file is held yet: sync first") }
+        var out: [ScanMeasurement] = []
+        for size in sizes {
+            if scanner.name.hasPrefix("cpu") && size > 100_000 { continue }
+            var entries = [UInt8](repeating: 0, count: size * commitmentEntryBytes)
+            var at = 0
+            while at < entries.count {
+                let count = Swift.min(file.count, entries.count - at)
+                entries.replaceSubrange(at..<(at + count), with: file[0..<count])
+                at += count
+            }
+            let started = monotonicMilliseconds()
+            let hits = try await scanner.scan(entries[...], keys: keys, progress: nil)
+            let ms = monotonicMilliseconds() - started
+            out.append(ScanMeasurement(scanner: scanner.name, entries: size, ms: ms, microsecondsPerEntry: ms * 1000 / Double(size),
+                                       matches: hits.count))
+        }
+        scanMeasurements = out
+        return out
     }
 
     /// Drops everything this wallet stored for this server.

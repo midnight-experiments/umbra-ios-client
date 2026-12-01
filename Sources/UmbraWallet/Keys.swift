@@ -21,12 +21,36 @@ public struct WalletAddressesView: Hashable, Sendable {
     /// Absent for a wallet opened from a Zswap seed alone.
     public let unshielded: String?
     public let dust: String?
+
+    public init(shielded: String, unshielded: String?, dust: String?) {
+        self.shielded = shielded
+        self.unshielded = unshielded
+        self.dust = dust
+    }
 }
 
 /// The keys of a secret the user typed: a mnemonic or a Zswap seed in hex. Throws for a phrase that is not a valid
 /// BIP-39 phrase, before anything is derived.
 public func keysFromSecret(_ secret: String) throws -> WalletKeys {
     try WalletKeys.fromSecret(secret: secret)
+}
+
+/// Whether `secret` is a 32-byte Zswap seed in hex (`0x` allowed): a shielded-only wallet.
+public func isZswapSeedHex(_ secret: String) -> Bool {
+    var text = Substring(secret.trimmingCharacters(in: .whitespacesAndNewlines))
+    if text.hasPrefix("0x") { text = text.dropFirst(2) }
+    return text.count == 64 && text.allSatisfy(\.isHexDigit)
+}
+
+/// Whether `secret` opens a wallet: a Zswap seed in hex, or a valid BIP-39 phrase of 12 to 24 words once trimmed,
+/// lower-cased and its words joined by single spaces. Nothing is derived; nothing of the secret is kept.
+public func secretOpensWallet(_ secret: String) -> Bool {
+    isZswapSeedHex(secret) || mnemonicIsValid(mnemonic: secret)
+}
+
+/// 24 new words from the system's random source (256 bits of entropy), for a new wallet.
+public func newWalletMnemonic() throws -> String {
+    try newMnemonic()
 }
 
 extension WalletKeys {

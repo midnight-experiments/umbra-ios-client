@@ -5,9 +5,10 @@ The iOS shell of the IPIR+SP client: a Swift package over the static libraries a
 
 | Path | What |
 |---|---|
-| `Package.swift` | `ps_clientFFI` (binary target: `Frameworks/ps_clientFFI.xcframework`, device + simulator arm64) and `PsClient` (the generated `Sources/PsClient/ps_client.swift`) |
+| `Package.swift` | `ps_clientFFI` (binary target: `Frameworks/ps_clientFFI.xcframework`, iPhone, simulator and Mac, arm64) and `PsClient` (the generated `Sources/PsClient/ps_client.swift`: the IPIR+SP client, the wallet's keys, the scan and the ledger's functions; the list is in the Rust repository's README) |
 | `Tests/PsClientTests/RoundTripTests.swift` | the round trip on the simulator, against the test server |
-| `vendor/umbradb/` | UmbraDB's private-sync test vectors that a client runs against its own code (`test/private-sync/vectors/`), its licence, and `COMMIT`, the UmbraDB commit they are copied from. No test reads them yet |
+| `Tests/PsClientTests/BindingsTests.swift` | every function of the bindings called once with a vector's input (`vendor/umbradb/`, the IPIR+SP vectors) or a test secret of the Rust repository's cross-check with the web wallet, against the value it gives; no server |
+| `vendor/umbradb/` | UmbraDB's private-sync test vectors that a client runs against its own code (`test/private-sync/vectors/`), its licence, and `COMMIT`, the UmbraDB commit they are copied from |
 | `scripts/vendor-umbradb-vectors.sh` | copies those vectors from a commit of an UmbraDB clone, without the server's own (`table-follow/`, `answer-at-a-height/`) |
 
 `Frameworks/` and `Sources/PsClient/ps_client.swift` are build outputs, copied in by `scripts/test.sh` and not
@@ -33,8 +34,12 @@ scripts/test.sh
 It builds the XCFramework, the Swift bindings and the test server in the Rust repository, copies them here, starts
 `ps-server` on port 8787 (`PORT`) with three tables (2,048 × 2,048, 8,192 × 4,096, 32,768 × 2,048), and runs
 `xcodebuild test` on the simulator. For each table the test loads the masks, makes 7 requests, has the server answer
-them, decodes, and asserts that the decoded row equals the table's row byte for byte. The reports are in
-`results/reports.jsonl`, and the Xcode log is in `results/xcodebuild.log`.
+them, decodes, and asserts that the decoded row equals the table's row byte for byte. The same run executes
+`BindingsTests`. The reports are in `results/reports.jsonl`, and the Xcode log is in `results/xcodebuild.log`.
+
+With the XCFramework's Mac slice, the package also builds on macOS: once `scripts/test.sh` (or the Rust repository's
+`scripts/build-ios.sh` and the two copies it makes) has put `Frameworks/` and `Sources/PsClient/ps_client.swift` in
+place, `swift test --filter BindingsTests` runs the bindings' test with no simulator and no server.
 
 <!-- common: start (the same section in all four repositories) -->
 ## The four repositories

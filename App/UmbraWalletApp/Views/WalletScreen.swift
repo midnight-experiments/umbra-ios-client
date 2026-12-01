@@ -4,7 +4,9 @@
 // following with a sync every N heights, in how many blocks the fetch is due), a new wallet's 24 words (shown once),
 // the Dust total with its chains on a tap (or, for a wallet opened from a Zswap seed, that it has no Dust key), a
 // problem or a notice, and one row a shielded token with its coins on a tap, a coin's details on a tap, and "Read where
-// coins were spent".
+// coins were spent". A wallet with nothing synced yet shows its first sync instead of balances of nothing: "Syncing", a
+// bar of the sync's phases done and the phase under way, then the balances; or, when that sync failed, its reason and
+// Try again.
 
 import SwiftUI
 import UmbraWallet
@@ -15,10 +17,19 @@ struct WalletScreen: View {
     var body: some View {
         List {
             if let state = model.state {
-                walletSections(state)
+                if model.nothingSynced && (model.running || model.syncFailure != nil) {
+                    if !model.newWords.isEmpty {
+                        NewWordsSection().listRowBackground(Color.white.opacity(0.16))
+                    }
+                    FirstSyncSection(server: state.view.server).listRowBackground(Color.white.opacity(0.1))
+                } else {
+                    walletSections(state)
+                }
             } else if model.launched {
                 WelcomeSections()
             } else {
+                // At launch, while the Keychain is read and a wallet it holds is opened; its first sync, if it has
+                // nothing synced, shows as above once it is open.
                 Section { ProgressView().frame(maxWidth: .infinity) }
                     .listRowBackground(Color.white.opacity(0.1))
             }
@@ -52,6 +63,75 @@ struct WalletScreen: View {
             .listRowBackground(row)
         }
         TokensSection(view: v).listRowBackground(row)
+    }
+}
+
+/// A wallet's first sync, while it has nothing to show: "Syncing", a bar of the phases done of those a first sync runs,
+/// the phase under way in words and which of them it is; when the sync failed, its reason and Try again, and no bar.
+struct FirstSyncSection: View {
+    @EnvironmentObject var model: AppModel
+    /// The server the wallet syncs from.
+    let server: String
+
+    var body: some View {
+        Section {
+            if model.running {
+                syncing(model.progress ?? .starting(dust: model.hasDust))
+            } else {
+                failed
+            }
+        }
+    }
+
+    private func syncing(_ p: SyncProgress) -> some View {
+        let percent = Int((p.fraction * 100).rounded())
+        let step = min(p.done + 1, p.total)
+        return VStack(alignment: .leading, spacing: 10) {
+            Text("Syncing")
+                .font(.title2.weight(.semibold))
+                .accessibilityAddTraits(.isHeader)
+                .accessibilityIdentifier("first-sync-title")
+            ProgressView(value: p.fraction)
+                .tint(.white)
+                .accessibilityLabel("The first sync")
+                .accessibilityValue("\(percent) percent: \(p.step), step \(step) of \(p.total)")
+                .accessibilityIdentifier("first-sync-bar")
+            Text(p.step)
+                .font(.callout)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("first-sync-step")
+            Text("Step \(step) of \(p.total). The balances show when the sync ends.")
+                .font(.footnote)
+                .foregroundStyle(.white.opacity(0.75))
+                .fixedSize(horizontal: false, vertical: true)
+            Text("From \(server)")
+                .font(.footnote)
+                .foregroundStyle(.white.opacity(0.75))
+                .lineLimit(1)
+                .truncationMode(.middle)
+        }
+        .padding(.vertical, 6)
+    }
+
+    private var failed: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("The first sync failed")
+                .font(.title2.weight(.semibold))
+                .accessibilityAddTraits(.isHeader)
+                .accessibilityIdentifier("first-sync-failed")
+            Message(text: model.syncFailure ?? "", onBlue: true, place: "first-sync")
+            Text("Nothing of it was kept. The wallet syncs from \(server).")
+                .font(.footnote)
+                .foregroundStyle(.white.opacity(0.75))
+                .fixedSize(horizontal: false, vertical: true)
+            Button("Try again") { Task { await model.sync() } }
+                .buttonStyle(.borderedProminent)
+                .tint(.white)
+                .foregroundStyle(Brand.blue)
+                .controlSize(.large)
+                .accessibilityIdentifier("first-sync-retry")
+        }
+        .padding(.vertical, 6)
     }
 }
 

@@ -222,7 +222,13 @@ new. Remove key deletes the Keychain entry and returns to the first screen; Forg
 
 - **Wallet** (on the brand's blue): the Dust total, its chains on a tap (a wallet opened from a Zswap seed says instead that
   it has no Dust key); one row a shielded token, its coins one line each,
-  a coin's position, spend, path and commitment on a tap; "Read where coins were spent".
+  a coin's position, spend, path and commitment on a tap; "Read where coins were spent". A wallet with nothing synced
+  yet (just opened, after Forget synced data, or moved to a server or a configuration that keeps nothing) shows its
+  first sync instead of balances of nothing: "Syncing", a bar of the phases done of those a first sync runs (18 with
+  Dust, 9 without: the shielded files, the scan, the coins, the paths, then the Dust's, then the ledger's parameters;
+  the bar only moves forward), the phase under way in words ("Reading the commitments file", "Scanning for this
+  wallet's coins", "Reading the Dust files"…) and which of them it is. A first sync that fails shows its reason and Try
+  again, and no bar. A later sync leaves the balances on the screen.
 - **The tab bar**: Wallet, Receive, Send, Details and Config while a wallet is open; Wallet, Details and Config with no
   wallet open. Receive (the three addresses, each with Copy) and Send open their sheets over the screen shown, from any
   screen: the screen does not change and the entry is never selected. VoiceOver reads their names, then "Opens the
@@ -293,7 +299,7 @@ It builds the app and its tests once (`build-for-testing`), starts `scripts/stan
 request it received, relays the topics' WebSocket and sends a made-up frame after each height's: the same frame again,
 text that is not JSON, a topic of no wallet's module, a type the wallet does not know, a height 1,000 ahead; none
 appends a byte to a wallet's files; its control routes let a test mark its log, hold a request or close a module's
-requests while the test runs), and runs twenty-three tests. No test syncs from the public servers or tests them: a test
+requests while the test runs), and runs twenty-five tests. No test syncs from the public servers or tests them: a test
 that opens a live wallet first types the stand-in's address in Config.
 
 | Test | What it checks |
@@ -301,6 +307,8 @@ that opens a live wallet first types the stand-in's address in Config.
 | `testCreateNewWallet` | through the stand-in: Create new wallet shows 24 words, the wallet syncs, "I saved them" hides them, Remove key brings the first screen back |
 | `testRestoreWallet` | through the stand-in: Restore's field, Back; a phrase whose checksum fails refused with the field emptied and nothing opened; an empty field; the BIP-39 test phrase of zero entropy opened and synced, its one spent coin shown, and its shielded address equal to `umbra-sync`'s |
 | `testEachScreen` | the fixture wallet: the Dust total, the tokens, the status and its popover, Details (phases, requests, the scan measured, the parameters), Config's fields and buttons (the public server and node, no proof server), Receive's three addresses |
+| `testFirstSyncProgress` | through the stand-in, a first sync held 12 s at the commitments file and 12 s at the Dust's first coins: "Syncing", the bar at 6 % and "Reading the commitments file" at the first hold, at 50 % and "Reading the Dust files" at the second, then the balances and no bar |
+| `testFirstSyncFailsThenTryAgain` | through the stand-in, every Dust request closed without an answer: "The first sync failed", its reason, Try again and no bar; once the requests answer, Try again syncs and the balances show |
 | `testReceiveAndSendInTheTabBar` | the tab bar: Wallet, Details and Config with no wallet open; with the fixture wallet, Wallet, Receive, Send, Details and Config; each sheet opened on the first tap from each of the three screens, twice in a row, and after it closes the same screen shown and selected, Receive and Send never selected; Remove key takes the two entries away |
 | `testTokenRows` | the fixture wallet: a token's balance and counts, its coins, a coin's position, path and spend height, the Dust chains |
 | `testSendForm` | the fixture wallet: each refusal of the form in the web wallet's words (no address, not an address, another kind of address, the wallet's own, a bad amount, more than can be sent, a coin waiting for a sync), Max, the review's coins and change, Send now disabled |
@@ -334,11 +342,12 @@ Release build has none of them.
 ### Screens
 
 The "iPhone 17" simulator, iOS 26.3, on 2026-12-01. 05 to 15 and 26 are the fixture wallet's (made-up coins, Debug
-build), taken by `scripts/ui-test.sh tour` after Receive and Send moved into the tab bar (task 7.0.7 of the plan). The
-others are by hand, Release build: wallet A of the plan's tests (its addresses, coins and balances are public chain data)
-against the local Preprod server; the new wallet's words are those of a wallet made for the screenshot and thrown away;
-the following (20 to 25) is wallet B's; 27 to 30 are wallet A's with the Metal scan (task 7.0.5), and 31 to 33 wallet A's
-from the public Preprod servers (task 7.0.6). Those taken by hand with a wallet open (04, 19 to 22, 24, 25, 27 to 33)
+build), taken by `scripts/ui-test.sh tour` after Receive and Send moved into the tab bar (task 7.0.7 of the plan); 34
+and 35 are the public test phrase's first sync through the stand-in server, held and failed by UI tests (task 7.0.8).
+The others are by hand, Release build: wallet A of the plan's tests (its addresses, coins and balances are public chain
+data) against the local Preprod server; the new wallet's words are those of a wallet made for the screenshot and thrown
+away; the following (20 to 25) is wallet B's; 27 to 30 are wallet A's with the Metal scan (task 7.0.5), and 31 to 33
+wallet A's from the public Preprod servers (task 7.0.6). Those taken by hand with a wallet open (04, 19 to 22, 24, 25, 27 to 33)
 are from before task 7.0.7: Receive and Send show there as two buttons above the tab bar, where the tab bar now holds
 them.
 
@@ -366,8 +375,8 @@ them.
 | Details: a first sync scanned on Metal, 544 ms, the scan 71 ms | Details: the last scan on Metal, its kernels compiled at the first launch and checked | Details: the scan measured on Metal and on the CPU's threads, the same matches |
 | <img src="docs/app/30-config-scan.png" width="230" alt="Config: the scan of the commitments file, Metal or the CPU"> | <img src="docs/app/31-config-preprod-servers.png" width="230" alt="Config: the Preprod servers, Public chosen; the Tests of the public server and node pass"> | <img src="docs/app/32-details-first-sync-public.png" width="230" alt="Details: the first sync from the public server, 7.60 s, 24 requests"> |
 | Config: the scan of the commitments file, Metal or the CPU | Config: the Preprod servers, Public chosen; the Tests of the public server and node pass | Details: the first sync from the public server, 7.60 s, 24 requests |
-| <img src="docs/app/33-following-public-wss.png" width="230" alt="Details: a following sync from the public server, the WebSocket at wss://"> |  |  |
-| Details: a following sync from the public server, the WebSocket at `wss://` |  |  |
+| <img src="docs/app/33-following-public-wss.png" width="230" alt="Details: a following sync from the public server, the WebSocket at wss://"> | <img src="docs/app/34-first-sync-progress.png" width="230" alt="A first sync held at the Dust files: Syncing, the bar at half, Reading the Dust files, step 10 of 18"> | <img src="docs/app/35-first-sync-failed.png" width="230" alt="A first sync whose Dust requests failed: its reason and Try again"> |
+| Details: a following sync from the public server, the WebSocket at `wss://` | A first sync held at the Dust files: "Syncing", the bar at half, the phase under way, step 10 of 18 | A first sync whose Dust requests failed: its reason and Try again |
 
 ### What was measured
 

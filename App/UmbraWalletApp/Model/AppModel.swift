@@ -70,6 +70,13 @@ final class AppModel: ObservableObject {
     @Published private(set) var busy = ""
     /// The phases of the sync running.
     @Published private(set) var phases: [PhaseCost] = []
+    /// How far the request running has come through a first sync's phases: what the Wallet screen shows while a wallet
+    /// with nothing synced yet syncs. It only moves forward.
+    @Published private(set) var progress: SyncProgress?
+    /// Why the last sync failed, or nil when it passed (or since a wallet was opened, moved or forgotten): with nothing
+    /// synced, the Wallet screen shows it. Kept apart from `error`, which the next request clears (the following that
+    /// starts after a wallet's first sync, say).
+    @Published private(set) var syncFailure: String?
     @Published var error = ""
     @Published var notice = ""
     /// The configuration in effect.
@@ -194,11 +201,21 @@ final class AppModel: ObservableObject {
         busy = what
         error = ""
         phases = []
-        defer { busy = "" }
+        progress = .starting(dust: hasDust)
+        switch request {
+        case .sync, .open, .configure, .forget: syncFailure = nil
+        default: break
+        }
+        defer {
+            busy = ""
+            if case .sync = request { syncFailure = error.isEmpty ? nil : error }
+        }
         do {
             let report: @Sendable ([PhaseCost]) -> Void = { [weak self] phases in
                 Task { @MainActor in
-                    if self?.busy.isEmpty == false { self?.phases = phases }
+                    guard let self, !self.busy.isEmpty else { return }
+                    self.phases = phases
+                    self.progress = SyncProgress(phases: phases, dust: self.hasDust).notBehind(self.progress)
                 }
             }
             let next = try await model.handle(request, phases: report)
@@ -480,6 +497,15 @@ final class AppModel: ObservableObject {
     var lastSyncReport: SyncReport? { state?.reports.last { $0.shielded != nil } }
 
     var running: Bool { !busy.isEmpty }
+
+    /// Whether the open wallet has a Dust half, whose phases a sync runs: not one opened from a Zswap seed, nor with Dust
+    /// off.
+    var hasDust: Bool { state?.view.dust != nil }
+
+    /// Whether the open wallet has nothing synced yet: after it is opened, after Forget synced data, or after a move to
+    /// a server or a configuration whose storage holds nothing. The Wallet screen shows the first sync then, not
+    /// balances of nothing.
+    var nothingSynced: Bool { state.map { $0.view.shieldedHeight == nil } ?? false }
 
     /// Which of Config's Preprod servers is in the UmbraDB server's field; nil for an address typed.
     var draftServerChoice: ServerChoice? { serverChoice(of: draft.server) }

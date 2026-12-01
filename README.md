@@ -17,6 +17,8 @@ The iOS shell of the IPIR+SP client: a Swift package over the static libraries a
 | `Tests/UmbraWalletTests/` | the web wallet's tests ported case for case (`shielded`, `padding`, `pir`, `dust`), the vectors that need the ledger's functions (Dust first coins, commitment and generation paths, the walk and the check of the chains), the requests, the stores and the journal a failed sync rolls back; the following of new heights against the web wallet's own answer (`FollowTests`, `Fixtures/follow-web-wallet.json`) and against a real server (`FollowLiveTests`) |
 | `scripts/stand-in-server.mjs`, `compare-web-wallet.*`, `dust-value-at.mts`, `failure-cases.sh` | the tools that compare `umbra-sync` with the web wallet against a real server, and its failure cases; the stand-in also relays the topics' WebSocket, with made-up frames between the server's (`--topics --made-up-frames`), and has control routes a running test calls to mark its log, hold a request or close a module's requests (`--control`) |
 | `scripts/follow-web-wallet.mts` | drives the web wallet's own `Follow` with made-up frames through a stand-in socket and writes what it showed after each step, for `FollowTests` to replay |
+| `Sources/UmbraWallet/Send/` | a transfer up to the unproved transaction, ported from the web wallet's `src/send/`: the coins and their paths, the Dust coin that pays and its paths, the Rust library's `draftTransfer` (see "Sending" below) |
+| `scripts/transfer-web-wallet.mts`, `compare-transfer.*`, `draft-web-wallet.mts`, `prove-transfer.mts` | the web wallet's answers for a synthetic chain of made-up keys (`TransferTests`' fixture); a wallet's transfers drafted by `umbra-sync --draft` and by the web wallet's own code, compared; the made-up wallet's transfers proved by a local proof server and judged by a native ledger verifier |
 | `App/project.yml` | the iOS app "UmbraDB PIR Wallet" and its UI tests, generated with XcodeGen into `App/UmbraWalletApp.xcodeproj` (not committed) |
 | `App/UmbraWalletApp/` | the app: its model (an actor that owns the wallet), the Keychain store, the configuration, and the web wallet's screens in SwiftUI |
 | `App/UmbraWalletAppUITests/` | the UI tests (against a stand-in server, and with a fixture wallet), and a screenshot tour of the fixture wallet |
@@ -209,6 +211,80 @@ entries, one call above. The simulator's are the package's tests on the "iPhone 
   watchdog, a scan when the app leaves the foreground); a GPU scan that fails in the middle (the simulator does not
   refuse GPU work in the background, so the fallback after a failed command buffer was not exercised; a scan asked for
   in the background was); an iOS 16 device.
+
+### Sending: a transfer up to the unproved transaction
+
+`Sources/UmbraWallet/Send/` is the first step of the web wallet's `draftTransfer` (`src/send/transfer.ts`): Swift
+gathers what a shielded transfer takes from the wallet's last sync, and the Rust library's `draftTransfer` builds the
+unproved transaction with the ledger crate (`midnight-ledger-v9` 1.0.2, the prover's release), as the web wallet builds
+it with the ledger's package. Nothing is proved, signed or sent here, and the app does not call it yet.
+
+- **`transferInputs(_:now:)`** (`Wallet`), all of it public: the coins of the token that can be spent now (`spendable`),
+  the ones that pay the amount (`chooseCoins`: the smallest that holds it, or the largest first), each one's commitment
+  checked and its path to the last sync's root (`coinPath`, from the manifest, the full groups' roots and the coin's
+  group record, with no request); the most valuable Dust chain that can pay now (`feeChains`), its coin, Night record,
+  both paths and the roots they lead to (`dustFee`), its declared time with at least a minute left of the grace period;
+  the ledger parameters the last sync read; the time. A refusal is in the web wallet's words.
+- **`draft(_:now:)`** (`Wallet`) or `draftTransfer(keys:inputs:)`: the Rust library's `draftTransfer`, then each
+  spend's nullifier checked against the coin's. It gives a `DraftedTransfer`: the review (the coins spent, the payment's
+  and the change's commitments, the root, the fee and its rounds, the chain that pays, the end of the grace period, the
+  intent's end) and the unproved transaction.
+- **The unproved transaction is a secret**: the inputs of its proofs hold the coin secret key and the Dust secret key,
+  which the prover needs. `DraftedTransfer` hands its bytes out only inside `withTransaction { … }`, never writes them,
+  and zeroes them at `clear()` or when it is released; the copies the bindings make on the way are freed without being
+  zeroed. The secret keys stay in the Rust library's `WalletKeys`.
+- **The fee depends a little on the randomness**: the ledger draws new nonces and commitments' randomness for every
+  build, a value whose encoding comes out a byte shorter shifts the transaction's size, and the fee follows it. Two
+  builds of the same transfer (the app's and the web wallet's, or the app's twice) can differ in the fee by a few
+  thousandths of a percent, and in the fee's rounds.
+- The Send sheet shows the coins of `chooseCoins`, the choice the transfer makes; what it says is unchanged.
+
+```sh
+swift test --filter TransferTests      # the web wallet's answers for a synthetic chain of made-up keys
+cd <web wallet clone> && node --import tsx <this repository>/scripts/transfer-web-wallet.mts <web wallet clone> \
+  <this repository>/Tests/UmbraWalletTests/Fixtures          # writes the fixture again from the web wallet's code
+NAME=PSS_MNEMONIC_A TO=<a shielded address> OUT=<folder> PORT=<free port above 10000> WEB_WALLET=<web wallet clone> \
+  scripts/compare-transfer.sh                               # the mnemonic in NAME's variable, set by the caller
+UMBRA_TRANSFER_RUNS=<folder> swift test --filter TransferTests/testTransferInputsAndReviewEqualTheWebWallets
+node --import <web wallet>/node_modules/tsx/dist/esm/index.mjs scripts/prove-transfer.mts --web-wallet <clone> \
+  --ledger <@midnightntwrk/ledger-v9 1.0.2 package folder> --runs <folder> \
+  --state Tests/UmbraWalletTests/Fixtures/transfer-state.bin --prove http://127.0.0.1:<proof server port> \
+  --verifier <a native ledger verifier>
+```
+
+- `TransferTests` replays `Fixtures/transfer-web-wallet.json`, written by `scripts/transfer-web-wallet.mts` with the web
+  wallet's own functions: a synthetic chain built with the web wallet's ledger package from made-up keys (the Rust
+  library's own reference chain, the same labels and seeds; its ledger state is `Fixtures/transfer-state.bin`), what the
+  wallet's last sync would hold of it, 20 coin choices (the web wallet's own test cases among them), 3 fee-coin choices
+  (chains more and less valuable than the wallet's, of equal value, waiting, paying a transfer sent, paths of another
+  height or missing, a coin made after the block) and 9 transfers, each with what it took and its review (the ledger's
+  randomness a fixed stream there) or its refusal.
+- `scripts/compare-transfer.sh` drafts one wallet's transfers with `umbra-sync --draft auto` (cases picked from its
+  coins: one coin with and without change, two coins or more, every coin, one more than they hold) and with the web
+  wallet's own code (`scripts/draft-web-wallet.mts`), both through `stand-in-server.mjs --pin`, so both read one
+  height and the same parameters, at the same time; `compare-transfer.mjs` compares what each took field by field and
+  the reviews. Nothing is proved or sent, and of each unproved transaction only its length is written.
+- `scripts/prove-transfer.mts` takes the made-up wallet's transactions that `TransferTests` wrote, reads them with the
+  prover's ledger package, has a proof server prove them through the web wallet's own `proofServer`, and has a native
+  ledger verifier (the ledger crate with `proof-verifying`) judge each proved transaction and copies with one byte
+  changed. A test wallet's transaction is never given to it.
+
+Measured on 2026-12-01 (UTC), an Apple M4 Max:
+
+- **The synthetic chain**: `TransferTests` passed, 5 tests. Every coin choice and fee-coin choice equal to the web
+  wallet's; for the 6 transfers drafted, what Swift took equal to what the web wallet took, field by field, and the
+  review equal in every figure but the two new commitments, the fee within 0.0032 % (5 of 6 equal to the speck); the 3
+  refusals in the same words.
+- **Wallets A and B**, against the local Preprod server at heights 3,660,514 and 3,660,517, each sending to the other:
+  wallet A 10 cases (8 drafted, 2 refused alike), 1,506 values and checks equal, the fee within 0.0019 %; wallet B 8
+  cases (6 drafted, 2 refused alike), 1,132 values and checks equal, every fee equal to the speck. Up to 4 coins in a
+  transfer, values past 2^64.
+- **Proved and verified**: the 6 transactions Swift assembled for the made-up wallet were read by
+  `@midnightntwrk/ledger-v9` 1.0.2 (the same bytes written back, well formed against the synthetic state with balancing
+  enforced), proved by a local proof server 9.0.0 in 1.7 to 3.9 s (3 to 5 proofs), and accepted and applied by a native
+  ledger verifier; the 48 copies with one byte changed were all refused.
+- **Not measured**: a transfer proved in the app (the prover is a later phase) or on a phone; a test wallet's transfer
+  proved anywhere (its unproved transaction is never given to a server).
 
 ## The app: UmbraDB PIR Wallet
 

@@ -4,6 +4,7 @@
 //   umbra-sync [--server URL] [--env NAME] [--syncs N] [--history] [--out FILE] [--genesis HEX|any]
 //              [--start-date YYYY-MM-DD] [--calls N] [--padding full|pad8|pad4|pow2|none] [--short] [--no-dust]
 //              [--storage DIR] [--scan metal|cpu] [--scan-threads N] [--at TIME]
+//              [--draft auto|TYPE:AMOUNT]… [--to ADDRESS] [--now SECONDS] [--draft-out FILE]
 //
 // The mnemonic is read from the environment variable `--env` names (PSS_MNEMONIC_A by default) and handed to the
 // Rust library in memory: it is never printed or written. The wallet's storage is in memory, so each run starts from
@@ -17,6 +18,13 @@
 // `--at` (not in `headless-sync.ts`) is the time the view values the Dust at, as `2026-12-01T01:42:30.123Z` or
 // milliseconds since 1970; by default the time the view is made, as there. Two readings given the same time compare
 // their balances exactly.
+//
+// `--draft` (not in `headless-sync.ts`; repeated for several) drafts a shielded transfer after the syncs, up to the
+// unproved transaction (`transferInputs`, then the Rust library's `draftTransfer`), and writes what it took and its
+// review as JSON to `--draft-out`, for `scripts/compare-transfer.sh`. Its value is `TYPE:AMOUNT` (a token type in 64 hex
+// digits, base units) or `auto`, which picks cases from the coins that can be spent now (`autoDrafts` below). `--to` is
+// the recipient's shielded address, `--now` the time in seconds since 1970 (now by default). Nothing is proved or sent;
+// of the unproved transaction, a secret, only its length is written, and its bytes are zeroed once measured.
 
 import Foundation
 import PsClient
@@ -40,6 +48,10 @@ struct Options {
     var scan = "metal"
     var scanThreads: Int?
     var at: String?
+    var drafts: [String] = []
+    var to: String?
+    var now: UInt64?
+    var draftOut: String?
 }
 
 func fail(_ message: String) -> Never {
@@ -80,6 +92,18 @@ func parse(_ arguments: [String]) -> Options {
             if o.scan != "metal" && o.scan != "cpu" { fail("--scan is metal or cpu") }
         case "--scan-threads": o.scanThreads = number(a)
         case "--at": o.at = value(a)
+        case "--draft":
+            let spec = value(a)
+            let parts = spec.split(separator: ":", omittingEmptySubsequences: false)
+            if spec != "auto" && !(parts.count == 2 && Bytes.isLowerHex(String(parts[0]), bytes: 32) && !parts[1].isEmpty && parts[1].allSatisfy(\.isNumber)) {
+                fail("--draft is auto or TYPE:AMOUNT (64 lowercase hex digits, base units)")
+            }
+            o.drafts.append(spec)
+        case "--to": o.to = value(a)
+        case "--now":
+            guard let seconds = UInt64(value(a)) else { fail("--now is seconds since 1970") }
+            o.now = seconds
+        case "--draft-out": o.draftOut = value(a)
         default: fail("unknown option \(a)")
         }
         i += 1
@@ -195,7 +219,136 @@ func run() async -> Int32 {
         }
     }
     FileHandle.standardOutput.write(Data(out.utf8))
+    if !options.drafts.isEmpty && !failed {
+        guard let to = options.to, let path = options.draftOut else { fail("--draft needs --to and --draft-out") }
+        if !drafts(wallet, to: to, now: options.now ?? UInt64(currentMilliseconds() / 1000), out: path) { return 1 }
+    }
     return failed ? 1 : 0
+}
+
+// MARK: - Drafts of transfers, for the comparison with the web wallet
+
+/// A refusal's message alone, as the web wallet's `(error as Error).message`.
+func messageOf(_ error: Error) -> String {
+    switch error {
+    case let e as WalletError: return e.message
+    case let PsError.Failed(reason): return reason
+    case let e as CustomStringConvertible: return e.description
+    default: return "\(error)"
+    }
+}
+
+func decimalCompare(_ a: String, _ b: String) -> Int {
+    let x = a.drop { $0 == "0" }, y = b.drop { $0 == "0" }
+    if x.count != y.count { return x.count < y.count ? -1 : 1 }
+    return x == y ? 0 : (x < y ? -1 : 1)
+}
+
+func decimalAdd(_ a: String, _ b: String) -> String {
+    let x = Array(a.utf8.reversed()), y = Array(b.utf8.reversed())
+    var out: [UInt8] = []
+    var carry = 0
+    for i in 0..<max(x.count, y.count) {
+        let s = (i < x.count ? Int(x[i]) - 48 : 0) + (i < y.count ? Int(y[i]) - 48 : 0) + carry
+        out.append(UInt8(48 + s % 10))
+        carry = s / 10
+    }
+    if carry > 0 { out.append(UInt8(48 + carry)) }
+    return String(decoding: out.reversed(), as: UTF8.self)
+}
+
+/// `a − 1` for a decimal `a` of at least 1.
+func decimalLessOne(_ a: String) -> String {
+    var digits = Array(a.utf8)
+    var i = digits.count - 1
+    while i >= 0 {
+        if digits[i] > UInt8(ascii: "0") { digits[i] -= 1; break }
+        digits[i] = UInt8(ascii: "9")
+        i -= 1
+    }
+    let text = String(decoding: digits, as: UTF8.self).drop { $0 == "0" }
+    return text.isEmpty ? "0" : String(text)
+}
+
+/// Cases picked from the coins that can be spent now, for the token with the most of them and for one more token when
+/// there is one: the smallest coin's value (one coin, no change); one less than the second smallest coin's value, when
+/// that is more than the smallest's (one coin and change); one more than the largest coin's value, when the coins hold
+/// it (two coins or more, and change); the coins' total, with at most 8 coins (every coin, no change); one more than
+/// the total (refused).
+func autoDrafts(_ wallet: Wallet) -> [(type: String, amount: String)] {
+    var types: [(type: String, coins: [WalletCoin])] = []
+    for type in Set(wallet.shielded.state.coins.map { (c: WalletCoin) in c.type }).sorted() {
+        let coins = spendable(wallet.shielded, type: type)
+        if !coins.isEmpty { types.append((type, coins)) }
+    }
+    types.sort { (a: (type: String, coins: [WalletCoin]), b: (type: String, coins: [WalletCoin])) -> Bool in
+        a.coins.count != b.coins.count ? a.coins.count > b.coins.count : a.type < b.type
+    }
+    var cases: [(type: String, amount: String)] = []
+    for (type, coins) in types.prefix(2) {
+        let values: [String] = coins.map { (c: WalletCoin) in c.value }.sorted { decimalCompare($0, $1) < 0 }
+        let total = values.reduce("0", decimalAdd)
+        cases.append((type, values[0]))
+        if values.count > 1 && decimalCompare(values[1], values[0]) > 0 { cases.append((type, decimalLessOne(values[1]))) }
+        let overLargest = decimalAdd(values[values.count - 1], "1")
+        if decimalCompare(overLargest, total) <= 0 { cases.append((type, overLargest)) }
+        if values.count <= 8 { cases.append((type, total)) }
+        cases.append((type, decimalAdd(total, "1")))
+    }
+    return cases
+}
+
+/// Drafts each case of `--draft` and writes the inputs and reviews to `out`; false when the file could not be written.
+func drafts(_ wallet: Wallet, to: String, now: UInt64, out path: String) -> Bool {
+    var cases: [(type: String, amount: String)] = []
+    for spec in options.drafts {
+        if spec == "auto" {
+            cases += autoDrafts(wallet)
+        } else {
+            let parts = spec.split(separator: ":")
+            cases.append((String(parts[0]), String(parts[1])))
+        }
+    }
+    var results: [JSONValue] = []
+    var text = "\ndrafts at \(now) to \(to):\n"
+    for (type, amount) in cases {
+        var fields: [(String, JSONValue)] = [
+            ("request", .object([("type", .string(type)), ("amount", .string(amount)), ("to", .string(to))])),
+            ("spendable", .array(spendable(wallet.shielded, type: type).map { .number(JSONNumber($0.position)) })),
+        ]
+        do {
+            let request = TransferRequest(tokenType: Data(try Bytes.fromHex(type, length: 32)), amount: amount, to: to)
+            let inputs = try wallet.transferInputs(request, now: now)
+            let drafted = try draftTransfer(keys: wallet.keys, inputs: inputs)
+            let size = drafted.size
+            drafted.clear()
+            fields += [("inputs", inputs.json), ("review", drafted.review.json), ("transactionBytes", .number(JSONNumber(size))), ("error", .null)]
+            text += "  \(type.prefix(8))… \(amount): \(inputs.coins.count) coin(s), change \(drafted.review.change ?? "none"), fee \(drafted.review.fee) "
+                + "in \(drafted.review.feeRounds) rounds from chain \(drafted.review.feeChain); unproved transaction \(size) bytes (not kept)\n"
+        } catch {
+            fields.append(("error", .string(messageOf(error))))
+            text += "  \(type.prefix(8))… \(amount): refused: \(messageOf(error))\n"
+        }
+        results.append(.object(fields))
+    }
+    let hex = wallet.parameters?["parameters"]?.string.map { $0.hasPrefix("0x") ? String($0.dropFirst(2)) : $0 }
+    let json = JSONValue.object([
+        ("side", .string("umbra-sync")), ("network", .string(wallet.network)), ("now", .number(JSONNumber(text: String(now)))),
+        ("shieldedHeight", wallet.shielded.state.manifest.map { .number(JSONNumber($0.height)) } ?? .null),
+        ("dustHeight", wallet.dust?.state.manifest.map { .number(JSONNumber($0.height)) } ?? .null),
+        ("ledgerParameters", hex.map { .string($0) } ?? .null),
+        ("cases", .array(results)),
+    ])
+    let url = URL(fileURLWithPath: path)
+    do {
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data((json.indentedText(spaces: 1) + "\n").utf8).write(to: url)
+    } catch {
+        FileHandle.standardError.write(Data("--draft-out could not be written: \(error)\n".utf8))
+        return false
+    }
+    FileHandle.standardOutput.write(Data((text + "written \(path)\n").utf8))
+    return true
 }
 
 let semaphore = DispatchSemaphore(value: 0)

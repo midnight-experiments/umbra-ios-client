@@ -1,7 +1,8 @@
 // The Send form's checks and the figures that need no proof: the coins a transfer could spend now, the ones it would
 // spend for an amount and the change back to the wallet. Ported from the web wallet's `readSendForm` (`src/ui/main.ts`)
-// and `spendable` and `chooseCoins` (`src/send/shielded.ts`). Nothing here proves, signs or submits: sending is phase 8
-// of the plan, so the review that follows the form shows these figures with Send now disabled.
+// and `spendable` (`src/send/shielded.ts`); the coins it would spend are `UmbraWallet`'s `chooseCoins`, the choice the
+// transfer itself makes (`transferInputs`). Nothing here proves, signs or submits: sending is phase 8 of the plan, so
+// the review that follows the form shows these figures with Send now disabled.
 
 import Foundation
 import UmbraWallet
@@ -14,24 +15,6 @@ func spendableCoins(_ view: WalletView, type: String) -> [CoinView] {
 
 func sumValues(_ coins: [CoinView]) -> String {
     coins.reduce("0") { addDecimal($0, $1.value) }
-}
-
-/// The coins that pay `amount` (base units): the smallest one that holds it, or, when none does, the largest first until
-/// they do (each input is one proof). Nil when the coins do not hold it.
-func chooseCoins(_ coins: [CoinView], amount: String) -> [CoinView]? {
-    let byValue = coins.sorted {
-        let c = compareDecimal($0.value, $1.value)
-        return c != 0 ? c < 0 : $0.position < $1.position
-    }
-    if let one = byValue.first(where: { compareDecimal($0.value, amount) >= 0 }) { return [one] }
-    var chosen: [CoinView] = []
-    var sum = "0"
-    for coin in byValue.reversed() {
-        chosen.append(coin)
-        sum = addDecimal(sum, coin.value)
-        if compareDecimal(sum, amount) >= 0 { return chosen }
-    }
-    return nil
 }
 
 /// A transfer the form asks for, with its figures: what the review shows.
@@ -71,7 +54,8 @@ func reviewSendForm(_ view: WalletView, type: String, address: String, amountTex
     // No proof server is asked for (the web wallet's form asks for one here): nothing is proved in this version, and
     // Config has none by default.
     if view.dust == nil { return .failure(SendProblem("This wallet has no Dust key: it cannot pay a fee.")) }
-    guard let chosen = chooseCoins(coins, amount: amount) else {
+    // The library's choice, the one the transfer makes: the smallest coin that holds the amount, or the largest first.
+    guard let chosen = try? chooseCoins(coins, amount: amount) else {
         return .failure(SendProblem("The coins that can be spent now hold less than the amount."))
     }
     let total = sumValues(chosen)

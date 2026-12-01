@@ -70,9 +70,12 @@ extension UmbraWalletAppUITests {
         try shot("details-parameters-open")
         app.closeSection("parameters")
         app.openSection("prover")
-        XCTAssertTrue(app.buttons["prover-download"].waitForExistence(timeout: 5))
+        // Its content runs past the screen's foot: brought into view before it is looked for.
+        let download = app.buttons["prover-download"]
+        app.reveal(download)
+        XCTAssertTrue(download.exists)
         app.closeSection("prover")
-        XCTAssertFalse(app.buttons["prover-download"].exists)
+        XCTAssertFalse(download.exists)
 
         // Six incremental syncs: the last at the top, five earlier (the full one stays at the top).
         syncAgain(app, times: 6)

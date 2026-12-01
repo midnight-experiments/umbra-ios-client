@@ -301,10 +301,13 @@ extension UmbraWalletAppUITests {
             XCTAssertEqual(a.textFields["address-prover"].value as? String, Self.emptyAddress)
             XCTAssertEqual(a.textFields["address-node"].value as? String, Self.publicNode)
             XCTAssertTrue(a.buttons["servers-public"].isSelected)
+            // Each switch brought into view before it is read: with the proving material's field above them, the start
+            // date's switch can be above the screen once the others are in view.
+            bring(a, a.switches["start-date-switch"])
+            XCTAssertEqual(a.switches["start-date-switch"].value as? String, "0")
             bring(a, a.switches["persist-switch"])
             XCTAssertEqual(a.switches["persist-switch"].value as? String, "1")
             XCTAssertEqual(a.switches["follow-switch"].value as? String, "1")
-            XCTAssertEqual(a.switches["start-date-switch"].value as? String, "0")
             XCTAssertTrue(labelled(a, "A sync at every new height (0)").exists)
             XCTAssertTrue(a.staticTexts[Self.paddings[3].text].exists, "pow2")
         }

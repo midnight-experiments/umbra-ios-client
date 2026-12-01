@@ -194,6 +194,11 @@ public struct PlannedRequest: Hashable, Sendable {
     public let row: Int
     /// A row the wallet reads; a dummy otherwise.
     public let real: Bool
+    public init(table: Int, row: Int, real: Bool) {
+        self.table = table
+        self.row = row
+        self.real = real
+    }
 }
 
 /// One call a wallet sends: its layout, each table's setup inputs, and its requests in the body's order.
@@ -203,6 +208,11 @@ public struct PlannedCall: Hashable, Sendable {
     public let setups: [SetupInputs]
     /// Table 0's requests, then table 1's, up to table N − 1's.
     public let requests: [PlannedRequest]
+    public init(layout: CallLayout, setups: [SetupInputs], requests: [PlannedRequest]) {
+        self.layout = layout
+        self.setups = setups
+        self.requests = requests
+    }
 }
 
 /// A uniform integer in [0, `bound`).

@@ -92,8 +92,21 @@ final class UmbraWalletAppUITests: XCTestCase {
 
     // MARK: - the first screen, against the stand-in server
 
+    /// Logout on Config, confirmed: the wallet closes, its key and what was synced for it are deleted, and the first
+    /// screen returns.
+    func logout(_ app: XCUIApplication) {
+        tab(app, "Config")
+        let button = app.buttons["logout"]
+        centre(app, button)
+        button.tap()
+        let alert = app.alerts.firstMatch
+        XCTAssertTrue(alert.waitForExistence(timeout: 5), "Logout's confirmation")
+        alert.buttons["Logout"].tap()
+        XCTAssertTrue(app.buttons["create-wallet"].waitForExistence(timeout: 10))
+    }
+
     /// Create new wallet: 24 words shown once, the wallet syncs through the stand-in, the words go away at "I saved
-    /// them"; Remove key brings the first screen back.
+    /// them"; Logout brings the first screen back.
     func testCreateNewWallet() throws {
         let app = launch(fixture: false)
         try useStandIn(app)
@@ -106,10 +119,7 @@ final class UmbraWalletAppUITests: XCTestCase {
         XCTAssertEqual(app.staticTexts["no-coins"].label, "No shielded coin found.")
         app.buttons["hide-words"].tap()
         XCTAssertFalse(app.staticTexts["new-words"].exists)
-        tab(app, "Config")
-        reveal(app, app.buttons["remove-key"])
-        app.buttons["remove-key"].tap()
-        XCTAssertTrue(app.buttons["create-wallet"].waitForExistence(timeout: 10))
+        logout(app)
     }
 
     /// Restore wallet: the field, Back to the choice, a phrase whose checksum fails refused with nothing derived, and
@@ -397,9 +407,8 @@ final class UmbraWalletAppUITests: XCTestCase {
         XCTAssertEqual(app.textFields["address-prover"].value as? String, Self.emptyAddress)
         XCTAssertEqual(app.textFields["address-node"].value as? String, Self.publicNode)
         XCTAssertTrue(app.buttons["test-server"].exists)
-        reveal(app, app.buttons["remove-key"])
-        XCTAssertTrue(app.buttons["remove-key"].exists)
-        XCTAssertTrue(app.buttons["forget-data"].exists)
+        reveal(app, app.buttons["logout"])
+        XCTAssertTrue(app.buttons["logout"].exists)
 
         // Receive: the three addresses, each with Copy.
         app.openReceive()
@@ -414,7 +423,7 @@ final class UmbraWalletAppUITests: XCTestCase {
 
     /// Receive and Send in the tab bar: absent with no wallet open (three entries); with the fixture wallet open, five in
     /// order; each sheet opened on the first tap from each screen, twice in a row, and after it closes the screen is
-    /// still the one shown and the one selected, Receive and Send never selected; gone again after Remove key.
+    /// still the one shown and the one selected, Receive and Send never selected; gone again after Logout.
     func testReceiveAndSendInTheTabBar() {
         let none = launch(fixture: false)
         XCTAssertTrue(none.buttons["create-wallet"].waitForExistence(timeout: 20))
@@ -460,10 +469,8 @@ final class UmbraWalletAppUITests: XCTestCase {
             }
         }
 
-        // Remove key closes the wallet: the two entries go with it.
-        reveal(app, app.buttons["remove-key"])
-        app.buttons["remove-key"].tap()
-        XCTAssertTrue(app.buttons["create-wallet"].waitForExistence(timeout: 10))
+        // Logout closes the wallet: the two entries go with it.
+        logout(app)
         XCTAssertEqual(app.tabBars.buttons.allElementsBoundByIndex.map(\.label), ["Wallet", "Details", "Config"])
     }
 

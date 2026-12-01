@@ -2,9 +2,10 @@
 // addresses first, each with Test (the address as typed, saved or not), the UmbraDB server's with the two Preprod servers
 // a tap puts in its field (the public one, the default, and this Mac's); the network and the genesis expected; the
 // start date, the padding of the PIR calls, keeping synced data, the following of new heights and its interval; Save
-// (and sync, with a wallet open) and Defaults; and for an open wallet, Remove key and Forget synced data.
+// Changes (and Sync, with a wallet open) and Restore Default Settings, each on a row of its own; and for an open wallet,
+// Logout, which deletes its key and everything synced for it after a confirmation that its words open it again.
 //
-// What is typed is kept while the screen is left, and applied only by Save. The scan of the commitments file is chosen
+// What is typed is kept while the screen is left, and applied only by Save Changes. The scan of the commitments file is chosen
 // here, as the web wallet's choice between WebGPU and the CPU's threads: Metal (the CPU's cores without it) or the CPU.
 
 import SwiftUI
@@ -12,6 +13,8 @@ import UmbraWallet
 
 struct ConfigScreen: View {
     @EnvironmentObject var model: AppModel
+    /// Whether Logout's confirmation shows.
+    @State private var confirmingLogout = false
 
     var body: some View {
         Form {
@@ -24,6 +27,13 @@ struct ConfigScreen: View {
         .scrollContentBackground(.hidden)
         .background(Brand.black.ignoresSafeArea())
         .scrollDismissesKeyboard(.interactively)
+        .alert("Log out of this wallet?", isPresented: $confirmingLogout) {
+            Button("Logout", role: .destructive) { Task { await model.logout() } }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Its key and everything synced for it are deleted from this device. To open it again you need its words (or its "
+                 + "Zswap seed): without them, this wallet cannot be opened.")
+        }
     }
 
     // MARK: - the addresses
@@ -187,19 +197,27 @@ struct ConfigScreen: View {
         }
     }
 
-    // MARK: - Save, Defaults
+    // MARK: - Save Changes, Restore Default Settings
 
+    /// The two buttons, each on a row of its own and as wide as it.
     private var actions: some View {
         Section {
-            HStack {
-                Button(model.state != nil ? "Save and sync" : "Save") { Task { await model.applyConfig() } }
-                    .buttonStyle(.borderedProminent)
-                    .accessibilityIdentifier("save-config")
-                Button("Defaults") { model.restoreDefaults() }
-                    .buttonStyle(.bordered)
-                    .accessibilityIdentifier("defaults")
+            Button { Task { await model.applyConfig() } } label: {
+                Text(model.state != nil ? "Save Changes and Sync" : "Save Changes").frame(maxWidth: .infinity)
             }
+            .buttonStyle(.borderedProminent)
+            .controlSize(.large)
             .disabled(model.running)
+            .listRowSeparator(.hidden)
+            .accessibilityIdentifier("save-config")
+            Button { model.restoreDefaults() } label: {
+                Text("Restore Default Settings").frame(maxWidth: .infinity)
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.large)
+            .disabled(model.running)
+            .listRowSeparator(.hidden)
+            .accessibilityIdentifier("defaults")
             if model.running {
                 Text(model.busy).font(.footnote)
             } else if !model.error.isEmpty {
@@ -217,14 +235,12 @@ struct ConfigScreen: View {
             Pair(name: "Wallet", value: s.view.walletId, mono: true)
             Pair(name: "Server", value: s.view.server, mono: true, long: true)
             Pair(name: "Genesis", value: s.view.genesis ?? "not read yet", mono: true, long: true)
-            Button("Remove key", role: .destructive) { Task { await model.removeKey() } }
+            Button("Logout", role: .destructive) { confirmingLogout = true }
                 .disabled(model.running)
-                .accessibilityIdentifier("remove-key")
-            Button("Forget synced data", role: .destructive) { Task { await model.forget() } }
-                .disabled(model.running)
-                .accessibilityIdentifier("forget-data")
-            Text("Remove key closes the wallet and deletes its key from this device's Keychain; what was synced stays on the device for the next "
-                 + "time the words are typed. Forget synced data drops that too: the next sync reads everything again.")
+                .accessibilityIdentifier("logout")
+            Text("Logout closes this wallet and deletes from this device its key, kept in the Keychain, and everything synced for it, from "
+                 + "every server; the first screen returns, and the settings above stay. Opening the wallet again takes its words, and its "
+                 + "first sync reads everything again.")
                 .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         } header: {
             header("This wallet")

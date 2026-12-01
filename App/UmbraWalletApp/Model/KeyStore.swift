@@ -1,7 +1,7 @@
 // The wallet's secret (its mnemonic, or a Zswap seed in hex) in this device's Keychain: the one place the app keeps it.
 // Stored when a wallet is opened, readable only while the device is unlocked, never synchronized to another device or
 // put in a backup that leaves it (`kSecAttrAccessibleWhenUnlockedThisDeviceOnly`, not synchronizable); read at launch,
-// so the wallet opens with no words typed; deleted by Remove key. Nothing of the secret is logged or written elsewhere.
+// so the wallet opens with no words typed; deleted by Logout. Nothing of the secret is logged or written elsewhere.
 
 import Foundation
 import Security

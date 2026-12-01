@@ -1,5 +1,6 @@
-// The checks phases 5 and 6 of plan 00067 left open (task 7.0.1), as UI tests on the simulator: Save and sync with a
-// wallet open, each padding policy, keeping synced data off, the start date, Defaults, the Copy buttons, Read where coins
+// The checks phases 5 and 6 of plan 00067 left open (task 7.0.1), as UI tests on the simulator: Save Changes and Sync
+// with a wallet open, each padding policy, keeping synced data off, the start date, Restore Default Settings, the Copy
+// buttons, Read where coins
 // were spent, a wallet opened from a Zswap seed, the sync on return after a minute, the background entered in the middle
 // of a sync, and a sync that fails while following.
 //
@@ -116,7 +117,7 @@ extension UmbraWalletAppUITests {
         XCTAssertTrue(app.staticTexts[text].waitForExistence(timeout: 5), "Config shows \(text)")
     }
 
-    /// Save (and sync, with a wallet open) on Config, and waits for its notice.
+    /// Save Changes (and Sync, with a wallet open) on Config, and waits for its notice.
     func save(_ app: XCUIApplication, expect notice: String) {
         let button = app.buttons["save-config"]
         bring(app, button)
@@ -179,9 +180,9 @@ extension UmbraWalletAppUITests {
         return Int(String(digits)) ?? 0
     }
 
-    // MARK: - Config: Save and sync, padding, keeping synced data, the start date, Defaults
+    // MARK: - Config: Save Changes and Sync, padding, keeping synced data, the start date, Restore Default Settings
 
-    /// With a wallet open and keeping synced data off: each padding policy chosen in Config, Save and sync, and the
+    /// With a wallet open and keeping synced data off: each padding policy chosen in Config, Save Changes and Sync, and the
     /// sync's requests in Details (written to `CHECKS/padding.txt`; the stand-in's log, marked before each, has their
     /// bytes for the comparison with `umbra-sync --padding`). Each is a first sync, as nothing is kept; and a new launch
     /// opens the wallet from the Keychain and syncs from nothing again.
@@ -220,7 +221,7 @@ extension UmbraWalletAppUITests {
     }
 
     /// A start date: the first sync reads the date map of each module and starts its files there; with the date off
-    /// again, Save and sync reads every file from its start.
+    /// again, Save Changes and Sync reads every file from its start.
     func testStartDate() throws {
         let app = launch(fixture: false)
         try configureStandIn(app, persist: false, follow: false, startDate: true)
@@ -248,7 +249,7 @@ extension UmbraWalletAppUITests {
         record("start-date.txt", "without the date\t\(lastSyncFooter(app))")
     }
 
-    /// Defaults: what was saved goes back to the defaults, and they are kept for the next launch.
+    /// Restore Default Settings: what was saved goes back to the defaults, and they are kept for the next launch.
     func testDefaults() throws {
         let app = launch(fixture: false)
         tab(app, "Config")
@@ -280,13 +281,14 @@ extension UmbraWalletAppUITests {
         XCTAssertEqual(again.switches["persist-switch"].value as? String, "0")
         XCTAssertTrue(again.staticTexts[Self.paddings[0].text].exists)
 
-        // Defaults.
+        // Restore Default Settings.
         let defaults = again.buttons["defaults"]
         bring(again, defaults)
+        XCTAssertEqual(defaults.label, "Restore Default Settings")
         defaults.tap()
         let notice = again.staticTexts["config-notice"]
         XCTAssertTrue(notice.waitForExistence(timeout: 5))
-        XCTAssertEqual(notice.label, "Defaults restored; an open wallet takes them at Save and sync.")
+        XCTAssertEqual(notice.label, "Default settings restored; an open wallet takes them at Save Changes and Sync.")
         func checkDefaults(_ a: XCUIApplication) {
             bring(a, a.textFields["address-server"])
             XCTAssertEqual(a.textFields["address-server"].value as? String, Self.publicServer)
@@ -387,10 +389,7 @@ extension UmbraWalletAppUITests {
             copy.tap()
             XCTAssertTrue(app.buttons["Copied"].waitForExistence(timeout: 5))
             app.buttons["Done"].tap()
-            tab(app, "Config")
-            let remove = app.buttons["remove-key"]
-            bring(app, remove)
-            remove.tap()
+            logout(app)
             XCTAssertTrue(app.buttons["restore-wallet"].waitForExistence(timeout: 10))
             app.buttons["restore-wallet"].tap()
             let paste = app.buttons["paste-words"].exists ? app.buttons["paste-words"] : app.buttons["Paste"]
@@ -421,10 +420,7 @@ extension UmbraWalletAppUITests {
         let address = app.staticTexts["address-shielded"].label
         app.buttons["Done"].tap()
         app.buttons["hide-words"].tap()
-        tab(app, "Config")
-        let remove = app.buttons["remove-key"]
-        bring(app, remove)
-        remove.tap()
+        logout(app)
         XCTAssertTrue(app.buttons["restore-wallet"].waitForExistence(timeout: 10))
         app.buttons["restore-wallet"].tap()
         let paste = app.buttons["paste-words"].exists ? app.buttons["paste-words"] : app.buttons["Paste"]

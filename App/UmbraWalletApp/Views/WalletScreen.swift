@@ -307,7 +307,7 @@ struct NewWordsSection: View {
         Section {
             VStack(alignment: .leading, spacing: 10) {
                 Text("Your new wallet's 24 words").font(.headline)
-                Text("Write them down now. Only this device's Keychain keeps them: after Remove key, or on another device, this wallet opens only from them.")
+                Text("Write them down now. Only this device's Keychain keeps them: after Logout, or on another device, this wallet opens only from them.")
                     .font(.footnote)
                 Text(model.newWords)
                     .font(.callout.monospaced())

@@ -151,6 +151,16 @@ public final class Wallet {
     /// Where this wallet's data is stored: `wallet/<wallet identifier>/<first 12 hex digits of the server's SHA-256>`.
     public var storagePrefix: String { prefix }
 
+    /// Deletes everything `storage` holds for the wallet `walletId`, whatever server it was synced from: every key under
+    /// `wallet/<wallet identifier>/`, and in a store of files the folder that held them. For a wallet no one has open
+    /// (the app's Logout closes it first).
+    public static func deleteStored(walletId: String, storage: Storage) throws {
+        let folder = "wallet/\(walletId)"
+        try checkStorageKey(folder)
+        for key in try storage.keys(prefix: folder + "/") { try storage.delete(key) }
+        if let files = storage as? FileStorage { try files.deleteFolder(folder) }
+    }
+
     /// Whether an earlier session left a synced state.
     public var synced: Bool { shielded.state.manifest != nil }
 

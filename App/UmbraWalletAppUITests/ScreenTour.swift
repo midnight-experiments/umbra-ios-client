@@ -88,8 +88,16 @@ final class ScreenTour: XCTestCase {
         try shot("config")
         app.swipeUp()
         try shot("config-sync")
-        reveal(app, app.buttons["remove-key"])
+        reveal(app, app.buttons["logout"])
+        // The list's end: Logout and its text above the tab bar.
+        app.swipeUp()
         try shot("config-wallet")
+        // Logout's confirmation, cancelled.
+        app.buttons["logout"].tap()
+        XCTAssertTrue(app.alerts.firstMatch.waitForExistence(timeout: 5))
+        try shot("config-logout-confirmation")
+        app.alerts.firstMatch.buttons["Cancel"].tap()
+        XCTAssertTrue(app.alerts.firstMatch.waitForNonExistence(timeout: 5))
 
         app.tabBars.buttons["Wallet"].tap()
         app.openReceive()

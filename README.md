@@ -222,8 +222,12 @@ new. Remove key deletes the Keychain entry and returns to the first screen; Forg
 
 - **Wallet** (on the brand's blue): the Dust total, its chains on a tap (a wallet opened from a Zswap seed says instead that
   it has no Dust key); one row a shielded token, its coins one line each,
-  a coin's position, spend, path and commitment on a tap; "Read where coins were spent"; Receive (the three addresses,
-  each with Copy) and Send.
+  a coin's position, spend, path and commitment on a tap; "Read where coins were spent".
+- **The tab bar**: Wallet, Receive, Send, Details and Config while a wallet is open; Wallet, Details and Config with no
+  wallet open. Receive (the three addresses, each with Copy) and Send open their sheets over the screen shown, from any
+  screen: the screen does not change and the entry is never selected. VoiceOver reads their names, then "Opens the
+  Receive sheet over this screen" (or Send); iOS still calls every entry of a tab bar a tab, and the app cannot
+  change that.
 - **Details** (light): the last sync phase by phase (requests, PIR calls, bytes up and down, time), every request the
   server received; the WebSocket: its state and since when, its address and topics, the heights received, the
   characters received, the heights the files are at, the gaps, the schedule, the last 4 frames with what became of
@@ -289,7 +293,7 @@ It builds the app and its tests once (`build-for-testing`), starts `scripts/stan
 request it received, relays the topics' WebSocket and sends a made-up frame after each height's: the same frame again,
 text that is not JSON, a topic of no wallet's module, a type the wallet does not know, a height 1,000 ahead; none
 appends a byte to a wallet's files; its control routes let a test mark its log, hold a request or close a module's
-requests while the test runs), and runs twenty-two tests. No test syncs from the public servers or tests them: a test
+requests while the test runs), and runs twenty-three tests. No test syncs from the public servers or tests them: a test
 that opens a live wallet first types the stand-in's address in Config.
 
 | Test | What it checks |
@@ -297,6 +301,7 @@ that opens a live wallet first types the stand-in's address in Config.
 | `testCreateNewWallet` | through the stand-in: Create new wallet shows 24 words, the wallet syncs, "I saved them" hides them, Remove key brings the first screen back |
 | `testRestoreWallet` | through the stand-in: Restore's field, Back; a phrase whose checksum fails refused with the field emptied and nothing opened; an empty field; the BIP-39 test phrase of zero entropy opened and synced, its one spent coin shown, and its shielded address equal to `umbra-sync`'s |
 | `testEachScreen` | the fixture wallet: the Dust total, the tokens, the status and its popover, Details (phases, requests, the scan measured, the parameters), Config's fields and buttons (the public server and node, no proof server), Receive's three addresses |
+| `testReceiveAndSendInTheTabBar` | the tab bar: Wallet, Details and Config with no wallet open; with the fixture wallet, Wallet, Receive, Send, Details and Config; each sheet opened on the first tap from each of the three screens, twice in a row, and after it closes the same screen shown and selected, Receive and Send never selected; Remove key takes the two entries away |
 | `testTokenRows` | the fixture wallet: a token's balance and counts, its coins, a coin's position, path and spend height, the Dust chains |
 | `testSendForm` | the fixture wallet: each refusal of the form in the web wallet's words (no address, not an address, another kind of address, the wallet's own, a bad amount, more than can be sent, a coin waiting for a sync), Max, the review's coins and change, Send now disabled |
 | `testAddressTests` | Config's three Tests against this Mac's server (This Mac tapped), the local proof server and the node (`NODE`, default the Preprod node), and against a port where nothing listens |
@@ -328,24 +333,27 @@ Release build has none of them.
 
 ### Screens
 
-Wallet A of the plan's tests (its addresses, coins and balances are public chain data) on the "iPhone 17" simulator,
-iOS 26.3, Release build, against the local Preprod server on 2026-12-01; the new wallet's words are those of a wallet made
-for the screenshot and thrown away. The following (20 to 25) is wallet B's, the same day. 27 to 30 are wallet A's with the
-Metal scan (task 7.0.5 of the plan); the earlier ones were taken before it, when the app scanned on the CPU only. 31 to
-33 are wallet A's from the public Preprod servers (task 7.0.6); the earlier ones are against the local server.
+The "iPhone 17" simulator, iOS 26.3, on 2026-12-01. 05 to 15 and 26 are the fixture wallet's (made-up coins, Debug
+build), taken by `scripts/ui-test.sh tour` after Receive and Send moved into the tab bar (task 7.0.7 of the plan). The
+others are by hand, Release build: wallet A of the plan's tests (its addresses, coins and balances are public chain data)
+against the local Preprod server; the new wallet's words are those of a wallet made for the screenshot and thrown away;
+the following (20 to 25) is wallet B's; 27 to 30 are wallet A's with the Metal scan (task 7.0.5), and 31 to 33 wallet A's
+from the public Preprod servers (task 7.0.6). Those taken by hand with a wallet open (04, 19 to 22, 24, 25, 27 to 33)
+are from before task 7.0.7: Receive and Send show there as two buttons above the tab bar, where the tab bar now holds
+them.
 
 | | | |
 |---|---|---|
 | <img src="docs/app/01-first-screen.png" width="230" alt="The first screen: Create new wallet, Restore wallet, the server's line"> | <img src="docs/app/02-restore.png" width="230" alt="Restore: the field, OK, Back, Paste"> | <img src="docs/app/03-invalid-phrase.png" width="230" alt="A phrase whose checksum fails: refused, nothing derived"> |
 | The first screen: Create new wallet, Restore wallet, the server's line | Restore: the field, OK, Back, Paste | A phrase whose checksum fails: refused, nothing derived |
-| <img src="docs/app/04-new-words-thrown-away.png" width="230" alt="A new wallet's 24 words, shown once (a wallet made for this screenshot and thrown away)"> | <img src="docs/app/05-wallet.png" width="230" alt="Wallet A: the Dust total and one row a token"> | <img src="docs/app/06-token-coins.png" width="230" alt="A token's coins, and a coin's position, path and commitment"> |
-| A new wallet's 24 words, shown once (a wallet made for this screenshot and thrown away) | Wallet A: the Dust total and one row a token | A token's coins, and a coin's position, path and commitment |
+| <img src="docs/app/04-new-words-thrown-away.png" width="230" alt="A new wallet's 24 words, shown once (a wallet made for this screenshot and thrown away)"> | <img src="docs/app/05-wallet.png" width="230" alt="The Wallet screen: the Dust total and one row a token; the tab bar with Receive and Send"> | <img src="docs/app/06-token-coins.png" width="230" alt="A token's coins, and a coin's position, path and commitment"> |
+| A new wallet's 24 words, shown once (a wallet made for this screenshot and thrown away) | The Wallet screen: the Dust total and one row a token; the tab bar with Receive and Send | A token's coins, and a coin's position, path and commitment |
 | <img src="docs/app/07-dust-chains.png" width="230" alt="The Dust chains"> | <img src="docs/app/08-status.png" width="230" alt="The status at the top, tapped"> | <img src="docs/app/09-details.png" width="230" alt="Details: the last sync phase by phase"> |
 | The Dust chains | The status at the top, tapped | Details: the last sync phase by phase |
-| <img src="docs/app/10-details-total.png" width="230" alt="Details: the total and the paragraph on what the server sees"> | <img src="docs/app/11-details-requests.png" width="230" alt="Details: the requests the server received"> | <img src="docs/app/12-details-scan-parameters.png" width="230" alt="Details: the scan measured, the ledger parameters"> |
-| Details: the total and the paragraph on what the server sees | Details: the requests the server received | Details: the scan measured, the ledger parameters |
-| <img src="docs/app/13-config.png" width="230" alt="Config: the addresses, two of them tested"> | <img src="docs/app/14-config-sync.png" width="230" alt="Config: padding, keeping synced data, following"> | <img src="docs/app/15-config-wallet.png" width="230" alt="Config: this wallet, Remove key, Forget synced data"> |
-| Config: the addresses, two of them tested | Config: padding, keeping synced data, following | Config: this wallet, Remove key, Forget synced data |
+| <img src="docs/app/10-details-total.png" width="230" alt="Details: what the server sees, the WebSocket, the sizes"> | <img src="docs/app/11-details-requests.png" width="230" alt="Details: the requests the server received"> | <img src="docs/app/12-details-scan-parameters.png" width="230" alt="Details: the scan measured, the ledger parameters"> |
+| Details: what the server sees, the WebSocket, the sizes | Details: the requests the server received | Details: the scan measured, the ledger parameters |
+| <img src="docs/app/13-config.png" width="230" alt="Config: the Preprod servers and the addresses"> | <img src="docs/app/14-config-sync.png" width="230" alt="Config: the network, the start date, the scan, the padding"> | <img src="docs/app/15-config-wallet.png" width="230" alt="Config: this wallet, Remove key, Forget synced data"> |
+| Config: the Preprod servers and the addresses | Config: the network, the start date, the scan, the padding | Config: this wallet, Remove key, Forget synced data |
 | <img src="docs/app/16-receive.png" width="230" alt="Receive: the addresses with Copy"> | <img src="docs/app/17-send-form.png" width="230" alt="Send: the form refusing more than can be sent"> | <img src="docs/app/18-send-review.png" width="230" alt="Send: the review, its coin and change, Send now disabled"> |
 | Receive: the addresses with Copy | Send: the form refusing more than can be sent | Send: the review, its coin and change, Send now disabled |
 | <img src="docs/app/19-second-launch.png" width="230" alt="The second launch's incremental sync in Details"> | <img src="docs/app/20-following-status.png" width="230" alt="Wallet B following: the status, a following sync"> | <img src="docs/app/21-websocket-card.png" width="230" alt="The WebSocket card: connected, a sync every 5 blocks"> |

@@ -32,7 +32,7 @@ extension UmbraWalletAppUITests {
         tab(app, "Config")
         let picker = app.buttons["scanner-picker"]
         bring(app, picker)
-        // In the middle of the screen: at the foot of the list it can be under the Receive and Send bar.
+        // In the middle of the screen: at the foot of the list it can be under the tab bar.
         centre(app, picker)
         picker.tap()
         let item = app.buttons[label]

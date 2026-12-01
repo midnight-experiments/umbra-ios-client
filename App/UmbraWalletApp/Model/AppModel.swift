@@ -21,9 +21,17 @@ import UIKit
 import PsClient
 import UmbraWallet
 
+/// The app's three screens.
 enum Tab: String, CaseIterable, Identifiable {
     case wallet, details, config
     var id: String { rawValue }
+}
+
+/// An entry of the tab bar: one of the screens, or Receive and Send, which open their sheets over the screen shown and
+/// are never selected.
+enum BarEntry: Hashable {
+    case screen(Tab)
+    case receive, send
 }
 
 enum Sheet: String, Identifiable {
@@ -429,7 +437,11 @@ final class AppModel: ObservableObject {
         }
     }
 
-    // MARK: - Send
+    // MARK: - Receive and Send
+
+    func openReceive() {
+        sheet = .receive
+    }
 
     func openSend() {
         send = SendState()

@@ -1,5 +1,6 @@
-// A screenshot of each screen of the fixture wallet, written to the folder `SHOTS` names, to look at what was built:
-// clipped, overlapping or empty content shows there (`scripts/ui-test.sh tour`). It is skipped unless `SHOTS` is set, so
+// A screenshot of the first screen and of each screen of the fixture wallet, with the tab bar under it (three entries
+// with no wallet open, five with one), written to the folder `SHOTS` names, to look at what was built: clipped,
+// overlapping or empty content shows there (`scripts/ui-test.sh tour`). It is skipped unless `SHOTS` is set, so
 // a run of the UI tests skips it. The fixture wallet's figures are made up; no request is sent and no secret is near.
 // What each screen read is written to `SHOTS/tour.txt` (heights, balances, coin positions).
 
@@ -32,6 +33,14 @@ final class ScreenTour: XCTestCase {
     func testTourFixture() throws {
         try XCTSkipIf(shots == nil, "SHOTS is not set: run scripts/ui-test.sh tour")
         let app = XCUIApplication()
+        // No wallet open: the first screen, and the tab bar's three entries.
+        app.launchArguments = ["-UmbraUITestReset"]
+        app.launch()
+        XCTAssertTrue(app.buttons["create-wallet"].waitForExistence(timeout: 20))
+        try shot("first-screen")
+        notes.append("tab bar, no wallet: \(app.tabBars.buttons.allElementsBoundByIndex.map(\.label).joined(separator: ", "))")
+        app.terminate()
+
         app.launchArguments = ["-UmbraUITestReset", "-UmbraUITestFixture"]
         app.launch()
         let status = app.buttons["sync-status"]
@@ -39,6 +48,7 @@ final class ScreenTour: XCTestCase {
         XCTAssertTrue(any(app, "token-twUSDC").waitForExistence(timeout: 20))
         try shot("wallet")
         notes.append("status: \(status.label)")
+        notes.append("tab bar, a wallet open: \(app.tabBars.buttons.allElementsBoundByIndex.map(\.label).joined(separator: ", "))")
 
         let token = any(app, "token-twUSDC")
         token.tap()
@@ -61,6 +71,9 @@ final class ScreenTour: XCTestCase {
         app.buttons["Details →"].tap()
         XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Last '")).firstMatch.waitForExistence(timeout: 5))
         try shot("details")
+        app.swipeUp()
+        try shot("details-total")
+        app.swipeDown()
         any(app, "requests").tap()
         app.swipeUp()
         try shot("details-requests")
@@ -79,11 +92,11 @@ final class ScreenTour: XCTestCase {
         try shot("config-wallet")
 
         app.tabBars.buttons["Wallet"].tap()
-        app.buttons["receive"].tap()
+        app.openReceive()
         XCTAssertTrue(app.staticTexts["address-shielded"].waitForExistence(timeout: 5))
         try shot("receive")
         app.buttons["Done"].tap()
-        app.buttons["send"].tap()
+        app.openSend()
         XCTAssertTrue(app.buttons["send-review"].waitForExistence(timeout: 5))
         app.buttons["send-review"].tap()
         try shot("send-form")

@@ -352,7 +352,7 @@ extension UmbraWalletAppUITests {
         XCTAssertTrue(noDust.exists)
         XCTAssertTrue(noDust.label.hasPrefix("This wallet has no Dust key"), noDust.label)
         try shot("seed-wallet")
-        app.buttons["receive"].tap()
+        app.openReceive()
         XCTAssertTrue(app.staticTexts["address-shielded"].waitForExistence(timeout: 5))
         XCTAssertEqual(app.staticTexts["address-shielded"].label, Self.madeUpSeedAddress)
         XCTAssertFalse(app.staticTexts["address-unshielded"].exists)
@@ -377,7 +377,7 @@ extension UmbraWalletAppUITests {
         for which in ["shielded", "unshielded", "dust"] {
             let app = launch(fixture: true)
             XCTAssertTrue(el(app, "token-twUSDC").waitForExistence(timeout: 20))
-            app.buttons["receive"].tap()
+            app.openReceive()
             let address = app.staticTexts["address-\(which)"]
             bring(app, address)
             XCTAssertTrue(address.waitForExistence(timeout: 5))
@@ -416,7 +416,7 @@ extension UmbraWalletAppUITests {
         app.buttons["copy-words"].tap()
         XCTAssertTrue(app.buttons["Copied"].waitForExistence(timeout: 5))
         waitForSynced(app)
-        app.buttons["receive"].tap()
+        app.openReceive()
         XCTAssertTrue(app.staticTexts["address-shielded"].waitForExistence(timeout: 5))
         let address = app.staticTexts["address-shielded"].label
         app.buttons["Done"].tap()
@@ -434,7 +434,7 @@ extension UmbraWalletAppUITests {
         wait(for: [expectation(for: NSPredicate(format: "value == %@", shown), evaluatedWith: field)], timeout: 5)
         app.buttons["open-wallet"].tap()
         waitForSynced(app)
-        app.buttons["receive"].tap()
+        app.openReceive()
         XCTAssertTrue(app.staticTexts["address-shielded"].waitForExistence(timeout: 5))
         XCTAssertEqual(app.staticTexts["address-shielded"].label, address)
         app.buttons["Done"].tap()

@@ -1,9 +1,12 @@
 // The app's frame: the three screens of the web wallet (Wallet, Details, Config) as tabs, each under a bar with the
-// Midnight mark, the app's name and the network, and the sync's status; Receive and Send at the foot while a wallet is
-// open, and their sheets. While the app is not active (the app switcher, the background) a plain cover hides the
-// screen, so the system's snapshot of it never holds a wallet's words. Leaving the foreground closes the WebSocket of
-// the following; coming back syncs, then opens it again (`AppModel.enteredBackground`, `becameActive`). The scan is told
-// of the background too: it does not use the GPU there.
+// Midnight mark, the app's name and the network, and the sync's status; and their sheets. While a wallet is open the tab
+// bar holds Receive and Send too, between the Wallet and Details: a tap opens its sheet over the screen shown, which
+// does not change, and the entry is never selected (the tab bar's selection is caught before it reaches the screens);
+// VoiceOver says so after its name (`TabBarHints`).
+// While the app is not active (the app switcher, the background) a plain cover hides the screen, so the system's
+// snapshot of it never holds a wallet's words. Leaving the foreground closes the WebSocket of the following; coming back
+// syncs, then opens it again (`AppModel.enteredBackground`, `becameActive`). The scan is told of the background too: it
+// does not use the GPU there.
 
 import SwiftUI
 import UmbraWallet
@@ -13,17 +16,26 @@ struct RootView: View {
     @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
-        TabView(selection: $model.tab) {
+        TabView(selection: selection) {
             framed(.wallet) { WalletScreen() }
                 .tabItem { Label("Wallet", systemImage: "wallet.pass") }
-                .tag(Tab.wallet)
+                .tag(BarEntry.screen(.wallet))
+            if model.state != nil {
+                action
+                    .tabItem { Label("Receive", systemImage: "arrow.down.circle") }
+                    .tag(BarEntry.receive)
+                action
+                    .tabItem { Label("Send", systemImage: "arrow.up.circle") }
+                    .tag(BarEntry.send)
+            }
             framed(.details) { DetailsScreen() }
                 .tabItem { Label("Details", systemImage: "list.bullet.rectangle") }
-                .tag(Tab.details)
+                .tag(BarEntry.screen(.details))
             framed(.config) { ConfigScreen() }
                 .tabItem { Label("Config", systemImage: "gearshape") }
-                .tag(Tab.config)
+                .tag(BarEntry.screen(.config))
         }
+        .background(TabBarHints(hints: Self.actionHints, walletOpen: model.state != nil).frame(width: 0, height: 0))
         .sheet(item: $model.sheet) { sheet in
             switch sheet {
             case .receive: ReceiveSheet()
@@ -47,11 +59,49 @@ struct RootView: View {
         .onAppear { model.startRefreshing() }
     }
 
-    /// A screen in its navigation bar, with the context of its tab: the Wallet on the brand's blue, the Details light,
-    /// the Config dark.
+    /// The tab bar's selection: a screen becomes the one shown; Receive and Send open their sheets and leave the screen
+    /// selected as it was.
+    private var selection: Binding<BarEntry> {
+        Binding(
+            get: { .screen(model.tab) },
+            set: { entry in
+                switch entry {
+                case let .screen(tab): model.tab = tab
+                case .receive: model.openReceive()
+                case .send: model.openSend()
+                }
+            })
+    }
+
+    /// What VoiceOver says of Receive and Send after their names: what a tap does (`TabBarHints`).
+    static let actionHints = [
+        "Receive": "Opens the Receive sheet over this screen. The screen does not change.",
+        "Send": "Opens the Send sheet over this screen. The screen does not change.",
+    ]
+
+    /// What Receive's and Send's entries hold. It is never shown, as neither is ever selected; it has the colours of the
+    /// screen shown, so the bar keeps them whatever the tab bar does with it.
+    private var action: some View {
+        let tab = model.tab
+        return context(tab).background.ignoresSafeArea()
+            .environment(\.colorScheme, context(tab).scheme)
+            .toolbarBackground(context(tab).bar, for: .tabBar)
+            .toolbarBackground(.visible, for: .tabBar)
+            .toolbarColorScheme(context(tab).scheme, for: .tabBar)
+    }
+
+    /// A screen's context: the Wallet on the brand's blue, the Details light, the Config dark.
+    private func context(_ tab: Tab) -> (scheme: ColorScheme, bar: Color, background: Color) {
+        switch tab {
+        case .wallet: return (.dark, Brand.blue, Brand.blue)
+        case .details: return (.light, Color(.systemGroupedBackground), Color(.systemGroupedBackground))
+        case .config: return (.dark, Brand.black, Brand.black)
+        }
+    }
+
+    /// A screen in its navigation bar, with the context of its tab.
     private func framed<Content: View>(_ tab: Tab, @ViewBuilder _ content: () -> Content) -> some View {
-        let scheme: ColorScheme = tab == .details ? .light : .dark
-        let bar: Color = tab == .wallet ? Brand.blue : tab == .details ? Color(.systemGroupedBackground) : Brand.black
+        let (scheme, bar, _) = context(tab)
         return NavigationStack {
             content()
                 .navigationBarTitleDisplayMode(.inline)
@@ -76,9 +126,6 @@ struct RootView: View {
                 .toolbarBackground(bar, for: .navigationBar)
                 .toolbarBackground(.visible, for: .navigationBar)
                 .toolbarColorScheme(scheme, for: .navigationBar)
-                .safeAreaInset(edge: .bottom) {
-                    if model.state != nil { ActionBar(tab: tab) }
-                }
         }
         .environment(\.colorScheme, scheme)
         .toolbarBackground(bar, for: .tabBar)

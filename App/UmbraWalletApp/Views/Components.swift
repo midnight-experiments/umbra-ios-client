@@ -1,7 +1,7 @@
 // The pieces the screens share, in native controls: the brand's colours and the Midnight mark, a badge, a pair of a
 // name and a value, a folded row (the web wallet's accordion rows, here a disclosure group whose open state the model
-// keeps), a sync's phases, and the Receive and Send bar. Each screen has the web wallet's context: the Wallet on the
-// brand's blue, the Details light, the Config dark.
+// keeps), a sync's phases, and a message. Each screen has the web wallet's context: the Wallet on the brand's blue, the
+// Details light, the Config dark.
 
 import SwiftUI
 import UmbraWallet
@@ -180,55 +180,6 @@ struct PhaseRows: View {
         [("Requests", String(p.requests)), ("PIR calls", String(p.calls)), ("Up", bytes(p.bytesUp)), ("Down", bytes(p.bytesDown)),
          ("Of the time, network", ms(p.networkMs))]
             .filter { !["0", "0 B", "0 ms"].contains($0.1) }
-    }
-}
-
-/// Receive and Send, at the foot of every screen while a wallet is open, in the screen's context: on the brand's blue,
-/// Send is white with blue text; on light, blue with white text; on dark, white with black text.
-struct ActionBar: View {
-    @EnvironmentObject var model: AppModel
-    let tab: Tab
-
-    var body: some View {
-        HStack(spacing: 12) {
-            Button("Receive") { model.sheet = .receive }
-                .buttonStyle(Pill(fill: quiet, text: quietText))
-                .accessibilityIdentifier(model.tab == tab ? "receive" : "receive-\(tab.rawValue)")
-            Button("Send") { model.openSend() }
-                .buttonStyle(Pill(fill: strong, text: strongText))
-                .accessibilityIdentifier(model.tab == tab ? "send" : "send-\(tab.rawValue)")
-        }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 8)
-        .background(background.ignoresSafeArea(edges: .horizontal))
-    }
-
-    private var background: Color {
-        switch tab {
-        case .wallet: return Brand.blue
-        case .details: return Color(.systemGroupedBackground)
-        case .config: return Brand.black
-        }
-    }
-
-    private var strong: Color { tab == .details ? Brand.blue : .white }
-    private var strongText: Color { tab == .wallet ? Brand.blue : tab == .details ? .white : Brand.black }
-    private var quiet: Color { tab == .details ? Color.black.opacity(0.06) : Color.white.opacity(0.16) }
-    private var quietText: Color { tab == .details ? Brand.blue : .white }
-}
-
-/// A full-width capsule button of one fill and one text colour.
-struct Pill: ButtonStyle {
-    let fill: Color
-    let text: Color
-
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .font(.body.weight(.semibold))
-            .foregroundStyle(text)
-            .frame(maxWidth: .infinity, minHeight: 48)
-            .background(Capsule().fill(fill))
-            .opacity(configuration.isPressed ? 0.7 : 1)
     }
 }
 

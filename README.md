@@ -19,6 +19,7 @@ The iOS shell of the IPIR+SP client: a Swift package over the static libraries a
 | `scripts/follow-web-wallet.mts` | drives the web wallet's own `Follow` with made-up frames through a stand-in socket and writes what it showed after each step, for `FollowTests` to replay |
 | `Sources/UmbraWallet/Send/` | a transfer up to the unproved transaction, ported from the web wallet's `src/send/`: the coins and their paths, the Dust coin that pays and its paths, the Rust library's `draftTransfer` (see "Sending" below) |
 | `scripts/transfer-web-wallet.mts`, `compare-transfer.*`, `draft-web-wallet.mts`, `prove-transfer.mts` | the web wallet's answers for a synthetic chain of made-up keys (`TransferTests`' fixture); a wallet's transfers drafted by `umbra-sync --draft` and by the web wallet's own code, compared; the made-up wallet's transfers proved by a local proof server and judged by a native ledger verifier |
+| `scripts/stand-in-node.mjs`, `node-web-wallet.mts`, `compare-node.sh` | a stand-in Midnight node on `127.0.0.1` (JSON-RPC over a WebSocket; it takes nothing further); the web wallet's node client on a recorded metadata (`NodeTests`' fixture) and against the stand-in; the two clients compared over real sockets |
 | `App/project.yml` | the iOS app "UmbraDB PIR Wallet" and its UI tests, generated with XcodeGen into `App/UmbraWalletApp.xcodeproj` (not committed) |
 | `App/UmbraWalletApp/` | the app: its model (an actor that owns the wallet), the Keychain store, the configuration, and the web wallet's screens in SwiftUI |
 | `App/UmbraWalletAppUITests/` | the UI tests (against a stand-in server, and with a fixture wallet), and a screenshot tour of the fixture wallet |
@@ -285,6 +286,51 @@ Measured on 2026-12-01 (UTC), an Apple M4 Max:
   ledger verifier; the 48 copies with one byte changed were all refused.
 - **Not measured**: a transfer proved in the app (the prover is a later phase) or on a phone; a test wallet's transfer
   proved anywhere (its unproved transaction is never given to a server).
+- **The app's size**, Release, arm64, with the library that builds the transaction linked (each static library 18.5
+  MB, was 11.4): 12.53 MB for a phone (8.08 MB with its symbols stripped), 12.43 MB for the simulator (7.99 MB
+  stripped), against 5.59 MB (3.08 MB) before.
+
+### The node's client
+
+`Sources/UmbraWallet/Send/Node.swift` ports the web wallet's `src/send/node.ts`, function for function, for the
+transfer's checks and its submission: JSON-RPC over one WebSocket (`NodeConnection`, over the follower's socket), the
+chain's genesis, the node's Zswap root after a block (`zswapRootAt`, a second reading of the root a spend states), the
+unsigned extrinsic `Midnight.send_mn_transaction(bytes)` of version 4 with its indexes read from the node's metadata
+(`extrinsicFor`; `Metadata.swift` reads metadata of versions 14 and 15 as far as that needs, as the web wallet's
+`@polkadot-api/substrate-bindings` reads it), the node's verdict before submission (`nodeVerdict`:
+`TaggedTransactionQueue_validate_transaction`, which takes nothing), and the submission followed into a block and to
+finality (`submitTransaction`). The refusals are in the web wallet's words. Nothing in the app calls it yet, and nothing
+here has submitted anything to a real node.
+
+```sh
+swift test --filter NodeTests     # the recorded Preprod metadata and the web wallet's answers on it; a socket stood in for
+OUT=<folder> PORT=<free port> UNREACHABLE=<another free port> WEB_WALLET=<web wallet clone> \
+  [PREPROD=wss://preprod-rpc.zkdojo.com SERVER=http://127.0.0.1:10540] scripts/compare-node.sh
+cd <web wallet clone> && node --import tsx <this repository>/scripts/node-web-wallet.mts <web wallet clone> fixture \
+  --metadata Tests/UmbraWalletTests/Fixtures/preprod-metadata.bin --transaction Tests/UmbraWalletTests/Fixtures/transfer-proved.bin \
+  --out Tests/UmbraWalletTests/Fixtures/node-web-wallet.json     # writes the fixture again (paths from this repository)
+```
+
+- `NodeTests` reads `Fixtures/preprod-metadata.bin` (`state_getMetadata` of the public Preprod node, recorded on
+  2026-12-01: version 14, spec version 2001100) and compares with the web wallet's answers on it
+  (`Fixtures/node-web-wallet.json`): the Midnight pallet (5) and its `send_mn_transaction` call (0), the extrinsic of a
+  made-up wallet's proved transaction (`Fixtures/transfer-proved.bin`, public) byte for byte, the verdicts, SCALE
+  compact integers and refusals in its words. Over a socket stood in for, it checks the connection (answers out of
+  order, a refusal, a socket that closes, one that never opens) and a submission through each ending.
+- `scripts/compare-node.sh` starts `scripts/stand-in-node.mjs` on `127.0.0.1` (the recorded metadata, made-up blocks
+  and roots; the path of the address chooses how it answers a validation and a submission: accepted, refused at once,
+  invalid, dropped, usurped, retracted then finalized, no finality, notifications before the answer, a closed socket),
+  runs the web wallet's client against it, then `NodeLiveTests`, which makes the same calls over the system's WebSocket
+  and compares every result. With `PREPROD` and `SERVER`, both also read the public node: its genesis, its Zswap root at
+  the server's latest height against the server's manifest, and the extrinsic from its live metadata. Nothing is
+  validated or submitted on the public node.
+
+Measured on 2026-12-01 (UTC): `NodeTests` passed, 8 tests. `scripts/compare-node.sh` passed: in each of the stand-in's
+8 ways of answering, Swift's results equal the web wallet's, a closed connection and a port where nothing listens give
+the same words, and the stand-in received the same 89 requests from each client, whose 16 extrinsics were one. The
+public Preprod node's genesis is Preprod's, its Zswap root at the local server's latest height (3,660,620) is that
+manifest's root, and the extrinsic built from its metadata equals the web wallet's. **Not done**: a submission to a real
+node (a later phase, with an explicit yes for each one on Preprod); a node's verdict on a real transaction.
 
 ## The app: UmbraDB PIR Wallet
 

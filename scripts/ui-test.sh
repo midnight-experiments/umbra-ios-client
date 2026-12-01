@@ -1,0 +1,84 @@
+#!/usr/bin/env bash
+# Runs the app's UI tests (App/UmbraWalletAppUITests) on an iOS simulator.
+#
+#   scripts/ui-test.sh tests                  the UI tests, with a stand-in server in front of UPSTREAM
+#   scripts/ui-test.sh tour                   a screenshot of each screen of the fixture wallet (ScreenTour.swift)
+#
+# The stand-in (scripts/stand-in-server.mjs) listens on 127.0.0.1 only, on a free port above 10000, records the
+# requests it received in OUT/stand-in.jsonl, and is stopped at the end. It only reads from UPSTREAM.
+#
+# Environment: SIMULATOR (a booted simulator's UDID, required), UPSTREAM (default http://127.0.0.1:10540), OUT (where
+# the result bundle, the stand-in's record and the screenshots go; default results/ui-tests), NODE (the node the
+# Config test reaches, default the Preprod node ws://192.168.100.82:9944), ONLY_TEST (one test of the UI tests, by its
+# name).
+#
+# The tests are built once (build-for-testing); each run edits a copy of the .xctestrun to hand the tests their
+# variables. Nothing secret is passed here, and no test types a test wallet's words: XCUITest records the text a test
+# types. The phrases the tests type are public (see UmbraWalletAppUITests.swift).
+set -euo pipefail
+HERE="$(cd "$(dirname "$0")/.." && pwd)"
+MODE="${1:?tests or tour}"
+: "${SIMULATOR:?SIMULATOR: the UDID of a booted simulator}"
+UPSTREAM="${UPSTREAM:-http://127.0.0.1:10540}"
+OUT="${OUT:-$HERE/results/ui-tests}"
+DD="$HERE/build/AppDerivedData"
+mkdir -p "$OUT"
+
+if [[ "${SKIP_BUILD:-0}" != 1 ]]; then
+  [[ -d "$HERE/Frameworks/ps_clientFFI.xcframework" ]] || { echo "no Frameworks/: run scripts/test.sh first" >&2; exit 1; }
+  xcodegen generate --spec "$HERE/App/project.yml" --quiet
+  nice -n 10 xcodebuild build-for-testing -project "$HERE/App/UmbraWalletApp.xcodeproj" -scheme UmbraWalletApp -configuration Debug \
+    -destination "platform=iOS Simulator,id=$SIMULATOR" -derivedDataPath "$DD" -jobs 4 -quiet
+fi
+XCTESTRUN="$(ls -t "$DD"/Build/Products/UmbraWalletApp_*.xctestrun | head -1)"
+# The copy stays beside the original: its paths are relative to its own folder (__TESTROOT__).
+RUN="$(dirname "$XCTESTRUN")/run-$MODE.xctestrun"
+cp "$XCTESTRUN" "$RUN"
+PB=/usr/libexec/PlistBuddy
+TARGET=":UmbraWalletAppUITests"
+setenv() { "$PB" -c "Delete $TARGET:EnvironmentVariables:$1" "$RUN" 2>/dev/null || true; "$PB" -c "Add $TARGET:EnvironmentVariables:$1 string $2" "$RUN"; }
+
+STAND_IN_PID=""
+cleanup() { if [[ -n "$STAND_IN_PID" ]]; then kill "$STAND_IN_PID" 2>/dev/null || true; wait "$STAND_IN_PID" 2>/dev/null || true; fi; }
+trap cleanup EXIT
+
+case "$MODE" in
+  tests)
+    PORT=""
+    for _ in $(seq 1 50); do
+      candidate=$((10000 + RANDOM % 50000))
+      if ! nc -z 127.0.0.1 "$candidate" 2>/dev/null; then PORT="$candidate"; break; fi
+    done
+    [[ -n "$PORT" ]] || { echo "no free port" >&2; exit 1; }
+    node "$HERE/scripts/stand-in-server.mjs" --upstream "$UPSTREAM" --port "$PORT" --log "$OUT/stand-in.jsonl" > "$OUT/stand-in.log" 2>&1 &
+    STAND_IN_PID=$!
+    for _ in $(seq 1 60); do curl -s -o /dev/null "http://127.0.0.1:$PORT/mod-shielded/manifest" && break; sleep 0.5; done
+    setenv STAND_IN "http://127.0.0.1:$PORT"
+    # A port where nothing listens, for the Config tests' wrong addresses, and the node the good one names.
+    CLOSED=""
+    for _ in $(seq 1 50); do
+      candidate=$((10000 + RANDOM % 50000))
+      if ! nc -z 127.0.0.1 "$candidate" 2>/dev/null; then CLOSED="$candidate"; break; fi
+    done
+    setenv CLOSED_PORT "$CLOSED"
+    setenv NODE "${NODE:-ws://192.168.100.82:9944}"
+    ONLY=(-only-testing:UmbraWalletAppUITests/UmbraWalletAppUITests${ONLY_TEST:+/$ONLY_TEST})
+    DIAGNOSTICS=()
+    ;;
+  tour)
+    setenv SHOTS "$OUT/shots"
+    ONLY=(-only-testing:UmbraWalletAppUITests/ScreenTour)
+    DIAGNOSTICS=()
+    ;;
+  *) echo "tests or tour" >&2; exit 2 ;;
+esac
+
+BUNDLE="$OUT/$MODE.xcresult"
+rm -rf "$BUNDLE"
+set +e
+nice -n 10 xcodebuild test-without-building -xctestrun "$RUN" -destination "platform=iOS Simulator,id=$SIMULATOR" \
+  -resultBundlePath "$BUNDLE" "${ONLY[@]}" ${DIAGNOSTICS[@]+"${DIAGNOSTICS[@]}"} > "$OUT/$MODE.log" 2>&1
+STATUS=$?
+set -e
+grep -E "Test Case .*(passed|failed|skipped)|Executed|TEST (EXECUTE )?(SUCCEEDED|FAILED)|error:" "$OUT/$MODE.log" | tail -40
+exit $STATUS

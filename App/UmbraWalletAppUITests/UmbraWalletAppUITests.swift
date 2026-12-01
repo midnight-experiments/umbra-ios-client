@@ -1,0 +1,369 @@
+// The app's UI tests on the simulator (plan 00067, phase 5): the first screen's two paths and an invalid mnemonic
+// against a stand-in server (`scripts/stand-in-server.mjs` in front of the local server, started by
+// `scripts/ui-test.sh`, whose address reaches the tests as `STAND_IN`), and each screen, a token's rows and the Send
+// form's checks on the fixture wallet (`-UmbraUITestFixture`, Debug builds only: made-up coins, no request sent).
+//
+// No test wallet's words are typed here: XCUITest writes the text a test types into its log and its result bundle. The
+// phrases typed are public: the BIP-39 test phrase of zero entropy (valid) and the same with its last word changed
+// (its checksum fails).
+
+import XCTest
+
+final class UmbraWalletAppUITests: XCTestCase {
+    /// The BIP-39 test phrase of 32 zero bytes of entropy, from the BIP-39 test vectors: not a secret.
+    static let publicPhrase = Array(repeating: "abandon", count: 23).joined(separator: " ") + " art"
+    /// Its shielded address on Preprod, as `umbra-sync` derives it from the phrase.
+    static let publicPhraseAddress =
+        "mn_shield-addr_preprod1jsy2ala7ahrtndz7r0xxy8g6yulmvlmhmclkt0amrq2dsnutv5j08tnsd0egept2gpmfpdrgpqd87ksj8efr2qdknapet27d0cvsx2cmgn54w"
+    /// The same with its last word changed: every word is in the list, and the checksum fails.
+    static let badChecksum = Array(repeating: "abandon", count: 24).joined(separator: " ")
+    /// A first sync of a new wallet through the stand-in reads every file: give it time on a Debug build.
+    static let syncTimeout = 240.0
+
+    private var standIn: String {
+        ProcessInfo.processInfo.environment["STAND_IN"] ?? ""
+    }
+
+    override func setUp() {
+        continueAfterFailure = false
+    }
+
+    private func launch(fixture: Bool) -> XCUIApplication {
+        let app = XCUIApplication()
+        app.launchArguments = ["-UmbraUITestReset"] + (fixture ? ["-UmbraUITestFixture"] : [])
+        app.launch()
+        return app
+    }
+
+    /// Waits until the status at the top names a height and no sync runs.
+    private func waitForSynced(_ app: XCUIApplication) {
+        let status = app.buttons["sync-status"]
+        XCTAssertTrue(status.waitForExistence(timeout: Self.syncTimeout))
+        let synced = NSPredicate(format: "label BEGINSWITH 'Height 3,' AND NOT (label CONTAINS 'syncing')")
+        wait(for: [expectation(for: synced, evaluatedWith: status)], timeout: Self.syncTimeout)
+    }
+
+    /// The first element of any kind with this identifier (a row's label and the row itself can both carry it).
+    private func el(_ app: XCUIApplication, _ id: String) -> XCUIElement {
+        app.descendants(matching: .any).matching(identifier: id).firstMatch
+    }
+
+    /// Scrolls the screen up until `element` is on it: a list draws its rows only as they come into view.
+    private func reveal(_ app: XCUIApplication, _ element: XCUIElement) {
+        for _ in 0..<8 where !(element.exists && element.isHittable) { app.swipeUp() }
+    }
+
+    private func tab(_ app: XCUIApplication, _ name: String) {
+        app.tabBars.buttons[name].tap()
+    }
+
+    /// Points Config at the stand-in and saves, with no wallet open.
+    private func useStandIn(_ app: XCUIApplication) throws {
+        try XCTSkipIf(standIn.isEmpty, "STAND_IN is not set: run scripts/ui-test.sh")
+        tab(app, "Config")
+        let field = app.textFields["address-server"]
+        XCTAssertTrue(field.waitForExistence(timeout: 10))
+        field.clearText()
+        XCTAssertEqual(field.value as? String ?? "", "http://…", "the field still holds text")
+        // The return key ends the editing, so the keyboard no longer covers the tab bar.
+        field.typeText(standIn + "\n")
+        reveal(app, app.buttons["save-config"])
+        app.buttons["save-config"].tap()
+        XCTAssertTrue(app.staticTexts["config-notice"].waitForExistence(timeout: 5))
+        tab(app, "Wallet")
+        // The first screen's foot names the server saved.
+        let line = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", "Server \(standIn) on Preprod")).firstMatch
+        XCTAssertTrue(line.waitForExistence(timeout: 5))
+    }
+
+    // MARK: - the first screen, against the stand-in server
+
+    /// Create new wallet: 24 words shown once, the wallet syncs through the stand-in, the words go away at "I saved
+    /// them"; Remove key brings the first screen back.
+    func testCreateNewWallet() throws {
+        let app = launch(fixture: false)
+        try useStandIn(app)
+        app.buttons["create-wallet"].tap()
+        let words = app.staticTexts["new-words"]
+        XCTAssertTrue(words.waitForExistence(timeout: 30))
+        XCTAssertEqual(words.label.split(separator: " ").count, 24)
+        // The first sync of a new wallet: it finds no shielded coin.
+        waitForSynced(app)
+        XCTAssertEqual(app.staticTexts["no-coins"].label, "No shielded coin found.")
+        app.buttons["hide-words"].tap()
+        XCTAssertFalse(app.staticTexts["new-words"].exists)
+        tab(app, "Config")
+        reveal(app, app.buttons["remove-key"])
+        app.buttons["remove-key"].tap()
+        XCTAssertTrue(app.buttons["create-wallet"].waitForExistence(timeout: 10))
+    }
+
+    /// Restore wallet: the field, Back to the choice, a phrase whose checksum fails refused with nothing derived, and
+    /// a valid phrase opened and synced through the stand-in.
+    func testRestoreWallet() throws {
+        let app = launch(fixture: false)
+        try useStandIn(app)
+        app.buttons["restore-wallet"].tap()
+        let field = app.textViews["mnemonic-field"]
+        XCTAssertTrue(field.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["open-wallet"].exists)
+        app.buttons["back"].tap()
+        XCTAssertTrue(app.buttons["create-wallet"].waitForExistence(timeout: 5))
+
+        // An invalid mnemonic: refused, the field emptied, still on the Restore screen.
+        app.buttons["restore-wallet"].tap()
+        field.tap()
+        field.typeText(Self.badChecksum)
+        app.buttons["open-wallet"].tap()
+        let problem = app.staticTexts["problem"]
+        XCTAssertTrue(problem.waitForExistence(timeout: 5))
+        XCTAssertTrue(problem.label.contains("not a valid BIP-39 mnemonic"), problem.label)
+        XCTAssertEqual((field.value as? String) ?? "", "")
+        XCTAssertFalse(app.buttons["sync-status"].exists)
+
+        // An empty field.
+        app.buttons["open-wallet"].tap()
+        XCTAssertTrue(app.staticTexts["problem"].label.contains("Type your wallet's words"))
+
+        // A valid phrase: the wallet opens and syncs.
+        field.tap()
+        field.typeText(Self.publicPhrase)
+        app.buttons["open-wallet"].tap()
+        waitForSynced(app)
+        XCTAssertFalse(field.exists)
+        // On Preprod this public phrase holds one coin, spent, of a token the app does not name (read by umbra-sync
+        // on 2026-12-01 at height 3,653,303: position 69,310, 777 base units).
+        let token = el(app, "token-12a7a6df…")
+        XCTAssertTrue(token.waitForExistence(timeout: 5))
+        XCTAssertTrue(token.label.contains("0 coins, 1 spent"), token.label)
+        // Its keys are the ones umbra-sync derives: the same shielded address.
+        app.buttons["receive"].tap()
+        XCTAssertTrue(app.staticTexts["address-shielded"].waitForExistence(timeout: 5))
+        XCTAssertEqual(app.staticTexts["address-shielded"].label, Self.publicPhraseAddress)
+        app.buttons["Done"].tap()
+    }
+
+    // MARK: - Config's tests of the three addresses
+
+    /// Tests one address as typed and returns what the screen says of it.
+    private func testAddress(_ app: XCUIApplication, _ which: String, _ address: String?) -> String {
+        let field = app.textFields["address-\(which)"]
+        reveal(app, field)
+        if let address {
+            field.clearText()
+            field.tap()
+            field.typeText(address + "\n")
+        }
+        let result = app.staticTexts["test-result-\(which)"]
+        let before = result.exists ? result.label : ""
+        app.buttons["test-\(which)"].tap()
+        let ended = NSPredicate(format: "label != %@ AND (label BEGINSWITH 'Works' OR label BEGINSWITH 'Failed')", before)
+        wait(for: [expectation(for: ended, evaluatedWith: result)], timeout: 20)
+        print("ADDRESS-TEST \(which) \(address ?? "(default)"): \(result.label)")
+        return result.label
+    }
+
+    /// Each Test against a good address and a wrong one: the local server, proof server and node, and a port where
+    /// nothing listens (`CLOSED_PORT`). The good node is `NODE`.
+    func testAddressTests() throws {
+        let closed = ProcessInfo.processInfo.environment["CLOSED_PORT"] ?? ""
+        let node = ProcessInfo.processInfo.environment["NODE"] ?? ""
+        try XCTSkipIf(closed.isEmpty || node.isEmpty, "CLOSED_PORT and NODE are not set: run scripts/ui-test.sh")
+        let app = launch(fixture: false)
+        tab(app, "Config")
+        XCTAssertTrue(app.textFields["address-server"].waitForExistence(timeout: 10))
+
+        let server = testAddress(app, "server", nil)
+        XCTAssertTrue(server.hasPrefix("Works"), server)
+        XCTAssertTrue(server.contains("genesis as expected; mod-shielded answers; mod-dust answers; the topics' WebSocket subscribes"), server)
+        let wrongServer = testAddress(app, "server", "http://127.0.0.1:\(closed)")
+        XCTAssertTrue(wrongServer.hasPrefix("Failed: unreachable"), wrongServer)
+
+        let prover = testAddress(app, "prover", nil)
+        XCTAssertTrue(prover.hasPrefix("Works"), prover)
+        XCTAssertTrue(prover.contains("version "), prover)
+        let wrongProver = testAddress(app, "prover", "http://127.0.0.1:\(closed)")
+        XCTAssertTrue(wrongProver.hasPrefix("Failed: unreachable"), wrongProver)
+
+        let goodNode = testAddress(app, "node", node)
+        XCTAssertTrue(goodNode.hasPrefix("Works"), goodNode)
+        XCTAssertTrue(goodNode.contains("genesis as expected; finalized height "), goodNode)
+        let wrongNode = testAddress(app, "node", "ws://127.0.0.1:\(closed)")
+        XCTAssertTrue(wrongNode.hasPrefix("Failed"), wrongNode)
+        // A server that answers, but is not a node: the UmbraDB server's own topics socket.
+        let notNode = testAddress(app, "node", "ws://127.0.0.1:10540")
+        XCTAssertTrue(notNode.hasPrefix("Failed"), notNode)
+    }
+
+    // MARK: - the fixture wallet
+
+    /// Each screen shows its content, in the web wallet's order.
+    func testEachScreen() {
+        let app = launch(fixture: true)
+        XCTAssertTrue(el(app, "token-twUSDC").waitForExistence(timeout: 20))
+        XCTAssertTrue(app.staticTexts["dust-balance"].exists)
+        XCTAssertEqual(app.staticTexts["dust-balance"].label, "50,000")
+        XCTAssertTrue(el(app, "token-pssUSD").exists)
+
+        // The status at the top: the height, and its details on a tap.
+        let status = app.buttons["sync-status"]
+        XCTAssertTrue(status.label.hasPrefix("Height 3,652,800"), status.label)
+        status.tap()
+        XCTAssertTrue(app.buttons["sync-now"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Synced to height 3,652,800"].exists)
+        app.buttons["Details →"].tap()
+
+        // Details: the last sync, its phases and requests, the sizes, the scan, the parameters.
+        XCTAssertTrue(app.staticTexts["Last first sync, 1.37 s"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["shielded · scan"].exists)
+        XCTAssertTrue(el(app, "requests").exists)
+        el(app, "requests").tap()
+        XCTAssertTrue(app.staticTexts["GET /mod-shielded/manifest"].waitForExistence(timeout: 5))
+        reveal(app, app.buttons["measure-scan"])
+        app.buttons["measure-scan"].tap()
+        XCTAssertTrue(app.staticTexts["75,000 entries"].waitForExistence(timeout: 10))
+        reveal(app, app.staticTexts["Ledger parameters of the last sync"])
+        XCTAssertTrue(app.staticTexts["Ledger parameters of the last sync"].exists)
+
+        // Config: the three addresses with Test, the network, the sync, this wallet.
+        tab(app, "Config")
+        XCTAssertTrue(app.textFields["address-server"].waitForExistence(timeout: 5))
+        XCTAssertEqual(app.textFields["address-server"].value as? String, "http://127.0.0.1:10540")
+        XCTAssertEqual(app.textFields["address-prover"].value as? String, "http://127.0.0.1:10573")
+        XCTAssertTrue(app.textFields["address-node"].exists)
+        XCTAssertTrue(app.buttons["test-server"].exists)
+        reveal(app, app.buttons["remove-key"])
+        XCTAssertTrue(app.buttons["remove-key"].exists)
+        XCTAssertTrue(app.buttons["forget-data"].exists)
+
+        // Receive: the three addresses, each with Copy.
+        app.buttons["receive"].tap()
+        XCTAssertTrue(app.staticTexts["address-shielded"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["address-shielded"].label.hasPrefix("mn_shield-addr_preprod1"))
+        XCTAssertTrue(app.staticTexts["address-unshielded"].label.hasPrefix("mn_addr_preprod1"))
+        reveal(app, app.staticTexts["address-dust"])
+        XCTAssertTrue(app.staticTexts["address-dust"].label.hasPrefix("mn_dust_preprod1"))
+        XCTAssertTrue(app.buttons["copy-shielded"].exists)
+        app.buttons["Done"].tap()
+    }
+
+    /// A token's rows: its coins one line each, a coin's details on a tap.
+    func testTokenRows() {
+        let app = launch(fixture: true)
+        let token = el(app, "token-twUSDC")
+        XCTAssertTrue(token.waitForExistence(timeout: 20))
+        XCTAssertTrue(token.label.contains("twUSDC"))
+        XCTAssertTrue(token.label.contains("2 coins, 1 spent"))
+        XCTAssertTrue(token.label.contains("13.25"))
+        token.tap()
+        let coin = el(app, "coin-70001")
+        XCTAssertTrue(coin.waitForExistence(timeout: 5))
+        XCTAssertTrue(coin.label.contains("12.5"))
+        XCTAssertTrue(coin.label.contains("unspent"))
+        XCTAssertTrue(el(app, "coin-69990").label.contains("spent"))
+        coin.tap()
+        XCTAssertTrue(app.staticTexts["70,001"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["to the root of 3,652,800"].exists)
+        el(app, "coin-69990").tap()
+        XCTAssertTrue(app.staticTexts["height 3,652,700"].waitForExistence(timeout: 5))
+
+        // The Dust chains on a tap.
+        app.swipeDown()
+        app.staticTexts["dust-balance"].tap()
+        XCTAssertTrue(el(app, "chain-1052").waitForExistence(timeout: 5))
+    }
+
+    /// The shielded address on Preprod of the BIP-39 test phrase of 16 zero bytes of entropy ("abandon … about"): a
+    /// wallet other than the fixture's, to send to. Public, computed by `umbra-sync` from that phrase.
+    static let otherAddress = "mn_shield-addr_preprod1ywxc2p9986usecc9xert79afzq4m9x35u62sx0a4e2tc5w6mta5ulwhc432vhrlpnvygfep3pxcdt8tgzfstesrm6tf7hjc5jgpl20g4qnup6"
+
+    /// A field of the Send form: a one-line text field, or the text view a vertical one is.
+    private func field(_ app: XCUIApplication, _ id: String) -> XCUIElement {
+        app.textViews[id].exists ? app.textViews[id] : app.textFields[id]
+    }
+
+    private func type(_ app: XCUIApplication, _ id: String, _ text: String) {
+        let f = field(app, id)
+        f.clearText()
+        f.tap()
+        f.typeText(text)
+    }
+
+    /// The Send form's checks, the review's coins and change, and Send now disabled.
+    func testSendForm() {
+        let app = launch(fixture: true)
+        XCTAssertTrue(el(app, "token-twUSDC").waitForExistence(timeout: 20))
+
+        // The fixture's own addresses, from Receive.
+        app.buttons["receive"].tap()
+        XCTAssertTrue(app.staticTexts["address-shielded"].waitForExistence(timeout: 5))
+        let own = app.staticTexts["address-shielded"].label
+        let unshielded = app.staticTexts["address-unshielded"].label
+        app.buttons["Done"].tap()
+
+        app.buttons["send"].tap()
+        let review = app.buttons["send-review"]
+        XCTAssertTrue(review.waitForExistence(timeout: 5))
+        let problem = app.staticTexts["send-problem"]
+        func refused(_ text: String, file: StaticString = #filePath, line: UInt = #line) {
+            review.tap()
+            XCTAssertTrue(problem.waitForExistence(timeout: 5), file: file, line: line)
+            XCTAssertEqual(problem.label, text, file: file, line: line)
+        }
+
+        refused("Give the address to send to.")
+        type(app, "send-address", "not an address")
+        refused("The address is not a Midnight address.")
+        type(app, "send-address", unshielded)
+        refused("The address is not a shielded address of Preprod (it starts with mn_addr_preprod).")
+        type(app, "send-address", own)
+        refused("That is this wallet's own address.")
+        type(app, "send-address", Self.otherAddress)
+        refused("Give an amount of twUSDC, with at most 6 decimals.")
+        type(app, "send-amount", "1.1234567")
+        refused("Give an amount of twUSDC, with at most 6 decimals.")
+        type(app, "send-amount", "0")
+        refused("Give an amount of twUSDC, with at most 6 decimals.")
+        type(app, "send-amount", "100")
+        refused("The wallet can send 13.25 twUSDC now.")
+
+        // Max: every unit that can be sent now; two coins, no change.
+        app.buttons["send-max"].tap()
+        XCTAssertEqual(field(app, "send-amount").value as? String, "13.25")
+        review.tap()
+        XCTAssertTrue(el(app, "review-amount").waitForExistence(timeout: 5))
+        XCTAssertTrue(el(app, "review-coins").label.contains("2 coins of 13.25"))
+        XCTAssertTrue(el(app, "review-change").label.contains("none"))
+        let sendNow = app.buttons["send-now"]
+        XCTAssertTrue(sendNow.exists)
+        XCTAssertFalse(sendNow.isEnabled)
+        XCTAssertTrue(app.staticTexts["send-not-built"].label.hasPrefix("Sending is not built in this version"))
+
+        // One coin that holds the amount, and its change.
+        app.buttons["send-back"].tap()
+        type(app, "send-amount", "1")
+        review.tap()
+        XCTAssertTrue(el(app, "review-coins").waitForExistence(timeout: 5))
+        XCTAssertTrue(el(app, "review-coins").label.contains("1 coin of 12.5"))
+        XCTAssertTrue(el(app, "review-change").label.contains("11.5"))
+        XCTAssertFalse(app.buttons["send-now"].isEnabled)
+
+        // A token whose coin waits for a sync: nothing of it can be sent now.
+        app.buttons["send-back"].tap()
+        app.buttons["send-token"].tap()
+        let eth = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'twETH'")).firstMatch
+        XCTAssertTrue(eth.waitForExistence(timeout: 5))
+        eth.tap()
+        type(app, "send-amount", "0.01")
+        refused("The wallet can send 0 twETH now (the rest waits for a sync).")
+    }
+}
+
+extension XCUIElement {
+    /// Empties a text field or view: puts the caret after its text (a tap at its end) and deletes every character.
+    func clearText() {
+        guard let text = value as? String, !text.isEmpty else { return }
+        coordinate(withNormalizedOffset: CGVector(dx: 0.97, dy: 0.85)).tap()
+        typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: text.count + 4))
+    }
+}

@@ -463,7 +463,7 @@ and returns to the first screen; Config's settings stay.
 - **Wallet** (on the brand's blue): the Dust total, its chains on a tap (a wallet opened from a Zswap seed says instead that
   it has no Dust key); one row a shielded token, its coins one line each,
   a coin's position, spend, path and commitment on a tap; "Read where coins were spent". A wallet with nothing synced
-  yet (just opened, or moved to a server or a configuration that keeps nothing) shows its
+  yet (just opened, after Full Sync's drop, or moved to a server or a configuration that keeps nothing) shows its
   first sync instead of balances of nothing: "Syncing", a bar of the phases done of those a first sync runs (18 with
   Dust, 9 without: the shielded files, the scan, the coins, the paths, then the Dust's, then the ledger's parameters;
   the bar only moves forward), the phase under way in words ("Reading the commitments file", "Scanning for this
@@ -478,9 +478,13 @@ and returns to the first screen; Config's settings stay.
   left while the app runs, and all are folded again at a launch and when a wallet is opened). At the top, always, the
   last full sync and the last incremental sync, each with its duration and time in the header (or "None yet" inside),
   phase by phase (requests, PIR calls, bytes up and down, time), its log and every request the server received; a
-  sync that runs shows its phases in the section of its kind. The wallet keeps its last 60 reports and, apart from
-  them, its last full sync's, so a full sync stays at the top however many syncs came after it (in memory, with the
-  reports: after a relaunch the section says "None yet" until a full sync runs). Then the WebSocket (its state in the
+  sync that runs shows its phases in the section of its kind, under the header of the last one and "Syncing…". The
+  wallet keeps its last 60 reports in memory and, apart from them, its last full sync's and its last incremental
+  sync's, which it also saves with its data (`reports.plist` beside the wallet's state, about 10 kB for a full sync of
+  24 requests and an incremental one of 11, written when a sync of either kind ends): a full sync stays at the top
+  however many syncs came after it, and both show at a launch before its own sync ends. Data of an earlier build (no
+  file), a file that cannot be read or one of another format show "None yet". Logout and Full Sync delete the file
+  with the rest. Then the WebSocket (its state in the
   header): since when, its address and topics, the heights received, the characters received, the heights the files
   are at, the gaps, the schedule, the last 4 frames with what became of each and a sheet of all 50, Stop WebSocket and
   Resync; the tables' sizes and what is held; the scan: which ran last ("metal (…)", or "cpu (8 threads), Metal not
@@ -494,7 +498,15 @@ and returns to the first screen; Config's settings stay.
   of new heights; Save Changes and Sync ("Save Changes" with no wallet open) and Restore Default Settings, each on a
   row of its own; Logout, which asks first: the wallet's words (or its Zswap seed) are needed to open it again.
 - **The status at the top of every screen**: a dot (green while new heights arrive, beating during a sync the screens
-  started) and the height the files are at; a tap shows the last sync, the following, Sync now and Details. On iOS 26
+  started) and the height the files are at. A tap opens a popover, a list of rows: Last sync (when it ended, in UTC, and
+  how long it took; "Not synced yet" before the first; the step under way while one runs), KB up and KB down (what the
+  last sync sent and received, in kilobytes of 1,000 bytes), WebSocket enabled (Yes, connected or connecting, while new
+  heights are followed; No otherwise) and Files' last height; a problem's message; then three buttons a row wide:
+  Incremental Sync, Full Sync (it deletes what is synced for the wallet on this device, from every server, keeps the
+  key, reads everything again and follows again if it followed; no confirmation) and Details. Both sync buttons are
+  disabled while a sync runs. The popover is 340 points wide (an iPhone 13's screen is 390) and as tall as its list,
+  up to the screen's height less 220 points, where it scrolls: at the accessibility text sizes each row puts its value
+  under its name. On iOS 16.0 to 16.3 it is a sheet (not seen here: no simulator of them). On iOS 26
   the system draws a bubble around it: the label has 6 points of its own before the dot and 5 after the height, so
   the dot and the last digit are each about 10 points from the bubble's edge (measured on the "iPhone 17" simulator for
   seven and eight digits, the "–" before a first sync, each kind of dot, the three screens and the largest text size).
@@ -563,12 +575,12 @@ It builds the app and its tests once (`build-for-testing`), starts `scripts/stan
 request it received, relays the topics' WebSocket and sends a made-up frame after each height's: the same frame again,
 text that is not JSON, a topic of no wallet's module, a type the wallet does not know, a height 1,000 ahead; none
 appends a byte to a wallet's files; its control routes let a test mark its log, hold a request or close a module's
-requests while the test runs), and runs thirty-nine tests: with `MATERIAL` (a folder holding the proving material) it
+requests while the test runs), and runs forty-three tests: with `MATERIAL` (a folder holding the proving material) it
 starts a second stand-in, `scripts/stand-in-material.mjs`, the prover's tests download from (without it they are
 skipped), with `MATERIAL_PUBLIC=1` the one that downloads from Midnight's data provider runs too, and with `SEND=1` a
 stand-in node, `scripts/stand-in-node.mjs`, for the sending tests (without it they are skipped; with `TEXT_SIZE` they run
-the app at that text size). No test syncs
-from the public servers or tests them: a test that opens a live wallet first types the stand-in's address in Config.
+the app at that text size). No test syncs from the public servers or tests them: a test that opens a live wallet first
+types the stand-in's address in Config.
 
 | Test | What it checks |
 |---|---|
@@ -591,7 +603,7 @@ from the public servers or tests them: a test that opens a live wallet first typ
 | `testAddressTests` | Config's three Tests against this Mac's server (This Mac tapped), the local proof server and the node (`NODE`, default the Preprod node), and against a port where nothing listens |
 | `testPreprodServerChoice` | Config starts from the public server (chosen), the public node and no proof server; one tap on This Mac puts the local server in the field, Save keeps it over a new launch, an address typed is neither, one tap on Public puts the public one back; no wallet is open, so neither server is asked anything |
 | `testWebSocketCard` | through the stand-in: the public test phrase follows its topics; the WebSocket card (Connected, the heights, the last 4 frames), the sheet of every frame with what became of each (applied, already held, unreadable, another topic, a gap), Stop WebSocket, and Resync connecting again; its screenshots go to `OUT/shots/` |
-| `testPendingBannerWhileFollowing` | the fixture wallet with a made-up following (`-UmbraUITestFixtureFollowing`): "1 new coin not fetched yet", due "in 3 blocks", and the status "Following new heights, files at …" |
+| `testPendingBannerWhileFollowing` | the fixture wallet with a made-up following (`-UmbraUITestFixtureFollowing`): "1 new coin not fetched yet", due "in 3 blocks", and the status's popover "Yes, connected" with the following's height |
 | `testSaveAndSyncEachPadding` | through the stand-in, keeping synced data off: each padding policy chosen with the wallet open, Save Changes and Sync, a first sync each time and the policy in Details' figures; a new launch opens the wallet from the Keychain and reads everything again |
 | `testStartDate` | the date map read at the first sync with a start date, fewer bytes read; with the date off, every file from its start |
 | `testDefaults` | what Save Changes keeps over a new launch, and Restore Default Settings bringing the defaults back (the public server and node, no proof server), kept too |
@@ -603,9 +615,14 @@ from the public servers or tests them: a test that opens a live wallet first typ
 | `testSyncOnReturnAfterAMinute` | not following: back from the background within a minute, no sync; after more than a minute, one |
 | `testBackgroundDuringSync` | the background entered while the stand-in holds a sync's request, following and not: the wallet ends synced, unchanged, and following again when it followed |
 | `testSyncFailsWhileFollowing` | the stand-in closing every Dust request while the wallet follows: the syncs fail in Details, the wallet keeps what it showed and keeps following, and the first sync after reads what was missed |
+| `testStatusPopover` | the fixture wallet: the popover's five rows against the fixture ("HH:MM:SS UTC, 1.37 s", 482.7, 3,218.7, No, 3,652,800); Incremental Sync makes an incremental sync, Full Sync a full one (the first among the earlier syncs), the wallet still open; Details opens the Details screen |
+| `testStatusPopoverAtRest` | the fixture wallet's made-up following, at the default and the largest accessibility text size, on the Wallet, Details and Config screens: "Yes, connected", the following's height, every row and button inside the popover (scrolled to at the largest size), the popover 340 points wide |
+| `testStatusPopoverDuringASyncAndAProblem` | through the stand-in, not following, at both text sizes and on the three screens: a sync held at its first request (both sync buttons disabled, "Asking the server what it holds" in Last sync), then every Dust request closed (the problem's message, the buttons enabled) |
+| `testSyncSectionsAfterARelaunch` | through the stand-in: a full sync and an incremental one; a new launch whose own sync the stand-in holds; both headers read with their durations and times, equal to those before, while that sync waits (the saved reports' size written to `CHECKS/saved-reports.txt`) |
+| `testFullSyncKeepsTheKey` | through the stand-in, following: Full Sync makes a new full sync that reads the commitments file again and follows again; a new launch opens the wallet from the Keychain |
 | `testMetalScanAndTheChoiceInConfig` | through the stand-in: the first sync scanned on Metal, Details naming it and the kernels' preparation; the measurement of both scans with the same matches; the CPU chosen in Config scanning the next sync, and kept at the next launch |
 | `testMetalFallbacksOnTheScreen` | no Metal device, then a known scan with other matches (the Debug build's `-UmbraMetalTest no-device` and `check-fails`): each sync scanned on the CPU, its reason in Details, the coin found |
-| `testAScanInTheBackgroundIsTheCPUs` | the stand-in holding the commitments file's read while Home is pressed: the scan comes in the background and is the CPU's, "the app was not in the foreground" in Details; back in the foreground, Sync now scans on Metal |
+| `testAScanInTheBackgroundIsTheCPUs` | the stand-in holding the commitments file's read while Home is pressed: the scan comes in the background and is the CPU's, "the app was not in the foreground" in Details; back in the foreground, Incremental Sync scans on Metal |
 | `testProveTheTestTransactions` | with `MATERIAL`: Config's proving material set to the stand-in source, Details' Prover opened, Prove disabled without the material, the 12 files downloaded, then the two test transactions proved, each done with its time, threads, the app's peak memory, the room reported and its hash; the proved bytes stay in the app's Documents for `scripts/app-proofs.sh` |
 | `testAProofGoesOnInTheBackground` | with `MATERIAL`: one thread, Home pressed as the proofs start and the app brought back 20 s later; both done (the app's `proofs.jsonl` says when each ended) |
 | `testMaterialFromTheDataProvider` | only with `MATERIAL_PUBLIC=1`: the material from the default source, `https://srs.midnight.network/`, once, then the test transactions proved with it |
@@ -627,7 +644,9 @@ Release build has none of them.
 The "iPhone 17" simulator, iOS 26.3, on 2026-12-01. 05 to 15 and 26 are the fixture wallet's (made-up coins, Debug
 build), taken by `scripts/ui-test.sh tour` after Receive and Send moved into the tab bar (task 7.0.7 of the plan); 15
 and 36 again after Config's buttons changed (task 7.0.10); 09 to 12, 37 and 38 again after Details' sections started
-folded (task 7.0.11); 34
+folded (task 7.0.11); 08 again, and 39 to 42 by the status's UI tests (39 and 40 the fixture wallet's, 41 and 42
+the public test phrase's through the stand-in), after the status's popover became a list (task 7.0.12); 43 by a UI
+test after the two sync reports were saved (task 7.0.13); 34
 and 35 are the public test phrase's first sync through the stand-in server, held and failed by UI tests (task 7.0.8).
 The others are by hand, Release build: wallet A of the plan's tests (its addresses, coins and balances are public chain
 data) against the local Preprod server; the new wallet's words are those of a wallet made for the screenshot and thrown
@@ -642,8 +661,8 @@ them.
 | The first screen: Create new wallet, Restore wallet, the server's line | Restore: the field, OK, Back, Paste | A phrase whose checksum fails: refused, nothing derived |
 | <img src="docs/app/04-new-words-thrown-away.png" width="230" alt="A new wallet's 24 words, shown once (a wallet made for this screenshot and thrown away)"> | <img src="docs/app/05-wallet.png" width="230" alt="The Wallet screen: the Dust total and one row a token; the tab bar with Receive and Send"> | <img src="docs/app/06-token-coins.png" width="230" alt="A token's coins, and a coin's position, path and commitment"> |
 | A new wallet's 24 words, shown once (a wallet made for this screenshot and thrown away) | The Wallet screen: the Dust total and one row a token; the tab bar with Receive and Send | A token's coins, and a coin's position, path and commitment |
-| <img src="docs/app/07-dust-chains.png" width="230" alt="The Dust chains"> | <img src="docs/app/08-status.png" width="230" alt="The status at the top, tapped"> | <img src="docs/app/09-details.png" width="230" alt="Details at the start: every section folded, the last full and incremental syncs at the top"> |
-| The Dust chains | The status at the top, tapped | Details at the start: every section folded, the last full sync and the last incremental one at the top |
+| <img src="docs/app/07-dust-chains.png" width="230" alt="The Dust chains"> | <img src="docs/app/08-status.png" width="230" alt="The status's popover: Last sync, KB up, KB down, WebSocket enabled, Files' last height; Incremental Sync, Full Sync, Details"> | <img src="docs/app/09-details.png" width="230" alt="Details at the start: every section folded, the last full and incremental syncs at the top"> |
+| The Dust chains | The status's popover: five rows, then Incremental Sync, Full Sync and Details | Details at the start: every section folded, the last full sync and the last incremental one at the top |
 | <img src="docs/app/10-details-total.png" width="230" alt="Details: the last full sync open, phase by phase, its total"> | <img src="docs/app/11-details-requests.png" width="230" alt="Details: the requests the server received"> | <img src="docs/app/12-details-scan-parameters.png" width="230" alt="Details: the scan measured, the ledger parameters"> |
 | Details: the last full sync open, phase by phase, its total and its log | Details: the requests the server received, and what the server sees | Details: the scan measured, the ledger parameters |
 | <img src="docs/app/13-config.png" width="230" alt="Config: the Preprod servers and the addresses"> | <img src="docs/app/14-config-sync.png" width="230" alt="Config: the network, the start date, the scan, the padding"> | <img src="docs/app/15-config-wallet.png" width="230" alt="Config: Save Changes and Sync, Restore Default Settings, this wallet, Logout"> |
@@ -664,6 +683,10 @@ them.
 | Details: a following sync from the public server, the WebSocket at `wss://` | A first sync held at the Dust files: "Syncing", the bar at half, the phase under way, step 10 of 18 | A first sync whose Dust requests failed: its reason and Try again |
 | <img src="docs/app/36-logout-confirmation.png" width="230" alt="Logout's confirmation: the key and what was synced are deleted; the words open the wallet again"> | <img src="docs/app/37-details-earlier-syncs.png" width="230" alt="Details: the last 4 earlier syncs and See all 5 syncs"> | <img src="docs/app/38-details-all-syncs.png" width="230" alt="The sheet of every earlier sync"> |
 | Logout's confirmation: the key and what was synced are deleted; the words (or the Zswap seed) open the wallet again | Details: the last 4 earlier syncs, newest first, and "See all 5 syncs" | The sheet of every earlier sync |
+| <img src="docs/app/39-status-largest-text.png" width="230" alt="The status's popover at the largest accessibility text size: each value under its name"> | <img src="docs/app/40-status-largest-text-end.png" width="230" alt="The same popover scrolled to its end: the three buttons"> | <img src="docs/app/41-status-during-a-sync.png" width="230" alt="The popover during a held sync: the step under way, both sync buttons disabled"> |
+| The status's popover at the largest accessibility text size: each value under its name (the fixture's following) | The same, scrolled to its end: the three buttons a row wide | During a sync held by the stand-in: the step under way, both sync buttons disabled |
+| <img src="docs/app/42-status-problem.png" width="230" alt="The popover after a sync failed: the problem's message"> | <img src="docs/app/43-details-after-relaunch.png" width="230" alt="Details at a launch, its own sync held: the last full and incremental syncs read from the saved reports"> |  |
+| After a sync whose Dust requests were closed: the problem's message, on Config | Details at a launch while its own sync is held: the last full and incremental syncs from the saved reports, "Syncing…" under the second |  |
 
 ### What was measured
 

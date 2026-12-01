@@ -157,9 +157,9 @@ extension UmbraWalletAppUITests {
         try shot("scan-fallback-background")
         tab(app, "Wallet")
         XCTAssertTrue(publicPhraseToken(app).waitForExistence(timeout: 10))
-        // In the foreground again: Sync now scans on the GPU.
-        app.buttons["sync-status"].tap()
-        app.buttons["sync-now"].tap()
+        // In the foreground again: Incremental Sync scans on the GPU.
+        openStatus(app)
+        app.buttons["sync-incremental"].tap()
         waitForSynced(app)
         let back = lastScan(app)
         XCTAssertTrue(back.hasPrefix("Last scan: metal ("), back)

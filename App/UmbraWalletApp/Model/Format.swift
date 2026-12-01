@@ -1,7 +1,7 @@
 // How the screens write numbers, amounts, sizes and times, as the web wallet's page writes them (`src/ui/main.ts`,
 // "formatting"): thousands with commas, a token's amount from its base units with at most 8 decimals, bytes in B, kB
-// or MB, milliseconds or seconds. Amounts are decimal strings, because a Dust balance in specks passes 2^64; the
-// arithmetic on them (sum, compare, difference) is done on their digits.
+// or MB (and in kilobytes alone, for the status), milliseconds or seconds. Amounts are decimal strings, because a Dust
+// balance in specks passes 2^64; the arithmetic on them (sum, compare, difference) is done on their digits.
 
 import Foundation
 
@@ -113,6 +113,13 @@ func compareDecimal(_ a: String, _ b: String) -> Int {
 /// Bytes in the unit that reads best: `512 B`, `44.5 kB`, `3.17 MB`.
 func bytes(_ n: Int) -> String {
     n >= 1_000_000 ? String(format: "%.2f MB", Double(n) / 1e6) : n >= 1000 ? String(format: "%.1f kB", Double(n) / 1e3) : "\(n) B"
+}
+
+/// Bytes in kilobytes of 1,000 bytes, with one decimal and commas: `482.7`, `3,218.7`; the status's "KB up" and "KB
+/// down".
+func kilobytes(_ n: Int) -> String {
+    let tenths = (max(0, n) + 50) / 100
+    return "\(int(tenths / 10)).\(tenths % 10)"
 }
 
 /// Bytes sent and received as one figure in the unit of the larger: `0.42/1.34 MB U/D`.

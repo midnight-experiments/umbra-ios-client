@@ -159,14 +159,12 @@ extension UmbraWalletAppUITests {
         return coin.exists ? coin.label : "absent"
     }
 
-    /// Sync now, from the status's popover: on the transfer fixture, the heights that hold its transfers arrive.
+    /// Incremental Sync, from the status's popover: on the transfer fixture, the heights that hold its transfers arrive.
     func fixtureSync(_ app: XCUIApplication) {
-        app.buttons["sync-status"].tap()
-        let sync = app.buttons["sync-now"]
-        XCTAssertTrue(sync.waitForExistence(timeout: 5))
-        sync.tap()
+        openStatus(app)
+        app.buttons["sync-incremental"].tap()
         Thread.sleep(forTimeInterval: 1.5)
-        if app.buttons["sync-now"].exists { app.tap() }
+        if app.buttons["sync-incremental"].exists { closeStatus(app) }
     }
 
     /// Details' Transfers sent, opened: its rows, newest first.

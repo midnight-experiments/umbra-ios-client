@@ -98,7 +98,7 @@ public struct ShieldedStored: Codable, Sendable {
 }
 
 /// What a sync did, for the report.
-public struct ShieldedSummary: Sendable {
+public struct ShieldedSummary: Equatable, Sendable, Codable {
     public let height: Int
     public let blockTime: String
     public let entries: Int

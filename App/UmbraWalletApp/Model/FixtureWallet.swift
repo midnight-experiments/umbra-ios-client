@@ -29,8 +29,10 @@ final class FixtureWallet: OpenWallet {
     private let addresses: WalletAddressesView
     private let walletId: String
     private var reports: [SyncReport] = []
-    /// The last report of kind `first`, as the live wallet keeps it.
+    /// The last report of kind `first`, and the last incremental sync's, as the live wallet keeps them (the fixture saves
+    /// nothing).
     private var lastFull: SyncReport? { reports.last { $0.kind == "first" } }
+    private var lastIncremental: SyncReport? { reports.last(where: isIncrementalSync) }
     private var forgotten = false
     private var measurements: [ScanMeasurement] = []
     /// Whether it shows the made-up following (`-UmbraUITestFixtureFollowing`).
@@ -113,7 +115,8 @@ final class FixtureWallet: OpenWallet {
             $0.ms += $1.ms
             $0.networkMs += $1.networkMs
         }
-        return SyncReport(startedAt: isoString(milliseconds: currentMilliseconds()), kind: reports.isEmpty ? "first" : "incremental", scanner: "cpu (fixture)",
+        return SyncReport(startedAt: isoString(milliseconds: currentMilliseconds()), kind: reports.isEmpty || forgotten ? "first" : "incremental",
+                          scanner: "cpu (fixture)",
                           phases: phases, totals: totals, requests: requests, shielded: nil, dust: nil,
                           log: ["Fixture wallet of the UI tests: these figures are made up, and no request was sent."], error: nil)
     }
@@ -152,11 +155,11 @@ final class FixtureWallet: OpenWallet {
             held: [("shielded: commitments file", synced ? 2_739_528 : 0), ("dust: spend entries", synced ? 7_128_000 : 0)],
             padding: options.sync.padding.rawValue)
         guard following, synced else {
-            return WalletState(view: view, reports: reports, lastFull: lastFull, synced: synced, scanner: "cpu (fixture)", scanSetup: nil,
-                               scanMeasurements: measurements, version: version)
+            return WalletState(view: view, reports: reports, lastFull: lastFull, lastIncremental: lastIncremental, synced: synced,
+                               scanner: "cpu (fixture)", scanSetup: nil, scanMeasurements: measurements, version: version)
         }
-        return WalletState(view: followingView(view), reports: reports, lastFull: lastFull, synced: synced, scanner: "cpu (fixture)", scanSetup: nil,
-                           scanMeasurements: measurements, version: version)
+        return WalletState(view: followingView(view), reports: reports, lastFull: lastFull, lastIncremental: lastIncremental, synced: synced,
+                           scanner: "cpu (fixture)", scanSetup: nil, scanMeasurements: measurements, version: version)
     }
 
     /// The view with a made-up following: connected, a sync every 5 heights, 2 heights received since the last, and one
@@ -189,8 +192,9 @@ final class FixtureWallet: OpenWallet {
 
     func syncNow(progress: (@Sendable ([PhaseCost]) -> Void)?) async -> SyncReport {
         try? await Task.sleep(nanoseconds: 300_000_000)
-        forgotten = false
+        // A full sync after its data was dropped, as the live wallet's.
         let r = report
+        forgotten = false
         reports.append(r)
         progress?(r.phases)
         return r

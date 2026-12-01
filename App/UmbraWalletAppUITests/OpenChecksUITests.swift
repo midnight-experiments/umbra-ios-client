@@ -504,15 +504,15 @@ extension UmbraWalletAppUITests {
         wait(for: [expectation(for: NSPredicate(format: "label CONTAINS 'Connected'"), evaluatedWith: state)], timeout: 60)
         record("background.txt", "following\t\(syncHeader(app, full: false).label)\t\(earlierSyncs(app))")
 
-        // Not following: Sync now, held the same way.
+        // Not following: Incremental Sync, held the same way.
         tab(app, "Config")
         setSwitch(app, "follow-switch", false)
         save(app, expect: "Saved and synced.")
         tab(app, "Wallet")
         control("mark", body: "hold, not following")
         control("hold", body: #"{"prefix":"/mod-dust/manifest","ms":20000,"times":1}"#)
-        app.buttons["sync-status"].tap()
-        app.buttons["sync-now"].tap()
+        openStatus(app)
+        app.buttons["sync-incremental"].tap()
         XCTAssertTrue(poll(60, held), "a request held")
         control("mark", body: "home during the held sync, not following")
         XCUIDevice.shared.press(.home)

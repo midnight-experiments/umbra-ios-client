@@ -381,10 +381,9 @@ final class UmbraWalletAppUITests: XCTestCase {
         // The status at the top: the height, and its details on a tap.
         let status = app.buttons["sync-status"]
         XCTAssertTrue(status.label.hasPrefix("Height 3,652,800"), status.label)
-        status.tap()
-        XCTAssertTrue(app.buttons["sync-now"].waitForExistence(timeout: 5))
-        XCTAssertTrue(app.staticTexts["Synced to height 3,652,800"].exists)
-        app.buttons["Details →"].tap()
+        openStatus(app)
+        XCTAssertEqual(statusValue(app, "status-height"), "3,652,800")
+        app.buttons["status-details"].tap()
 
         // Details: the last full sync, its phases and requests, the sizes, the scan, the parameters.
         let full = app.sectionHeader("last-full")
@@ -533,10 +532,9 @@ final class UmbraWalletAppUITests: XCTestCase {
         let status = app.buttons["sync-status"]
         XCTAssertTrue(status.label.hasPrefix("Height 3,652,802"), status.label)
         XCTAssertTrue(status.label.hasSuffix("following new heights"), status.label)
-        status.tap()
-        let following = app.staticTexts["status-following"]
-        XCTAssertTrue(following.waitForExistence(timeout: 5))
-        XCTAssertEqual(following.label, "Following new heights, files at 3,652,802")
+        openStatus(app)
+        XCTAssertEqual(statusValue(app, "status-socket"), "Yes, connected")
+        XCTAssertEqual(statusValue(app, "status-height"), "3,652,802")
     }
 
     /// The Send form's checks, the review's coins and change, and Send now disabled.

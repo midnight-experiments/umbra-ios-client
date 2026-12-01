@@ -197,7 +197,7 @@ public struct SpendColumns: Hashable, Sendable {
 }
 
 /// What a sync did, for the report.
-public struct DustSummary: Sendable {
+public struct DustSummary: Equatable, Sendable, Codable {
     public let height: Int
     public let blockTime: String
     public let eraFirstHeight: Int

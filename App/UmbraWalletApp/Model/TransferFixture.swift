@@ -117,7 +117,8 @@ final class TransferFixtureWallet: OpenWallet {
     // MARK: - OpenWallet
 
     func currentState(version: Int, scanSetup: String?) throws -> WalletState {
-        WalletState(view: try wallet.view(at: now), reports: reports, lastFull: reports.last { $0.kind == "first" }, synced: wallet.synced,
+        WalletState(view: try wallet.view(at: now), reports: reports, lastFull: reports.last { $0.kind == "first" },
+                    lastIncremental: reports.last { $0.kind == "incremental" }, synced: wallet.synced,
                     scanner: "cpu (transfer fixture)", scanSetup: nil, scanMeasurements: [], version: version)
     }
 

@@ -2,6 +2,10 @@
 // following of new heights (`Follow.swift`), the transfers it sent (`Send/SentTransfer.swift`), and the view the screens
 // draw. Ported from the web wallet's `src/wallet.ts`; a transfer's steps are in `Send/`.
 //
+// The last full sync's report and the last incremental sync's are saved beside the wallet's state
+// (`<prefix>/reports.plist`, `SavedReports`) when a sync of that kind ends, and read when the wallet is opened, so the
+// screens show them at the next launch; a file of another format, or one that cannot be read, is taken as none.
+//
 // A sync that fails leaves the wallet as it was before it, both halves: what it holds in memory goes back to the state
 // the sync started from, and storage goes back byte for byte (`SyncJournal`: the shielded half saves before the Dust
 // half syncs), so the reason is in the report and the next sync starts from the same counts. (The web wallet keeps in
@@ -29,7 +33,7 @@ public struct WalletOptions: Sendable {
 }
 
 /// What one sync did and cost.
-public struct SyncReport: Sendable {
+public struct SyncReport: Equatable, Sendable, Codable {
     public let startedAt: String
     public let kind: String
     public let scanner: String
@@ -77,6 +81,16 @@ public struct ScanMeasurement: Sendable {
 /// How many sync reports a wallet keeps, the last ones.
 let syncReportsKept = 60
 
+/// What a wallet saves of its reports, beside its state: the last full sync's and the last incremental sync's. Nothing
+/// secret: what each phase and request cost, the summaries' counts and heights, the log's lines.
+struct SavedReports: Codable {
+    /// The layout of this file; a file of another is not read.
+    static let currentFormat = 1
+    var format = SavedReports.currentFormat
+    var full: SyncReport?
+    var incremental: SyncReport?
+}
+
 /// A sync's log lines, gathered from its tasks.
 final class LogLines: @unchecked Sendable {
     private let lock = NSLock()
@@ -96,8 +110,11 @@ public final class Wallet {
     public private(set) var reports: [SyncReport] = []
     /// The last full sync's report (kind `first`: the wallet's first sync, or the first after its data was dropped),
     /// kept apart from the 60 in `reports`, which a wallet that syncs at every height fills with incremental syncs
-    /// within minutes. Kept with them, in memory: neither is written to storage.
+    /// within minutes. Saved with the last incremental sync's when a sync ends, and read when the wallet is opened (the
+    /// 60 are kept in memory only).
     public private(set) var lastFullSync: SyncReport?
+    /// The last incremental sync's report (not a read of where coins were spent), saved with the last full sync's.
+    public private(set) var lastIncrementalSync: SyncReport?
     /// The core's ledger parameters, read at each sync (not stored: a transfer after a relaunch syncs first).
     public private(set) var parameters: JSONValue?
     /// When the last sync that passed ended, milliseconds since 1970 (the web wallet's `#syncedAt`); nil before one.
@@ -153,6 +170,7 @@ public final class Wallet {
         let wallet = try Wallet(server: base, keys: keys, options: options, storage: storage, transport: transport, scanner: scanner, prefix: prefix)
         try wallet.shielded.load()
         try wallet.dust?.load()
+        wallet.loadReports()
         wallet.transfers = try loadTransfers(wallet.shielded.storage, prefix: prefix)
         return wallet
     }
@@ -268,12 +286,37 @@ public final class Wallet {
         return report
     }
 
-    /// Keeps a report, and only the last 60: a wallet that syncs at every height makes one every few seconds. A full
-    /// sync's is kept apart too, until the next full sync.
-    func keep(_ report: SyncReport) {
+    /// Keeps a report, and only the last 60: a wallet that syncs at every height makes one every few seconds. A sync's
+    /// (`sync`; not a read of where coins were spent) is kept apart too, as the last full or incremental sync, until the
+    /// next of its kind, and saved.
+    func keep(_ report: SyncReport, sync: Bool = true) {
         reports.append(report)
         if reports.count > syncReportsKept { reports.removeFirst(reports.count - syncReportsKept) }
-        if report.kind == "first" { lastFullSync = report }
+        guard sync else { return }
+        if report.kind == "first" { lastFullSync = report } else { lastIncrementalSync = report }
+        saveReports()
+    }
+
+    /// Where the last full and incremental syncs' reports are saved.
+    var reportsKey: String { "\(prefix)/reports.plist" }
+
+    /// Saves the last full and incremental syncs' reports, on the caller's thread (a sync's, never the screens'). A write
+    /// that fails is not the sync's failure: the reports are shown from memory until the next launch.
+    private func saveReports() {
+        let encoder = PropertyListEncoder()
+        encoder.outputFormat = .binary
+        guard let data = try? encoder.encode(SavedReports(full: lastFullSync, incremental: lastIncrementalSync)) else { return }
+        try? journal.write(reportsKey, data)
+    }
+
+    /// Reads the reports an earlier session saved: none when there is no file (a build before this one saved none), or
+    /// one this build cannot read or whose format it does not know.
+    private func loadReports() {
+        guard let data = try? journal.read(reportsKey),
+              let saved = try? PropertyListDecoder().decode(SavedReports.self, from: data),
+              saved.format == SavedReports.currentFormat else { return }
+        lastFullSync = saved.full
+        lastIncrementalSync = saved.incremental
     }
 
     /// Reads, on demand, where the spent coins were spent (the nullifier table).
@@ -286,7 +329,7 @@ public final class Wallet {
         }
         let report = SyncReport(startedAt: startedAt, kind: "incremental", scanner: scanner.name, phases: meter.phases, totals: meter.totals(),
                                 requests: meter.requests, shielded: nil, dust: nil, log: log.all, error: error)
-        keep(report)
+        keep(report, sync: false)
         return report
     }
 
@@ -345,12 +388,17 @@ public final class Wallet {
         following = nil
     }
 
-    /// Drops everything this wallet stored for this server, and stops following.
+    /// Drops everything this wallet stored for this server, the saved reports and the transfers sent with it, and stops
+    /// following. The reports held in memory stay, and are saved again with the next sync's; the transfers sent go (the
+    /// app's Full Sync drops what every server gave, so their records would mark coins of a state no longer held).
     public func forget() throws {
         stopFollowing()
         try shielded.forget()
         try dust?.forget()
         try stateFile.delete()
+        try journal.delete(reportsKey)
+        transfers = []
+        try journal.delete(transfersKey(prefix))
     }
 
     /// The wallet as the screens show it; the Dust is valued at `at`, milliseconds since 1970 (now by default).

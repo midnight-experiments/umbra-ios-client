@@ -2,9 +2,10 @@
 // `src/ui/main.ts`), as sections that start folded (`FoldingSection`): a tap on a section's header opens or closes it,
 // and each stays as the person left it while the app runs; at every launch and after a wallet is opened they are folded
 // again. At the top, always, the last full sync (a sync of kind `first`: the wallet's first, or the first after its data
-// was dropped; the wallet keeps it apart from its 60 reports) and the last incremental sync, each phase by phase with its
-// log and every request the server received, or "None yet"; a sync that runs shows its phases in the section of its
-// kind. Then the WebSocket's card (`SocketCard.swift`); the sizes of the tables and of what is held on the device; the
+// was dropped) and the last incremental sync, each phase by phase with its log and every request the server received, or
+// "None yet"; the wallet keeps both apart from its 60 reports and saves them with its data, so they show at a launch
+// before any sync ends. A sync that runs shows its phases in the section of its kind, under the header of the last
+// one. Then the WebSocket's card (`SocketCard.swift`); the sizes of the tables and of what is held on the device; the
 // scan (which ran last, how the Metal scan was prepared or why it is not used) and its measurement; the ledger
 // parameters of the last sync; and the earlier syncs, the read of where coins were spent among them: the last 4, and a
 // sheet of all of them (`SyncsSheet`). Then the transfers sent (`TransfersSection.swift`), and the prover
@@ -48,18 +49,18 @@ struct DetailsScreen: View {
     private func syncSection(_ s: WalletState, full: Bool) -> some View {
         let tag = full ? "full" : "incremental"
         let name = full ? "Last full sync" : "Last incremental sync"
-        let report = full ? s.lastFull : s.reports.last(where: isIncrementalSync)
+        let report = full ? s.lastFull : s.lastIncremental
         // The sync running is a full one while the wallet holds nothing synced.
         let live = model.running && !model.phases.isEmpty && s.synced != full
         FoldingSection(key: "last-\(tag)") {
+            // The last sync of its kind, and while one runs, "Syncing…" under it: the header keeps naming the last one.
             VStack(alignment: .leading, spacing: 2) {
-                Text(live ? name : report.map { "\(name), \(ms($0.totals.ms))" } ?? name)
-                if live {
-                    Text("Syncing…").font(.subheadline).foregroundStyle(.secondary)
-                } else if let report {
+                Text(report.map { "\(name), \(ms($0.totals.ms))" } ?? name)
+                if let report {
                     Text("\(clockOf(report.startedAt)) UTC").font(.subheadline.monospacedDigit()).foregroundStyle(.secondary)
-                    if let error = report.error { Text("failed: \(error)").font(.subheadline).foregroundStyle(Brand.danger) }
+                    if let error = report.error, !live { Text("failed: \(error)").font(.subheadline).foregroundStyle(Brand.danger) }
                 }
+                if live { Text("Syncing…").font(.subheadline).foregroundStyle(.secondary) }
             }
         } content: {
             if live {

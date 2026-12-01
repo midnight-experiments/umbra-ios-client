@@ -2,7 +2,8 @@
 // synthetic chain of made-up keys of `TransferTests` (`Fixtures/transfer-web-wallet.json`), seeded into a wallet whose
 // store is then read back as a new launch reads it:
 //
-// - a record kept and read back with the wallet's data, a record replaced by its hash, Logout's deletion taking it;
+// - a record kept and read back with the wallet's data, a record replaced by its hash, Logout's deletion and Full Sync's
+//   (`forget`) taking it;
 // - the marks on the coins and the Dust chain a transfer spends, kept over a new launch, and taken off after a refusal;
 // - settling after a sync (the web wallet's `#settleSent`): a coin seen spent unmarked and the record `spent`, a transfer
 //   past its `goodUntil` freeing its coins and its chain and the record `expired`, nothing changed before either;
@@ -212,6 +213,17 @@ final class SentTransferTests: XCTestCase {
         XCTAssertEqual(wallet.transfers[0].settled, "expired")
         XCTAssertEqual(spendable(wallet.shielded, type: String(repeating: "0", count: 64)).map(\.position), [1, 3, 6])
         XCTAssertEqual(try Self.reopened(storage, like: wallet).transfers[0].settled, "expired")
+    }
+
+    /// Full Sync (`forget`, then a first sync): the records go with what was synced, in memory and in the store.
+    func testForgetDropsTheRecords() throws {
+        let storage = MemoryStorage()
+        let wallet = try Self.seeded(storage)
+        try wallet.record(Self.record("aa", positions: [3, 6]))
+        try wallet.forget()
+        XCTAssertEqual(wallet.transfers, [])
+        XCTAssertNil(try storage.read("\(wallet.storagePrefix)/transfers.json"))
+        XCTAssertEqual(try Self.reopened(storage, like: wallet).transfers, [])
     }
 
     /// The node's verdicts that mean the transfer must be built again, by the ledger's codes; any other refusal is not.

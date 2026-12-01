@@ -323,6 +323,18 @@ final class AppModel: ObservableObject {
         await run("Measuring the scan…", .measureScan)
     }
 
+    /// Full Sync: everything synced for this wallet on this device is dropped (what every server gave), the key stays,
+    /// and a sync reads everything again from the start; the wallet follows new heights again if it followed, whatever
+    /// the sync's outcome (as at an open).
+    func fullSync() async {
+        guard let s = state else { return }
+        notice = ""
+        let every = s.view.following == nil ? nil : (s.view.socket?.everyHeights ?? config.every)
+        guard await run("Deleting what was synced…", .forget(walletId: s.view.walletId)) else { return }
+        await run("Syncing…", .sync)
+        if let every { await run("", .follow(everyHeights: every)) }
+    }
+
     /// Logout: the wallet closes, everything stored for it on this device is deleted (what each server it synced from
     /// gave), then its key in the Keychain, and the first screen returns. Config's settings stay. Opening the wallet again
     /// takes its words, and its first sync reads everything again.
@@ -504,8 +516,8 @@ final class AppModel: ObservableObject {
 
     var view: WalletView? { state?.view }
 
-    /// The last sync proper: a read of where coins were spent is a report too, and not a sync.
-    var lastSyncReport: SyncReport? { state?.reports.last { $0.shielded != nil } }
+    /// The last sync proper that passed: a read of where coins were spent is a report too, and not a sync.
+    var lastSyncReport: SyncReport? { state?.reports.last { !isSpendRead($0) && $0.error == nil } }
 
     var running: Bool { !busy.isEmpty }
 
@@ -513,7 +525,7 @@ final class AppModel: ObservableObject {
     /// off.
     var hasDust: Bool { state?.view.dust != nil }
 
-    /// Whether the open wallet has nothing synced yet: after it is opened, after Forget synced data, or after a move to
+    /// Whether the open wallet has nothing synced yet: after it is opened, after Full Sync's drop, or after a move to
     /// a server or a configuration whose storage holds nothing. The Wallet screen shows the first sync then, not
     /// balances of nothing.
     var nothingSynced: Bool { state.map { $0.view.shieldedHeight == nil } ?? false }

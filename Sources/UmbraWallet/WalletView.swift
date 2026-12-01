@@ -1,9 +1,10 @@
 // The wallet as the screens draw it (`WalletView` of the web wallet's `src/wallet.ts`), and a sync's report, as JSON in
 // the web wallet's shape: the keys in the order its objects are built, absent fields left out, values above 2^53 as
 // decimal strings. `umbra-sync --out` writes `{ view, reports }` with these, as `scripts/headless-sync.ts --out` does.
-// The Dust part is null for a wallet with no Dust half; until phase 6 of the plan `following` and `socket` are null, and
-// until phase 8 `send.prepared` is null and `send.sent` empty. Each type has a public initializer, so the app's fixture
-// wallet (its UI tests) can make a view without a sync.
+// The Dust part is null for a wallet with no Dust half; `following` is null while the wallet does not follow new heights,
+// and `socket` until a socket was opened (kept, as stopped, after a stop); until phase 8 of the plan `send.prepared` is
+// null and `send.sent` empty. Each type has a public initializer, so the app's fixture wallet (its UI tests) can make a
+// view without a sync.
 
 import Foundation
 import UmbraClient
@@ -168,11 +169,15 @@ public struct WalletView: Sendable {
     public let tables: [TableView]
     public let held: [(what: String, bytes: Int)]
     public let padding: String
+    /// The following of new heights; nil while the wallet does not follow.
+    public let following: FollowingStatus?
+    /// The WebSocket to the topics and what it brought: nil until one is opened; kept, as stopped, after a stop.
+    public let socket: SocketView?
 
     public init(walletId: String, server: String, network: String, addresses: WalletAddressesView, genesis: String?, shieldedHeight: Int?,
                 shieldedBlockTime: String?, entries: Int, coins: [CoinView], balances: [(type: String, value: String)], pending: Int,
                 dust: DustView?, parameters: JSONValue?, prover: String?, node: String?, feeReady: Bool, tables: [TableView],
-                held: [(what: String, bytes: Int)], padding: String) {
+                held: [(what: String, bytes: Int)], padding: String, following: FollowingStatus? = nil, socket: SocketView? = nil) {
         self.walletId = walletId
         self.server = server
         self.network = network
@@ -192,6 +197,8 @@ public struct WalletView: Sendable {
         self.tables = tables
         self.held = held
         self.padding = padding
+        self.following = following
+        self.socket = socket
     }
 }
 
@@ -261,8 +268,38 @@ extension WalletView {
             ("tables", .array(tables.map(\.json))),
             ("held", .array(held.map { .object([("what", s($0.what)), ("bytes", n($0.bytes))]) })),
             ("padding", s(padding)),
-            ("following", .null),
-            ("socket", .null),
+            ("following", following?.json ?? .null),
+            ("socket", socket?.json ?? .null),
+        ])
+    }
+}
+
+extension FollowingStatus {
+    public var json: JSONValue {
+        .object([("connected", .bool(connected)), ("shieldedHeight", orNull(shieldedHeight)), ("dustHeight", orNull(dustHeight)), ("frames", n(frames)),
+                 ("gaps", n(gaps))])
+    }
+}
+
+extension SocketMessageView {
+    public var json: JSONValue {
+        .object([("topic", s(topic)), ("height", n(height)), ("entries", .object(entries.map { ($0.name, n($0.bytes)) })),
+                 ("outcome", s(outcome.rawValue))])
+    }
+}
+
+extension SocketFrameView {
+    public var json: JSONValue {
+        .object([("at", s(at)), ("type", s(type)), ("bytes", n(bytes)), ("height", orNull(height)), ("messages", .array(messages.map(\.json)))])
+    }
+}
+
+extension SocketView {
+    public var json: JSONValue {
+        .object([
+            ("url", s(url)), ("state", s(state.rawValue)), ("since", s(since)), ("topics", .array(topics.map(s))), ("frames", n(frames)),
+            ("bytes", n(bytes)), ("gaps", n(gaps)), ("shieldedHeight", orNull(shieldedHeight)), ("dustHeight", orNull(dustHeight)),
+            ("everyHeights", n(everyHeights)), ("sinceSync", n(sinceSync)), ("log", .array(log.map(\.json))), ("lastFrame", s(lastFrame)),
         ])
     }
 }

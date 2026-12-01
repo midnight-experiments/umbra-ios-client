@@ -1,6 +1,6 @@
-// The wallet: its keys, its shielded and Dust halves, a sync of both against one server, what each sync cost, and the
-// view the screens draw. Ported from the web wallet's `src/wallet.ts`, without `Follow` (phase 6 of the plan) and
-// without sending (phase 8).
+// The wallet: its keys, its shielded and Dust halves, a sync of both against one server, what each sync cost, the
+// following of new heights (`Follow.swift`), and the view the screens draw. Ported from the web wallet's
+// `src/wallet.ts`, without sending (phase 8 of the plan).
 //
 // A sync that fails leaves the wallet as it was before it, both halves: what it holds in memory goes back to the state
 // the sync started from, and storage goes back byte for byte (`SyncJournal`: the shielded half saves before the Dust
@@ -104,6 +104,10 @@ public final class Wallet {
     private let stateFile: WalletStateFile
     private let prefix: String
     private var syncing: Task<SyncReport, Never>?
+    /// The following of new heights, while it runs; its owner drives it (`Follow`).
+    public private(set) var following: Follow?
+    /// The last socket's record, kept after a stop.
+    private var stoppedSocket: SocketView?
 
     private init(server: String, keys: WalletKeys, options: WalletOptions, storage: Storage, transport: HTTPTransport, scanner: Scanner,
                  prefix: String) throws {
@@ -157,7 +161,8 @@ public final class Wallet {
 
     /// One sync of both modules. A sync already running is joined, not doubled. `progress`, when given, is handed the
     /// phases so far every quarter of a second while the sync runs, and once at its end (the screens show the phase
-    /// in progress); a caller that joins a running sync is not.
+    /// in progress); a caller that joins a running sync is not. A wallet that follows new heights is synced by the owner
+    /// of its `following`, which tells the follower of it: `syncStarted()` before, `synced()` or `syncFailed()` after.
     public func sync(progress: (@Sendable ([PhaseCost]) -> Void)? = nil) async -> SyncReport {
         if let running = syncing { return await running.value }
         let task = Task { await self.runSync(progress: progress) }
@@ -287,8 +292,29 @@ public final class Wallet {
         return out
     }
 
-    /// Drops everything this wallet stored for this server.
+    /// Follows new heights through the topics `mod-shielded.generations` and `mod-dust.generations`: each message's
+    /// bytes are appended to the files held and compared with the wallet's keys on the device. The PIR reads stay on a
+    /// schedule fixed in advance: a sync every `everyHeights` heights, whatever the messages brought (0 or 1: at every
+    /// height). A following that runs is stopped first. The owner opens its socket (`Follow.run`) and runs its syncs.
+    @discardableResult
+    public func follow(everyHeights: Int) -> Follow {
+        stopFollowing()
+        let follow = Follow(wallet: self, everyHeights: everyHeights)
+        following = follow
+        return follow
+    }
+
+    /// Stops following: the socket closes, and its record is kept, as stopped, for the view.
+    public func stopFollowing() {
+        guard let follow = following else { return }
+        follow.stop()
+        stoppedSocket = follow.socketView
+        following = nil
+    }
+
+    /// Drops everything this wallet stored for this server, and stops following.
     public func forget() throws {
+        stopFollowing()
         try shielded.forget()
         try dust?.forget()
         try stateFile.delete()
@@ -312,7 +338,8 @@ public final class Wallet {
             genesis: s.state.manifest?.genesis, shieldedHeight: s.state.manifest?.height, shieldedBlockTime: s.state.manifest?.blockTime,
             entries: s.state.scanned, coins: coins, balances: s.balances(), pending: s.state.candidates.count, dust: try dustView(at: at),
             parameters: parameters, prover: prover, node: node, feeReady: try dust.map { try !feeChains(keys: keys, wallet: $0).isEmpty } ?? false,
-            tables: try tables(), held: held(), padding: options.padding.rawValue)
+            tables: try tables(), held: held(), padding: options.padding.rawValue, following: following?.status,
+            socket: following?.socketView ?? stoppedSocket)
     }
 
     /// The Dust half as the screens show it, valued at `at` (milliseconds): each chain's last coin, what it is worth and

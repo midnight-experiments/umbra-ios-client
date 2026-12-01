@@ -6,7 +6,7 @@
 import Foundation
 
 /// One request the server received, as the wallet counts it.
-public struct RequestLog: Hashable, Sendable {
+public struct RequestLog: Hashable, Sendable, Codable {
     public let phase: String
     public let method: String
     /// The route after the base URL, its `genesis` parameter's value written `…`.
@@ -28,7 +28,7 @@ public struct RequestLog: Hashable, Sendable {
 }
 
 /// What one phase of a sync cost.
-public struct PhaseCost: Hashable, Sendable {
+public struct PhaseCost: Hashable, Sendable, Codable {
     public let phase: String
     /// HTTP requests of any kind.
     public var requests = 0
@@ -47,7 +47,7 @@ public struct PhaseCost: Hashable, Sendable {
 }
 
 /// The sums of a sync's phases.
-public struct CostTotals: Hashable, Sendable {
+public struct CostTotals: Hashable, Sendable, Codable {
     public var requests = 0
     public var calls = 0
     public var bytesUp = 0

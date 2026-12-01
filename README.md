@@ -389,9 +389,9 @@ Measured on 2026-12-01 (UTC), an Apple M4 Max shared with other runs, the "iPhon
   in 0.36 s on the Mac with 4 threads).
 - In the app on the simulator: the material from a stand-in on `127.0.0.1` in 0.1 to 0.3 s, and once from the data
   provider in 10.4 s; the Zswap transfer in 2.9 s and the Dust spend in 0.26 s with 8 threads, 12.5 s and 1.13 s with
-  1; the app's peak 634 to 719 MiB (the material and the earlier proof's memory included). With one thread and Home
+  1; the app's peak 472 to 719 MiB (the material and the earlier proof's memory included). With one thread and Home
   pressed as the proofs started, both ended in the background, at the foreground's speed.
-- Every proved transaction (2 from the Mac, 8 from the app) was accepted and applied by a native ledger verifier
+- Every proved transaction read out (2 from the Mac, 14 from the app) was accepted and applied by a native ledger verifier
   outside the app (`midnight-ledger-v9` 1.0.2 with `proof-verifying`), and each copy with one byte changed in a proof,
   or at 64 places spread over the transaction, refused; each hash the app showed equals `@midnightntwrk/ledger-v9`
   1.0.2's `transactionHash()` on the same bytes.

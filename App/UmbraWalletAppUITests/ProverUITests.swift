@@ -28,14 +28,10 @@ extension UmbraWalletAppUITests {
         save(app, expect: "Saved.")
     }
 
-    /// Opens Details' Prover section (folded at the start).
+    /// Opens Details' Prover section (folded at the start, as every section): through the shared helper.
     func openProver(_ app: XCUIApplication) {
         tab(app, "Details")
-        let header = app.buttons["prover-header"]
-        bring(app, header)
-        XCTAssertTrue(header.waitForExistence(timeout: 10))
-        if header.value as? String != "open" { header.tap() }
-        XCTAssertEqual(header.value as? String, "open")
+        app.openSection("prover")
     }
 
     /// The material's line: "N of 12 files …".

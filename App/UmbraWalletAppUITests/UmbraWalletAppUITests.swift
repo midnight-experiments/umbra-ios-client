@@ -625,7 +625,7 @@ extension XCUIApplication {
     }
 
     /// A section's header on Details (`FoldingSection`), by its key: `last-full`, `last-incremental`, `socket`, `sizes`,
-    /// `scan`, `parameters`, `earlier`. Its label is what the header shows; its value "Open" or "Folded".
+    /// `scan`, `parameters`, `earlier`, `prover`. Its label is what the header shows; its value "Open" or "Folded".
     func sectionHeader(_ key: String) -> XCUIElement {
         buttons["section-\(key)"]
     }

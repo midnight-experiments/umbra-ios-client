@@ -7,8 +7,9 @@
 import XCTest
 
 extension UmbraWalletAppUITests {
-    /// The sections of Details, top to bottom, as the fixture wallet shows them (it has ledger parameters).
-    static let detailsSections = ["last-full", "last-incremental", "socket", "sizes", "scan", "parameters"]
+    /// The sections of Details, top to bottom, as the fixture wallet shows them (it has ledger parameters); the Prover
+    /// section (plan 00068) is last.
+    static let detailsSections = ["last-full", "last-incremental", "socket", "sizes", "scan", "parameters", "prover"]
 
     /// Incremental syncs from the status's popover, one after the other (the fixture's takes 0.3 s).
     func syncAgain(_ app: XCUIApplication, times: Int) {
@@ -68,6 +69,10 @@ extension UmbraWalletAppUITests {
         XCTAssertTrue(app.staticTexts["A shielded path's root stays accepted"].waitForExistence(timeout: 5))
         try shot("details-parameters-open")
         app.closeSection("parameters")
+        app.openSection("prover")
+        XCTAssertTrue(app.buttons["prover-download"].waitForExistence(timeout: 5))
+        app.closeSection("prover")
+        XCTAssertFalse(app.buttons["prover-download"].exists)
 
         // Six incremental syncs: the last at the top, five earlier (the full one stays at the top).
         syncAgain(app, times: 6)

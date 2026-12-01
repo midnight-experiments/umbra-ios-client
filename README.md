@@ -437,7 +437,7 @@ and returns to the first screen; Config's settings stay.
   Resync; the tables' sizes and what is held; the scan: which ran last ("metal (…)", or "cpu (8 threads), Metal not
   used: …" with the reason), how the Metal kernels were compiled and checked at this launch, and a measurement of each
   scan; the ledger parameters; the earlier syncs, the read of where coins were spent among them by its own name: the
-  last 4, and "See all N syncs", a sheet of every one.
+  last 4, and "See all N syncs", a sheet of every one; last, the prover (below).
 - **Config** (dark): the Preprod servers, two buttons that put an UmbraDB server's address in its field (Public, the
   default, and This Mac); the UmbraDB server, the proof server and the node, each with a Test that asks the address as
   typed whether it answers (and sends nothing of the wallet); the network and the genesis expected; the start date, the scan
@@ -460,11 +460,13 @@ counts the coins seen and not fetched and says in how many blocks the fetch is d
 leaves the foreground; on return the wallet syncs, then opens it again. Stop WebSocket closes it until Resync, which
 syncs what is missing by byte ranges and opens it again.
 
-**The prover** (Details, a section of its own, folded at the start): the proving material (how many of its 12 files are
+**The prover** (Details, the last section, folded as the others): the proving material (how many of its 12 files are
 held, where they came from, Download with its progress, Delete), the threads a proof takes, and "Prove the test
 transactions", which proves the two synthetic transactions and shows each one's state, time, threads, the app's peak
 memory, the room iOS reported and the hash; a proof under way can be cancelled (its result is discarded when it ends).
-Config holds the material's source (Proving material, by default `https://srs.midnight.network/`).
+Config holds the material's source (Proving material, by default `https://srs.midnight.network/`) with the other
+addresses. Logout leaves the material on the device: it is public, the same for every wallet, and kept in its own
+folder of Application Support (`ProvingMaterial/`), outside the wallet's.
 
 Not built yet: **sending** (the Send sheet checks the token, the address and the amount, and shows the coins the
 transfer would spend and the change; Send now cannot be pressed and says so; nothing of a transfer is proved, signed or
@@ -520,7 +522,7 @@ from the public servers or tests them: a test that opens a live wallet first typ
 | `testCreateNewWallet` | through the stand-in: Create new wallet shows 24 words, the wallet syncs, "I saved them" hides them, Logout brings the first screen back |
 | `testRestoreWallet` | through the stand-in: Restore's field, Back; a phrase whose checksum fails refused with the field emptied and nothing opened; an empty field; the BIP-39 test phrase of zero entropy opened and synced, its one spent coin shown, and its shielded address equal to `umbra-sync`'s |
 | `testEachScreen` | the fixture wallet: the Dust total, the tokens, the status and its popover, Details (the last full sync's phases and requests, the scan measured, the parameters, each section opened), Config's fields and buttons (the public server and node, no proof server), Receive's three addresses |
-| `testDetailsFolded` | the fixture wallet: every section of Details folded at launch, the last full sync and the last incremental one at the top in that order ("None yet" in the second), each opened and closed by a tap on its header; after six more syncs the last incremental at the top, the last 4 earlier syncs and "See all 5 syncs", whose sheet lists the 5; a section left open stays open after a visit to another screen; all folded again after a wallet is opened and at a new launch |
+| `testDetailsFolded` | the fixture wallet: every section of Details folded at launch, the last full sync and the last incremental one at the top in that order ("None yet" in the second), each opened and closed by a tap on its header (the Prover section last among them); after six more syncs the last incremental at the top, the last 4 earlier syncs and "See all 5 syncs", whose sheet lists the 5; a section left open stays open after a visit to another screen; all folded again after a wallet is opened and at a new launch |
 | `testFirstSyncProgress` | through the stand-in, a first sync held 12 s at the commitments file and 12 s at the Dust's first coins: "Syncing", the bar at 6 % and "Reading the commitments file" at the first hold, at 50 % and "Reading the Dust files" at the second, then the balances and no bar |
 | `testFirstSyncFailsThenTryAgain` | through the stand-in, every Dust request closed without an answer: "The first sync failed", its reason, Try again and no bar; once the requests answer, Try again syncs and the balances show |
 | `testReceiveAndSendInTheTabBar` | the tab bar: Wallet, Details and Config with no wallet open; with the fixture wallet, Wallet, Receive, Send, Details and Config; each sheet opened on the first tap from each of the three screens, twice in a row, and after it closes the same screen shown and selected, Receive and Send never selected; Logout takes the two entries away |

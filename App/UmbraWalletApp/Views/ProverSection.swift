@@ -1,13 +1,15 @@
 // The prover on this device, in Details (`ProverSection`), and the proving material's source, in Config
 // (`MaterialSourceField`).
 //
-// The Prover section, folded at the start and opened by a tap on its header: the proving material (how many of its 12
-// files are held, 29.9 MB, where they came from; Download, with its progress, and Delete), the number of threads a
-// proof takes, and "Prove the test transactions", which proves the two synthetic transactions bundled with the app
-// (made-up keys; a Zswap transfer of 3 proofs, then a Dust spend of 1) and shows, for each, its state, the time the
-// proofs took, the threads, the app's peak memory during them (the whole process's: what an earlier proof left
-// allocated counts too), the room iOS reported for the app, and the proved transaction's hash. A proof under way can be cancelled: it cannot be stopped, so its result is discarded when it ends.
-// Nothing is sent: a proved test transaction holds only made-up keys' coins and fits no network's ledger.
+// The Prover section, folded as every section of Details is (`FoldingSection`, key `prover`) and opened by a tap on its
+// header: the proving material (how many of its 12 files are held, 29.9 MB, where they came from; Download, with its
+// progress, and Delete), the number of threads a proof takes, and "Prove the test transactions", which proves the two synthetic
+// transactions bundled with the app (made-up keys; a Zswap transfer of 3 proofs, then a Dust spend of 1) and shows, for
+// each, its state, the time the proofs took, the threads, the app's peak memory during them (the whole process's: what
+// an earlier proof left allocated counts too), the room iOS reported for the app, and the proved transaction's hash. A
+// proof under way can be cancelled: it cannot be stopped, so its result is discarded when it ends. Nothing is sent: a
+// proved test transaction holds only made-up keys' coins and fits no network's ledger. Logout leaves the material on
+// the device: it is public and not the wallet's.
 
 import SwiftUI
 import UmbraWallet
@@ -15,32 +17,18 @@ import UmbraWallet
 struct ProverSection: View {
     @EnvironmentObject var model: AppModel
     @EnvironmentObject var prover: ProverModel
-    @State private var open = false
 
     var body: some View {
-        Section {
-            if open {
-                Text("The ledger's own prover runs on this device: a transfer's proofs are made here and its secrets never leave it. It needs the "
-                     + "proving material, 12 public files (\(bytes(Int(prover.totalSize)))), downloaded once and checked against the hashes the "
-                     + "ledger expects.")
-                    .font(.footnote).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                material
-                threads
-                tests
-            }
-        } header: {
-            Button { open.toggle() } label: {
-                HStack {
-                    Text("Prover").font(.headline).foregroundStyle(.primary)
-                    Spacer()
-                    Image(systemName: open ? "chevron.down" : "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(.secondary)
-                }
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .textCase(nil)
-            .accessibilityIdentifier("prover-header")
-            .accessibilityValue(open ? "open" : "folded")
+        FoldingSection(key: "prover") {
+            Text("Prover")
+        } content: {
+            Text("The ledger's own prover runs on this device: a transfer's proofs are made here and its secrets never leave it. It needs the "
+                 + "proving material, 12 public files (\(bytes(Int(prover.totalSize)))), downloaded once and checked against the hashes the "
+                 + "ledger expects.")
+                .font(.footnote).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            material
+            threads
+            tests
         }
     }
 

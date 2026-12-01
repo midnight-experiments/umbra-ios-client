@@ -1,13 +1,14 @@
 // A wallet's state on one server as one property list, `<prefix>/wallet.plist`: what the syncs found (the shielded half
-// now, the Dust half from phase 4 of the plan), never a secret. The public files and the masks are files of their own
-// beside it (`Sync/Shielded.swift`). The property list is written last at a save, so a save cut short leaves the last
-// whole state.
+// and the Dust half), never a secret. The public files and the masks are files of their own beside it
+// (`Sync/Shielded.swift`, `Sync/Dust.swift`). The property list is written last at a save, so a save cut short leaves
+// the last whole state.
 
 import Foundation
 
 /// What a wallet keeps of each half.
 public struct WalletRecord: Codable, Sendable {
     public var shielded: ShieldedStored?
+    public var dust: DustStored?
 }
 
 /// The property list of one wallet on one server.
@@ -40,5 +41,10 @@ public final class WalletStateFile {
     public func delete() throws {
         try storage.delete(key)
         record = WalletRecord()
+    }
+
+    /// Puts back the record held in memory, after a sync that failed (storage is put back by `SyncJournal`).
+    func restore(_ previous: WalletRecord) {
+        record = previous
     }
 }

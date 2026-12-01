@@ -1,13 +1,18 @@
 // umbra-sync: one sync of a wallet on macOS, without the app, for tests and comparisons with the web wallet. Ported from
 // the web wallet's `scripts/headless-sync.ts`, with the same options and the same `--out` JSON (`{ view, reports }`):
 //
-//   umbra-sync --no-dust [--server URL] [--env NAME] [--syncs N] [--history] [--out FILE] [--genesis HEX|any]
-//              [--start-date YYYY-MM-DD] [--calls N] [--padding full|pad8|pad4|pow2|none] [--short] [--storage DIR]
+//   umbra-sync [--server URL] [--env NAME] [--syncs N] [--history] [--out FILE] [--genesis HEX|any]
+//              [--start-date YYYY-MM-DD] [--calls N] [--padding full|pad8|pad4|pow2|none] [--short] [--no-dust]
+//              [--storage DIR] [--scan-threads N] [--at TIME]
 //
 // The mnemonic is read from the environment variable `--env` names (PSS_MNEMONIC_A by default) and handed to the
 // Rust library in memory: it is never printed or written. The wallet's storage is in memory, so each run starts from
 // nothing, unless `--storage` names a folder (files and one property list, nothing secret), from which a second run
-// syncs incrementally. The Dust sync is built in phase 4 of the plan: until then `--no-dust` is required.
+// syncs incrementally. A wallet opened from a mnemonic syncs Dust unless `--no-dust` is given.
+//
+// `--at` (not in `headless-sync.ts`) is the time the view values the Dust at, as `2026-12-01T01:42:30.123Z` or
+// milliseconds since 1970; by default the time the view is made, as there. Two readings given the same time compare
+// their balances exactly.
 
 import Foundation
 import PsClient
@@ -29,6 +34,7 @@ struct Options {
     var noDust = false
     var storage: String?
     var scanThreads: Int?
+    var at: String?
 }
 
 func fail(_ message: String) -> Never {
@@ -65,6 +71,7 @@ func parse(_ arguments: [String]) -> Options {
         case "--no-dust": o.noDust = true
         case "--storage": o.storage = value(a)
         case "--scan-threads": o.scanThreads = number(a)
+        case "--at": o.at = value(a)
         default: fail("unknown option \(a)")
         }
         i += 1
@@ -73,7 +80,6 @@ func parse(_ arguments: [String]) -> Options {
 }
 
 let options = parse(Array(CommandLine.arguments.dropFirst()))
-if !options.noDust { fail("the Dust sync is not built yet (phase 4 of the plan): run with --no-dust") }
 if let padding = options.padding, Padding(rawValue: padding) == nil {
     fail("--padding is one of \(Padding.allCases.map(\.rawValue).joined(separator: ", "))")
 }
@@ -110,7 +116,13 @@ func printReport(_ report: SyncReport) {
 
 func run() async -> Int32 {
     var walletOptions = WalletOptions()
-    walletOptions.dust = false
+    walletOptions.dust = !options.noDust
+    var at: Int64?
+    if let text = options.at {
+        if let ms = Int64(text) { at = ms } else {
+            do { at = try millisecondsOf(iso: text) } catch { fail("--at is a time such as 2026-12-01T01:42:30.123Z, or milliseconds since 1970") }
+        }
+    }
     if options.genesis != "any" { walletOptions.sync.expectedGenesis = options.genesis }
     if let date = options.startDate {
         let formatter = ISO8601DateFormatter()
@@ -145,13 +157,17 @@ func run() async -> Int32 {
     }
     let view: WalletView
     do {
-        view = try wallet.view()
+        view = try at.map { try wallet.view(at: $0) } ?? wallet.view()
     } catch {
         fail("the view could not be made: \(describeError(error))")
     }
     var out = "\nshielded at height \(view.shieldedHeight.map(String.init) ?? "null"): \(view.coins.count) coins "
         + "(\(view.coins.filter(\.spent).count) spent), \(view.pending) candidates pending\n"
     for b in view.balances { out += "  \(b.type)  \(b.value)\n" }
+    if let d = view.dust {
+        out += "dust at height \(d.height.map(String.init) ?? "null"): \(d.chains.count) chains, balance \(d.balance) specks at \(d.at), "
+            + "\(d.pending) candidates pending\n"
+    }
     if let path = options.out {
         let url = URL(fileURLWithPath: path)
         let json = JSONValue.object([("view", view.json), ("reports", .array(reports.map(\.json)))])

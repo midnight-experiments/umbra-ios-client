@@ -1,10 +1,11 @@
-// The wallet: its keys, its shielded half (the Dust half is phase 4 of the plan), a sync against one server, what each
-// sync cost, and the view the screens draw. Ported from the web wallet's `src/wallet.ts`, without `Follow` (phase 6)
-// and without sending (phase 8).
+// The wallet: its keys, its shielded and Dust halves, a sync of both against one server, what each sync cost, and the
+// view the screens draw. Ported from the web wallet's `src/wallet.ts`, without `Follow` (phase 6 of the plan) and
+// without sending (phase 8).
 //
-// A sync that fails leaves the wallet as it was before it: what it holds in memory goes back to the state the sync
-// started from, and nothing is stored, so the reason is in the report and the next sync starts from the same counts.
-// (The web wallet keeps in memory, unsaved, what the failed sync had read.)
+// A sync that fails leaves the wallet as it was before it, both halves: what it holds in memory goes back to the state
+// the sync started from, and storage goes back byte for byte (`SyncJournal`: the shielded half saves before the Dust
+// half syncs), so the reason is in the report and the next sync starts from the same counts. (The web wallet keeps in
+// memory, unsaved, what the failed sync had read, and the shielded half it saved.)
 
 import Foundation
 import PsClient
@@ -14,8 +15,9 @@ import UmbraClient
 public struct WalletOptions: Sendable {
     /// The network of the wallet's addresses: `preprod` by default.
     public var network = "preprod"
-    /// Whether to sync Dust: not built before phase 4 of the plan, so a wallet syncs its shielded half only.
-    public var dust = false
+    /// Whether to sync Dust: a wallet opened from a mnemonic does by default; one opened from a Zswap seed has no Dust
+    /// key and never does.
+    public var dust = true
     public var sync = SyncOptions()
     /// The step back for a first sync with a start date; nil: drawn afresh, from 0 to 30 days.
     public var stepBackDays: Int?
@@ -36,6 +38,7 @@ public struct SyncReport: Sendable {
     /// Every request sent, in order: what the server received.
     public let requests: [RequestLog]
     public let shielded: ShieldedSummary?
+    public let dust: DustSummary?
     public let log: [String]
     public let error: String?
 }
@@ -57,6 +60,8 @@ public final class Wallet {
     public let network: String
     public let options: SyncOptions
     public let shielded: ShieldedWallet
+    /// Nil for a wallet with no Dust key, or opened with `dust` off.
+    public let dust: DustWallet?
     public private(set) var reports: [SyncReport] = []
     /// The core's ledger parameters, read at each sync.
     public private(set) var parameters: JSONValue?
@@ -64,6 +69,7 @@ public final class Wallet {
     public let node: String?
     public let scanner: Scanner
     private let transport: HTTPTransport
+    private let journal: SyncJournal
     private let stateFile: WalletStateFile
     private let prefix: String
     private var syncing: Task<SyncReport, Never>?
@@ -82,8 +88,10 @@ public final class Wallet {
         self.transport = transport
         self.scanner = scanner
         self.prefix = prefix
-        stateFile = try WalletStateFile(storage: storage, key: "\(prefix)/wallet.plist")
-        shielded = ShieldedWallet(storage: storage, prefix: "\(prefix)/shielded", stateFile: stateFile)
+        journal = SyncJournal(base: storage)
+        stateFile = try WalletStateFile(storage: journal, key: "\(prefix)/wallet.plist")
+        shielded = ShieldedWallet(storage: journal, prefix: "\(prefix)/shielded", stateFile: stateFile)
+        dust = keys.hasDust() && options.dust ? DustWallet(storage: journal, prefix: "\(prefix)/dust", stateFile: stateFile) : nil
     }
 
     /// Opens the wallet of a mnemonic (or a Zswap seed in hex) against a server, with what an earlier session stored.
@@ -101,6 +109,7 @@ public final class Wallet {
         let prefix = "wallet/\(keys.walletId())/\(Bytes.sha256Hex(Array(base.utf8)).prefix(12))"
         let wallet = try Wallet(server: base, keys: keys, options: options, storage: storage, transport: transport, scanner: scanner, prefix: prefix)
         try wallet.shielded.load()
+        try wallet.dust?.load()
         return wallet
     }
 
@@ -115,7 +124,7 @@ public final class Wallet {
                     options: options, scanner: scanner, now: monotonicMilliseconds, log: { log.add($0) })
     }
 
-    /// One sync. A sync already running is joined, not doubled.
+    /// One sync of both modules. A sync already running is joined, not doubled.
     public func sync() async -> SyncReport {
         if let running = syncing { return await running.value }
         let task = Task { await self.runSync() }
@@ -125,16 +134,41 @@ public final class Wallet {
         return report
     }
 
+    /// Runs `body` so that, if it throws, both halves and the property list are as they were before it, in memory and
+    /// in storage. Returns the error's description, or nil.
+    private func keepingStateOnFailure(_ body: () async throws -> Void) async -> String? {
+        let shieldedBefore = shielded.snapshot()
+        let dustBefore = dust?.snapshot()
+        let recordBefore = stateFile.record
+        journal.begin()
+        do {
+            try await body()
+            journal.commit()
+            return nil
+        } catch {
+            var description = describeError(error)
+            shielded.restore(shieldedBefore)
+            if let dustBefore { dust?.restore(dustBefore) }
+            do {
+                try journal.rollback()
+            } catch let undo {
+                description += "; and storage could not be put back: \(describeError(undo))"
+            }
+            stateFile.restore(recordBefore)
+            return description
+        }
+    }
+
     private func runSync() async -> SyncReport {
         let meter = Meter()
         let log = LogLines()
         let startedAt = isoNow()
         let kind = synced ? "incremental" : "first"
-        let before = shielded.snapshot()
-        var summary: ShieldedSummary?
-        var error: String?
-        do {
-            summary = try await syncShielded(context(.shielded, meter, log), shielded)
+        var shieldedSummary: ShieldedSummary?
+        var dustSummary: DustSummary?
+        let error = await keepingStateOnFailure {
+            shieldedSummary = try await syncShielded(context(.shielded, meter, log), shielded)
+            if let dust { dustSummary = try await syncDust(context(.dust, meter, log), dust) }
             // The ledger parameters, read at each sync: how long a path stays valid, and the fee prices of the last sync.
             await meter.phase("parameters") { note in
                 do {
@@ -145,13 +179,14 @@ public final class Wallet {
                     note("not read: \(errorMessage(error))")
                 }
             }
-        } catch let e {
-            error = describeError(e)
-            summary = nil
-            shielded.restore(before)
+        }
+        // A sync that failed changed nothing: its summaries describe nothing the wallet holds.
+        if error != nil {
+            shieldedSummary = nil
+            dustSummary = nil
         }
         let report = SyncReport(startedAt: startedAt, kind: kind, scanner: scanner.name, phases: meter.phases, totals: meter.totals(),
-                                requests: meter.requests, shielded: summary, log: log.all, error: error)
+                                requests: meter.requests, shielded: shieldedSummary, dust: dustSummary, log: log.all, error: error)
         keep(report)
         return report
     }
@@ -167,16 +202,11 @@ public final class Wallet {
         let meter = Meter()
         let log = LogLines()
         let startedAt = isoNow()
-        let before = shielded.snapshot()
-        var error: String?
-        do {
+        let error = await keepingStateOnFailure {
             _ = try await UmbraWallet.readSpendPlaces(context(.shielded, meter, log), shielded)
-        } catch let e {
-            error = describeError(e)
-            shielded.restore(before)
         }
         let report = SyncReport(startedAt: startedAt, kind: "incremental", scanner: scanner.name, phases: meter.phases, totals: meter.totals(),
-                                requests: meter.requests, shielded: nil, log: log.all, error: error)
+                                requests: meter.requests, shielded: nil, dust: nil, log: log.all, error: error)
         keep(report)
         return report
     }
@@ -184,11 +214,12 @@ public final class Wallet {
     /// Drops everything this wallet stored for this server.
     public func forget() throws {
         try shielded.forget()
+        try dust?.forget()
         try stateFile.delete()
     }
 
-    /// The wallet as the screens show it.
-    public func view() throws -> WalletView {
+    /// The wallet as the screens show it; the Dust is valued at `at`, milliseconds since 1970 (now by default).
+    public func view(at: Int64 = currentMilliseconds()) throws -> WalletView {
         let s = shielded
         let coins = s.state.coins.map { c -> CoinView in
             var spentHeight: Int?, spentTransaction: Int?
@@ -203,13 +234,45 @@ public final class Wallet {
         return WalletView(
             walletId: keys.walletId(), server: server, network: network, addresses: try keys.addressesView(network: network),
             genesis: s.state.manifest?.genesis, shieldedHeight: s.state.manifest?.height, shieldedBlockTime: s.state.manifest?.blockTime,
-            entries: s.state.scanned, coins: coins, balances: s.balances(), pending: s.state.candidates.count, parameters: parameters,
-            prover: prover, node: node, tables: try tables(), held: held(), padding: options.padding.rawValue)
+            entries: s.state.scanned, coins: coins, balances: s.balances(), pending: s.state.candidates.count, dust: try dustView(at: at),
+            parameters: parameters, prover: prover, node: node, feeReady: try dust.map { try !feeChains(keys: keys, wallet: $0).isEmpty } ?? false,
+            tables: try tables(), held: held(), padding: options.padding.rawValue)
+    }
+
+    /// The Dust half as the screens show it, valued at `at` (milliseconds): each chain's last coin, what it is worth and
+    /// what an empty coin of it gains in a second.
+    private func dustView(at: Int64) throws -> DustView? {
+        guard let d = dust, let owner = keys.dustPublicKey().map({ [UInt8]($0) }) else { return nil }
+        let parameters = try d.state.manifest.map(dustParameters)
+        let now = UInt64(at / 1000)
+        var balance = "0"
+        var chains: [ChainView] = []
+        for chain in d.state.chains {
+            let parts = try firstCoinRecordParts([UInt8](chain.record))
+            var value = "0", perSecond = "0"
+            if let parameters {
+                value = try chainValue(owner: owner, chain: chain, now: now, parameters: parameters)
+                // An empty coin made now, valued a second later.
+                perSecond = try RustDust.updatedValue(ctime: now, initialValue: "0", generation: try generationInfo(owner: owner, record: [UInt8](chain.record)),
+                                                      now: now + 1, parameters: parameters)
+            }
+            balance = addDecimal(balance, value)
+            let last = chain.last
+            chains.append(ChainView(
+                index: chain.index, firstPosition: chain.first.mtIndex, position: last.mtIndex, steps: chain.steps, status: chain.status.rawValue,
+                nightValue: String(parts.nightValue), nightSpentTime: parts.spentTime.map { String($0) }, initialValue: last.initialValue,
+                ctime: isoString(milliseconds: Int64(last.ctime) * 1000), seq: Int(last.seq), nonce: decimalOfLittleEndian([UInt8](last.nonce)),
+                commitment: decimalOfLittleEndian(try RustDust.commitment(try qualified(last, owner: owner))), backingNight: last.backingNight,
+                value: value, perSecond: perSecond, commitmentPathHeight: chain.commitmentPathHeight, generationPathHeight: chain.generationPathHeight,
+                sentIn: chain.sentIn))
+        }
+        return DustView(height: d.state.manifest?.height, blockTime: d.state.manifest?.blockTime, eraFirstHeight: d.state.manifest?.eraFirstHeight,
+                        chains: chains, balance: balance, at: isoString(milliseconds: at), pending: d.state.candidates.count)
     }
 
     private func tables() throws -> [TableView] {
         var out: [TableView] = []
-        for manifest in [shielded.state.manifest].compactMap({ $0 }) {
+        for manifest in [shielded.state.manifest, dust?.state.manifest].compactMap({ $0 }) {
             for name in manifest.presentNames where manifest.servesTable(name) {
                 let entry = manifest.names[name]!
                 let records = entry.entries ?? entry.leaves
@@ -224,21 +287,110 @@ public final class Wallet {
 
     private func held() -> [(what: String, bytes: Int)] {
         let s = shielded
-        return [
+        var out = [
             ("shielded: commitments file", s.commitments.count),
             ("shielded: nullifier file", s.nullifiers.count),
             ("shielded: group roots", s.roots.count),
             ("shielded: masks", s.masks.heldBytes),
             ("shielded: group records read", s.groups.values.reduce(0) { $0 + $1.record.count }),
         ]
+        if let d = dust {
+            out += [
+                ("dust: first-coins map", d.map.count),
+                ("dust: spend entries", d.spends.heldBytes),
+                ("dust: group roots of both trees", d.roots.count + d.generationRoots.count),
+                ("dust: masks", d.masks.heldBytes),
+            ]
+        }
+        return out
     }
+}
+
+/// A chain whose last coin can pay a fee now, with what it is worth at the declared time.
+public struct FeeChain: Sendable {
+    public let chain: DustChain
+    /// Specks at `ctime`.
+    public let value: String
+    /// The declared time a fee paid with it takes: the last Dust sync's block time, seconds since 1970.
+    public let ctime: UInt64
+    public let height: Int
+}
+
+/// The chains whose last coin can pay a fee now, most valuable first: checked at the last sync, not spent by a transfer
+/// sent, both paths read at the last sync's height, and made before its block time. Ported from `feeChains` of the web
+/// wallet's `src/send/dust.ts` (the rest of that file is sending, phase 8 of the plan).
+public func feeChains(keys: WalletKeys, wallet: DustWallet) throws -> [FeeChain] {
+    guard let m = wallet.state.manifest, let owner = keys.dustPublicKey().map({ [UInt8]($0) }) else { return [] }
+    let ctime = try millisecondsOf(iso: m.blockTime)
+    let parameters = try dustParameters(m)
+    var out: [FeeChain] = []
+    for chain in wallet.state.chains {
+        if chain.status != .checked || chain.sentIn != nil { continue }
+        if chain.commitmentPath == nil || chain.generationPath == nil { continue }
+        if chain.commitmentPathHeight != m.height || chain.generationPathHeight != m.height { continue }
+        if Int64(chain.last.ctime) * 1000 > ctime { continue }
+        let value = try chainValue(owner: owner, chain: chain, now: UInt64(ctime / 1000), parameters: parameters)
+        out.append(FeeChain(chain: chain, value: value, ctime: UInt64(ctime / 1000), height: m.height))
+    }
+    return out.sorted { compareDecimal($0.value, $1.value) > 0 }
 }
 
 /// The time now as `toISOString` writes it: `2026-11-30T12:34:56.789Z`.
 func isoNow() -> String {
+    isoString(milliseconds: currentMilliseconds())
+}
+
+/// Milliseconds since 1970 now, as JavaScript's `Date.now()`.
+public func currentMilliseconds() -> Int64 {
+    var t = timespec()
+    clock_gettime(CLOCK_REALTIME, &t)
+    return Int64(t.tv_sec) * 1000 + Int64(t.tv_nsec) / 1_000_000
+}
+
+/// A time in milliseconds since 1970 as `toISOString` writes it: `2026-11-30T12:34:56.789Z`.
+public func isoString(milliseconds: Int64) -> String {
+    var seconds = time_t(milliseconds >= 0 ? milliseconds / 1000 : (milliseconds - 999) / 1000)
+    let ms = Int(milliseconds - Int64(seconds) * 1000)
+    var parts = tm()
+    gmtime_r(&seconds, &parts)
+    return String(format: "%04d-%02d-%02dT%02d:%02d:%02d.%03dZ", Int(parts.tm_year) + 1900, Int(parts.tm_mon) + 1, Int(parts.tm_mday),
+                  Int(parts.tm_hour), Int(parts.tm_min), Int(parts.tm_sec), ms)
+}
+
+/// Milliseconds since 1970 of a time as `Date.parse` reads `2026-12-01T01:42:30Z` or `2026-12-01T01:42:30.123Z`.
+public func millisecondsOf(iso text: String) throws -> Int64 {
     let formatter = ISO8601DateFormatter()
-    formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-    return formatter.string(from: Date())
+    formatter.formatOptions = text.contains(".") ? [.withInternetDateTime, .withFractionalSeconds] : [.withInternetDateTime]
+    guard let date = formatter.date(from: text) else { throw WalletError("not a time: \(text)") }
+    return Int64((date.timeIntervalSince1970 * 1000).rounded())
+}
+
+/// A non-negative integer of little-endian bytes in decimal, as JavaScript's `bigint.toString()`.
+public func decimalOfLittleEndian(_ bytes: [UInt8]) -> String {
+    var number = Array(bytes.reversed().drop { $0 == 0 })
+    if number.isEmpty { return "0" }
+    var digits: [UInt8] = []
+    while !number.isEmpty {
+        var remainder = 0
+        var next: [UInt8] = []
+        next.reserveCapacity(number.count)
+        for byte in number {
+            let value = remainder * 256 + Int(byte)
+            let q = value / 10
+            remainder = value % 10
+            if !next.isEmpty || q > 0 { next.append(UInt8(q)) }
+        }
+        digits.append(UInt8(48 + remainder))
+        number = next
+    }
+    return String(decoding: digits.reversed(), as: UTF8.self)
+}
+
+/// Compares two non-negative decimal integers: negative, zero or positive.
+func compareDecimal(_ a: String, _ b: String) -> Int {
+    let x = a.drop { $0 == "0" }, y = b.drop { $0 == "0" }
+    if x.count != y.count { return x.count < y.count ? -1 : 1 }
+    return x == y ? 0 : (x < y ? -1 : 1)
 }
 
 /// A JSON value as JavaScript's `String(value)` writes it in a template.

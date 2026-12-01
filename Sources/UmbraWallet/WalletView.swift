@@ -1,7 +1,8 @@
 // The wallet as the screens draw it (`WalletView` of the web wallet's `src/wallet.ts`), and a sync's report, as JSON in
 // the web wallet's shape: the keys in the order its objects are built, absent fields left out, values above 2^53 as
 // decimal strings. `umbra-sync --out` writes `{ view, reports }` with these, as `scripts/headless-sync.ts --out` does.
-// Until phase 4 of the plan the Dust part is null; until phase 6 `following` and `socket` are null.
+// The Dust part is null for a wallet with no Dust half; until phase 6 of the plan `following` and `socket` are null, and
+// until phase 8 `send.prepared` is null and `send.sent` empty.
 
 import Foundation
 import UmbraClient
@@ -37,6 +38,52 @@ public struct TableView: Sendable {
     public let answerBytes: Int
 }
 
+/// One Dust chain as the screens show it: where it stands, its Night, its last coin (the ledger's `QualifiedDustOutput`
+/// fields and its commitment), and what it is worth at the view's time.
+public struct ChainView: Sendable {
+    public let index: Int
+    public let firstPosition: Int
+    public let position: Int
+    public let steps: Int
+    public let status: String
+    /// Stars, decimal.
+    public let nightValue: String
+    /// Seconds since 1970, decimal; nil while the Night is unspent.
+    public let nightSpentTime: String?
+    /// Specks, decimal.
+    public let initialValue: String
+    /// As `toISOString` writes it.
+    public let ctime: String
+    public let seq: Int
+    /// A field element in decimal, as the web wallet writes a `bigint`.
+    public let nonce: String
+    /// A field element in decimal.
+    public let commitment: String
+    /// The Night output's initial nonce, hex.
+    public let backingNight: String
+    /// What the chain's last coin is worth at the view's time, in specks.
+    public let value: String
+    /// What a coin of this chain below its cap gains in a second, in specks: the ledger's own figure; 0 once its Night is
+    /// spent.
+    public let perSecond: String
+    public let commitmentPathHeight: Int?
+    public let generationPathHeight: Int?
+    public let sentIn: String?
+}
+
+/// The Dust half as the screens show it.
+public struct DustView: Sendable {
+    public let height: Int?
+    public let blockTime: String?
+    public let eraFirstHeight: Int?
+    public let chains: [ChainView]
+    /// Specks, decimal: the chains' values at `at`.
+    public let balance: String
+    /// The time the chains are valued at, as `toISOString` writes it.
+    public let at: String
+    public let pending: Int
+}
+
 /// The wallet as the screens show it.
 public struct WalletView: Sendable {
     public let walletId: String
@@ -50,9 +97,12 @@ public struct WalletView: Sendable {
     public let coins: [CoinView]
     public let balances: [(type: String, value: String)]
     public let pending: Int
+    public let dust: DustView?
     public let parameters: JSONValue?
     public let prover: String?
     public let node: String?
+    /// Whether a Dust coin can pay a fee now, from the last sync's paths.
+    public let feeReady: Bool
     public let tables: [TableView]
     public let held: [(what: String, bytes: Int)]
     public let padding: String
@@ -77,6 +127,28 @@ extension CoinView {
     }
 }
 
+extension ChainView {
+    public var json: JSONValue {
+        var m: [(String, JSONValue)] = [
+            ("index", n(index)), ("firstPosition", n(firstPosition)), ("position", n(position)), ("steps", n(steps)), ("status", s(status)),
+            ("nightValue", s(nightValue)), ("nightSpentTime", orNull(nightSpentTime)), ("initialValue", s(initialValue)), ("ctime", s(ctime)),
+            ("seq", n(seq)), ("nonce", s(nonce)), ("commitment", s(commitment)), ("backingNight", s(backingNight)), ("value", s(value)),
+            ("perSecond", s(perSecond)),
+        ]
+        if let commitmentPathHeight { m.append(("commitmentPathHeight", n(commitmentPathHeight))) }
+        if let generationPathHeight { m.append(("generationPathHeight", n(generationPathHeight))) }
+        if let sentIn { m.append(("sentIn", s(sentIn))) }
+        return .object(m)
+    }
+}
+
+extension DustView {
+    public var json: JSONValue {
+        .object([("height", orNull(height)), ("blockTime", orNull(blockTime)), ("eraFirstHeight", orNull(eraFirstHeight)),
+                 ("chains", .array(chains.map(\.json))), ("balance", s(balance)), ("at", s(at)), ("pending", n(pending))])
+    }
+}
+
 extension TableView {
     public var json: JSONValue {
         .object([("module", s(module)), ("name", s(name)), ("records", orNull(records)), ("tables", n(tables)), ("rows", n(rows)), ("cols", n(cols)),
@@ -96,9 +168,9 @@ extension WalletView {
                 ("balances", .array(balances.map { .object([("type", s($0.type)), ("value", s($0.value))]) })),
                 ("pending", n(pending)),
             ])),
-            ("dust", .null),
+            ("dust", dust?.json ?? .null),
             ("parameters", parameters ?? .null),
-            ("send", .object([("prover", orNull(prover)), ("node", orNull(node)), ("prepared", .null), ("sent", .array([])), ("feeReady", .bool(false))])),
+            ("send", .object([("prover", orNull(prover)), ("node", orNull(node)), ("prepared", .null), ("sent", .array([])), ("feeReady", .bool(feeReady))])),
             ("tables", .array(tables.map(\.json))),
             ("held", .array(held.map { .object([("what", s($0.what)), ("bytes", n($0.bytes))]) })),
             ("padding", s(padding)),
@@ -139,11 +211,20 @@ extension ShieldedSummary {
     }
 }
 
+extension DustSummary {
+    public var json: JSONValue {
+        .object([("height", n(height)), ("blockTime", s(blockTime)), ("eraFirstHeight", n(eraFirstHeight)), ("firstCoins", n(firstCoins)),
+                 ("spends", n(spends)), ("leaves", n(leaves)), ("newCandidates", n(newCandidates)), ("newChains", n(newChains)), ("moved", n(moved)),
+                 ("pending", n(pending)), ("first", .bool(first))])
+    }
+}
+
 extension SyncReport {
     public var json: JSONValue {
         var m: [(String, JSONValue)] = [("startedAt", s(startedAt)), ("kind", s(kind)), ("scanner", s(scanner)), ("phases", .array(phases.map(\.json))),
                                         ("totals", totals.json), ("requests", .array(requests.map(\.json)))]
         if let shielded { m.append(("shielded", shielded.json)) }
+        if let dust { m.append(("dust", dust.json)) }
         m.append(("log", .array(log.map(s))))
         if let error { m.append(("error", s(error))) }
         return .object(m)

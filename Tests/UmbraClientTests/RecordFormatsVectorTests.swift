@@ -3,7 +3,7 @@
 // ranges a returning wallet reads, the file and its index, and a wallet's walk (`dust-spends/`), and the first coins'
 // map entries, records, change log and rows (`first-coins/`). Asserted as far as the formats go: what the ledger
 // computes from them (a coin's nonce, commitment and generation leaf, a Dust nullifier, which candidate the commitment
-// check keeps) is phase 4's, and the plan lists it under task 2.4.
+// check keeps) is asserted with the Rust library in `Tests/UmbraWalletTests/DustTests.swift`.
 
 import UmbraClient
 import XCTest

@@ -154,17 +154,20 @@ public final class ShieldedWallet {
         return m
     }
 
-    /// What it held, to go back to after a sync that failed.
+    /// What it held, to go back to after a sync that failed; with what its files held as last written, since storage
+    /// goes back too (`SyncJournal`).
     struct Snapshot {
         let state: ShieldedState
         let commitments: [UInt8], nullifiers: [UInt8], roots: [UInt8]
         let masks: MaskStore
         let groups: [Int: GroupRecord]
         let memo: UpperMemo?
+        let written: [String: Int]
     }
 
     func snapshot() -> Snapshot {
-        Snapshot(state: state, commitments: commitments, nullifiers: nullifiers, roots: roots, masks: masks, groups: groups, memo: memoHeld)
+        Snapshot(state: state, commitments: commitments, nullifiers: nullifiers, roots: roots, masks: masks, groups: groups, memo: memoHeld,
+                 written: written)
     }
 
     func restore(_ s: Snapshot) {
@@ -175,6 +178,7 @@ public final class ShieldedWallet {
         masks = s.masks
         groups = s.groups
         memoHeld = s.memo
+        written = s.written
     }
 
     /// Reads what an earlier session stored.

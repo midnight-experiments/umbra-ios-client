@@ -8,6 +8,12 @@
 // What following new heights changes (a frame, a sync the follower asked for) reaches the screens through the model's
 // `onChange`; of the states that arrive, the latest made is kept. The WebSocket closes when the app leaves the
 // foreground and opens again, after a sync, when it returns.
+//
+// The scan on the GPU (`MetalScan`) is made here, once: its kernels are compiled at launch off the main thread when
+// Config chooses Metal, and it is told whether the app is in the foreground (iOS refuses GPU work from the background;
+// a scan asked for then runs on the CPU's cores). In Debug builds the UI tests' launch arguments can take the Metal
+// device away (`-UmbraMetalTest no-device`) or give the known scan other matches (`-UmbraMetalTest check-fails`), to see
+// the fallbacks on the screens.
 
 import Foundation
 import SwiftUI
@@ -75,6 +81,10 @@ final class AppModel: ObservableObject {
     @Published private(set) var launched = false
 
     private let model: WalletModel
+    /// The scan on the GPU, with its fallback; made once a launch.
+    let metal: MetalScan
+    /// Whether the app is in the foreground, as the scan asks it from the wallet's thread.
+    private let foreground = ForegroundFlag()
     private var lastSync = Date.distantPast
     private var refresher: Timer?
     /// The interval of the following the app closed when it left the foreground: on return, a sync, then the socket.
@@ -91,8 +101,13 @@ final class AppModel: ObservableObject {
         let loaded = AppConfig.load()
         config = loaded
         draft = loaded
-        model = WalletModel(fixture: fixture)
+        metal = Self.makeMetalScan(foreground)
+        model = WalletModel(fixture: fixture, metal: metal)
         let model = self.model
+        if loaded.scanner == "metal" {
+            let metal = self.metal
+            Task.detached(priority: .userInitiated) { await metal.prepare() }
+        }
         Task {
             // What following changes reaches the screens: a state is taken when it is later than the one shown.
             await model.onChange { [weak self] next in
@@ -110,6 +125,31 @@ final class AppModel: ObservableObject {
         }
         if let shown = state, shown.version > next.version { return }
         state = next
+    }
+
+    /// The scan on the GPU, told of the foreground by `flag`; in Debug builds, as the UI tests' launch arguments ask.
+    private static func makeMetalScan(_ flag: ForegroundFlag) -> MetalScan {
+        let foreground: @Sendable () -> Bool = { flag.value }
+        #if DEBUG
+        let arguments = ProcessInfo.processInfo.arguments
+        if let i = arguments.firstIndex(of: "-UmbraMetalTest"), i + 1 < arguments.count {
+            switch arguments[i + 1] {
+            case "no-device":
+                return MetalScan(device: nil, foreground: foreground)
+            case "check-fails":
+                let known = KnownScan.fixtureChain
+                return MetalScan(known: KnownScan(file: known.file, secret: known.secret, matches: Array(known.matches.dropLast())), foreground: foreground)
+            default:
+                break
+            }
+        }
+        #endif
+        return MetalScan(foreground: foreground)
+    }
+
+    /// The scene's phase: the scan uses the GPU only while the app is in the foreground (active or inactive).
+    func sceneChanged(foreground inForeground: Bool) {
+        foreground.value = inForeground
     }
 
     #if DEBUG
@@ -172,7 +212,7 @@ final class AppModel: ObservableObject {
     /// configuration says so.
     private func openWallet(_ secret: String, keep: Bool) async {
         let c = config
-        guard await run("Deriving the keys…", .open(server: c.serverTrimmed, secret: secret, options: c.walletOptions, persist: c.persist)),
+        guard await run("Deriving the keys…", .open(server: c.serverTrimmed, secret: secret, options: c.walletOptions, persist: c.persist, scanner: c.scanner)),
               state != nil else { return }
         if keep {
             do {
@@ -340,7 +380,8 @@ final class AppModel: ObservableObject {
             return
         }
         let c = config
-        guard await run("Applying the configuration…", .configure(server: c.serverTrimmed, options: c.walletOptions, persist: c.persist)) else { return }
+        guard await run("Applying the configuration…", .configure(server: c.serverTrimmed, options: c.walletOptions, persist: c.persist, scanner: c.scanner))
+        else { return }
         guard await run("Syncing…", .sync) else { return }
         await run("", c.follow ? .follow(everyHeights: c.every) : .unfollow)
         notice = "Saved and synced."
@@ -430,5 +471,17 @@ func message(_ error: Error) -> String {
     case let e as AddressTests.Failure: return e.description
     case let PsError.Failed(reason): return "Error: \(reason)"
     default: return describeError(error)
+    }
+}
+
+/// Whether the app is in the foreground: written by the scene's changes on the main thread, read by the scan on the
+/// wallet's.
+final class ForegroundFlag: @unchecked Sendable {
+    private let lock = NSLock()
+    private var stored = true
+
+    var value: Bool {
+        get { lock.withLock { stored } }
+        set { lock.withLock { stored = newValue } }
     }
 }

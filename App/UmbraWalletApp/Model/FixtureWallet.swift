@@ -111,7 +111,7 @@ final class FixtureWallet: OpenWallet {
                           log: ["Fixture wallet of the UI tests: these figures are made up, and no request was sent."], error: nil)
     }
 
-    func currentState(version: Int) throws -> WalletState {
+    func currentState(version: Int, scanSetup: String?) throws -> WalletState {
         let coins = self.coins
         var balances: [(type: String, value: String)] = []
         for c in coins where !c.spent {
@@ -145,11 +145,11 @@ final class FixtureWallet: OpenWallet {
             held: [("shielded: commitments file", synced ? 2_739_528 : 0), ("dust: spend entries", synced ? 7_128_000 : 0)],
             padding: options.sync.padding.rawValue)
         guard following, synced else {
-            return WalletState(view: view, reports: reports, synced: synced, scanner: "cpu (fixture)", scanMeasurements: measurements,
+            return WalletState(view: view, reports: reports, synced: synced, scanner: "cpu (fixture)", scanSetup: nil, scanMeasurements: measurements,
                                version: version)
         }
-        return WalletState(view: followingView(view), reports: reports, synced: synced, scanner: "cpu (fixture)", scanMeasurements: measurements,
-                           version: version)
+        return WalletState(view: followingView(view), reports: reports, synced: synced, scanner: "cpu (fixture)", scanSetup: nil,
+                           scanMeasurements: measurements, version: version)
     }
 
     /// The view with a made-up following: connected, a sync every 5 heights, 2 heights received since the last, and one
@@ -203,7 +203,7 @@ final class FixtureWallet: OpenWallet {
         forgotten = true
     }
 
-    func moved(server: String, options: WalletOptions, storage: Storage) throws -> OpenWallet {
+    func moved(server: String, options: WalletOptions, storage: Storage, scanner: UmbraWallet.Scanner) throws -> OpenWallet {
         let moved = try FixtureWallet(server: server, options: options)
         moved.reports = reports
         return moved

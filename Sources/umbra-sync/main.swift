@@ -3,12 +3,16 @@
 //
 //   umbra-sync [--server URL] [--env NAME] [--syncs N] [--history] [--out FILE] [--genesis HEX|any]
 //              [--start-date YYYY-MM-DD] [--calls N] [--padding full|pad8|pad4|pow2|none] [--short] [--no-dust]
-//              [--storage DIR] [--scan-threads N] [--at TIME]
+//              [--storage DIR] [--scan metal|cpu] [--scan-threads N] [--at TIME]
 //
 // The mnemonic is read from the environment variable `--env` names (PSS_MNEMONIC_A by default) and handed to the
 // Rust library in memory: it is never printed or written. The wallet's storage is in memory, so each run starts from
 // nothing, unless `--storage` names a folder (files and one property list, nothing secret), from which a second run
 // syncs incrementally. A wallet opened from a mnemonic syncs Dust unless `--no-dust` is given.
+//
+// `--scan` (not in `headless-sync.ts`) is where the commitments file is scanned: `metal` (the default, as the app's) on
+// the Mac's GPU after its known scan passed, with the CPU's threads when it cannot be used (the reason is printed and
+// the report names the scan that ran); `cpu` on the CPU's threads only. `--scan-threads` sets those threads.
 //
 // `--at` (not in `headless-sync.ts`) is the time the view values the Dust at, as `2026-12-01T01:42:30.123Z` or
 // milliseconds since 1970; by default the time the view is made, as there. Two readings given the same time compare
@@ -33,6 +37,7 @@ struct Options {
     var calls = 4
     var noDust = false
     var storage: String?
+    var scan = "metal"
     var scanThreads: Int?
     var at: String?
 }
@@ -70,6 +75,9 @@ func parse(_ arguments: [String]) -> Options {
         case "--calls": o.calls = number(a)
         case "--no-dust": o.noDust = true
         case "--storage": o.storage = value(a)
+        case "--scan":
+            o.scan = value(a)
+            if o.scan != "metal" && o.scan != "cpu" { fail("--scan is metal or cpu") }
         case "--scan-threads": o.scanThreads = number(a)
         case "--at": o.at = value(a)
         default: fail("unknown option \(a)")
@@ -132,11 +140,18 @@ func run() async -> Int32 {
     }
     if let padding = options.padding { walletOptions.sync.padding = Padding(rawValue: padding)! } else if options.short { walletOptions.sync.padding = .none }
     walletOptions.sync.maxCalls = options.calls
+    let cpu = CoreScanner(threads: options.scanThreads)
+    var scanner: UmbraWallet.Scanner = cpu
+    if options.scan == "metal" {
+        let metal = MetalScan(cpu: cpu)
+        let setup = await metal.prepare()
+        FileHandle.standardOutput.write(Data("scan: \(setup.text)\n".utf8))
+        scanner = metal
+    }
     let wallet: Wallet
     do {
         let storage: Storage = try options.storage.map { try FileStorage(root: URL(fileURLWithPath: $0, isDirectory: true)) } ?? MemoryStorage()
-        wallet = try Wallet.open(server: options.server, secret: secret, options: walletOptions, storage: storage,
-                                 scanner: CoreScanner(threads: options.scanThreads))
+        wallet = try Wallet.open(server: options.server, secret: secret, options: walletOptions, storage: storage, scanner: scanner)
     } catch {
         fail("the wallet did not open: \(describeError(error))")
     }

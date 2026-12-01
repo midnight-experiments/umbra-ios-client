@@ -1,7 +1,8 @@
 // The scan of the commitments file on the device's cores: the entries cut into pieces, each tested by the Rust library's
 // `scan` (the scan kernel built natively, one thread) on a thread of its own, every piece whatever the others found. The
 // result is the same as one thread's. Ported from the web wallet's `src/scan/pool.ts` and `src/platform/node.ts`, whose
-// Web Workers and worker threads are threads here.
+// Web Workers and worker threads are threads here. The scan on the GPU, with this one as its fallback, is
+// `MetalScan.swift`.
 
 import Foundation
 import PsClient
@@ -9,9 +10,18 @@ import UmbraClient
 
 /// A pass over entries of `file/commitments`: the indexes, relative to the entries given, that match the wallet's pad 0.
 public protocol Scanner: Sendable {
-    /// How it scans, for the report: `cpu (8 threads)`.
+    /// How it scans, for the report: `cpu (8 threads)`; for a scanner with a fallback, how the last scan ran.
     var name: String { get }
     func scan(_ entries: ArraySlice<UInt8>, keys: WalletKeys, progress: (@Sendable (Int, Int) -> Void)?) async throws -> [Int]
+    /// How the scanner was set up, for the screens (a GPU's kernels compiled and checked); nil when there is nothing to say.
+    var setup: String? { get }
+    /// The scanners a measurement of the scan times (the web wallet's `platform.scanners`): by default this one.
+    func measured() async -> [Scanner]
+}
+
+extension Scanner {
+    public var setup: String? { nil }
+    public func measured() async -> [Scanner] { [self] }
 }
 
 /// The scan on the CPU's cores.

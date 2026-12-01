@@ -2,7 +2,8 @@
 // Midnight mark, the app's name and the network, and the sync's status; Receive and Send at the foot while a wallet is
 // open, and their sheets. While the app is not active (the app switcher, the background) a plain cover hides the
 // screen, so the system's snapshot of it never holds a wallet's words. Leaving the foreground closes the WebSocket of
-// the following; coming back syncs, then opens it again (`AppModel.enteredBackground`, `becameActive`).
+// the following; coming back syncs, then opens it again (`AppModel.enteredBackground`, `becameActive`). The scan is told
+// of the background too: it does not use the GPU there.
 
 import SwiftUI
 import UmbraWallet
@@ -34,6 +35,7 @@ struct RootView: View {
             if scenePhase != .active { PrivacyCover() }
         }
         .onChange(of: scenePhase) { phase in
+            model.sceneChanged(foreground: phase != .background)
             if phase == .active {
                 model.startRefreshing()
                 Task { await model.becameActive() }

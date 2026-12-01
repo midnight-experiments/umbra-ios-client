@@ -153,9 +153,10 @@ extension UmbraWalletAppUITests {
         waitForSynced(app)
     }
 
-    /// The header of the last sync on Details ("Last first sync, 1.37 s", with "failed: …" beside it after a failure).
+    /// The header of the last sync on Details ("Last first sync, 1.37 s", with "failed: …" beside it after a failure); not
+    /// the scan's line "Last scan: …" further down.
     func lastSyncHeader(_ app: XCUIApplication) -> XCUIElement {
-        app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Last '")).firstMatch
+        app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Last ' AND NOT (label BEGINSWITH 'Last scan')")).firstMatch
     }
 
     /// The text under the last sync on Details: its requests, bytes, PIR calls and padding.

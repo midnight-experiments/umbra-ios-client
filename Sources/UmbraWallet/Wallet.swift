@@ -265,16 +265,18 @@ public final class Wallet {
     public private(set) var scanMeasurements: [ScanMeasurement] = []
 
     /// Times the scan on this device: the commitments file held, repeated to each size, with the wallet's own key.
-    /// Nothing is sent. The CPU's threads are timed up to 100,000 entries, as the web wallet's (which also times
-    /// WebGPU beyond them; this wallet scans on the CPU only). Ported from `measureScan` of the web wallet's
-    /// `src/wallet.ts`.
+    /// Nothing is sent. Each scanner the wallet's scanner names is timed (the Metal scan alone, when it is used here,
+    /// and the CPU's threads); the CPU's threads up to 100,000 entries, as the web wallet's, which times WebGPU beyond
+    /// them. Ported from `measureScan` of the web wallet's `src/wallet.ts`.
     @discardableResult
     public func measureScan(sizes: [Int] = [75_000, 250_000, 1_000_000]) async throws -> [ScanMeasurement] {
         let file = shielded.commitments
         if file.isEmpty { throw WalletError("no commitments file is held yet: sync first") }
         var out: [ScanMeasurement] = []
+        let scanners = await scanner.measured()
         for size in sizes {
-            if scanner.name.hasPrefix("cpu") && size > 100_000 { continue }
+            let timed = scanners.filter { !($0.name.hasPrefix("cpu") && size > 100_000) }
+            if timed.isEmpty { continue }
             var entries = [UInt8](repeating: 0, count: size * commitmentEntryBytes)
             var at = 0
             while at < entries.count {
@@ -282,11 +284,13 @@ public final class Wallet {
                 entries.replaceSubrange(at..<(at + count), with: file[0..<count])
                 at += count
             }
-            let started = monotonicMilliseconds()
-            let hits = try await scanner.scan(entries[...], keys: keys, progress: nil)
-            let ms = monotonicMilliseconds() - started
-            out.append(ScanMeasurement(scanner: scanner.name, entries: size, ms: ms, microsecondsPerEntry: ms * 1000 / Double(size),
-                                       matches: hits.count))
+            for scanner in timed {
+                let started = monotonicMilliseconds()
+                let hits = try await scanner.scan(entries[...], keys: keys, progress: nil)
+                let ms = monotonicMilliseconds() - started
+                out.append(ScanMeasurement(scanner: scanner.name, entries: size, ms: ms, microsecondsPerEntry: ms * 1000 / Double(size),
+                                           matches: hits.count))
+            }
         }
         scanMeasurements = out
         return out

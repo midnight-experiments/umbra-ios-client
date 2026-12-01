@@ -24,13 +24,15 @@ package.targets.append(contentsOf: [
 ])
 
 // UmbraWallet: the wallet over UmbraClient and the Rust library (keys, HTTP and its meter, the PIR reader and its
-// padding, storage, the scan over the CPU's cores, the shielded sync, the wallet and its view), ported from the web
-// wallet's `src/`; `umbra-sync`, the macOS command line that syncs one wallet and writes its reading as JSON; and the
-// wallet's tests (the web wallet's tests ported case for case, and the vectors that need the ledger's tree hash).
+// padding, storage, the scan over the CPU's cores and on the GPU through Metal, the shielded sync, the wallet and its
+// view), ported from the web wallet's `src/`; `umbra-sync`, the macOS command line that syncs one wallet and writes its
+// reading as JSON; and the wallet's tests (the web wallet's tests ported case for case, and the vectors that need the
+// ledger's tree hash). The Metal kernels' source is a resource, copied as it is and compiled at run time (`MetalScan`):
+// named `.msl`, no build step compiles it.
 package.products.append(.library(name: "UmbraWallet", targets: ["UmbraWallet"]))
 package.products.append(.executable(name: "umbra-sync", targets: ["umbra-sync"]))
 package.targets.append(contentsOf: [
-    .target(name: "UmbraWallet", dependencies: ["UmbraClient", "PsClient"]),
+    .target(name: "UmbraWallet", dependencies: ["UmbraClient", "PsClient"], resources: [.copy("Metal/PssScanW32.msl")]),
     .executableTarget(name: "umbra-sync", dependencies: ["UmbraWallet", "UmbraClient", "PsClient"]),
     .testTarget(name: "UmbraWalletTests", dependencies: ["UmbraWallet", "UmbraClient", "PsClient"]),
 ])

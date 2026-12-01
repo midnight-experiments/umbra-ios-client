@@ -3,8 +3,8 @@
 // start date, the padding of the PIR calls, keeping synced data, the following of new heights and its interval; Save
 // (and sync, with a wallet open) and Defaults; and for an open wallet, Remove key and Forget synced data.
 //
-// What is typed is kept while the screen is left, and applied only by Save. The web wallet's choice of scanner (WebGPU
-// or the CPU) has no counterpart: this app scans on the CPU's cores.
+// What is typed is kept while the screen is left, and applied only by Save. The scan of the commitments file is chosen
+// here, as the web wallet's choice between WebGPU and the CPU's threads: Metal (the CPU's cores without it) or the CPU.
 
 import SwiftUI
 import UmbraWallet
@@ -115,6 +115,15 @@ struct ConfigScreen: View {
                 DatePicker("Start date (UTC)", selection: startDateBinding, in: ...Date(), displayedComponents: .date)
                     .environment(\.timeZone, TimeZone(identifier: "UTC")!)
             }
+            VStack(alignment: .leading, spacing: 6) {
+                Picker("Scan of the commitments file", selection: $model.draft.scanner) {
+                    ForEach(scannerTexts, id: \.key) { s in Text(s.label).tag(s.key) }
+                }
+                .accessibilityIdentifier("scanner-picker")
+                Text(scannerTexts.first { $0.key == model.draft.scanner }?.text ?? "").font(.footnote).fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("scanner-text")
+            }
+            .padding(.vertical, 4)
             VStack(alignment: .leading, spacing: 6) {
                 Picker("Padding of the PIR calls", selection: $model.draft.padding) {
                     ForEach(paddingTexts, id: \.padding) { p in Text(p.padding.rawValue).tag(p.padding.rawValue) }

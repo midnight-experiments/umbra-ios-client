@@ -7,6 +7,9 @@
 // (`configure`) reuses the keys the wallet holds. What a sync stores goes to Application Support (`FileStorage`), or to
 // memory when the configuration keeps nothing.
 //
+// The scan: the model holds the app's one `MetalScan` (its kernels compiled once a launch) and gives each wallet it opens
+// either that scan, which falls back to the CPU's cores, or the CPU's cores alone, as Config chooses.
+//
 // Following new heights: `follow` starts the wallet's `Follow` and its socket's loop on this actor, so the frames and
 // the requests take the wallet in turn. The syncs the follower asks for (when the subscription is taken, and every N
 // heights) join the line of requests; the follower is told of every sync, and holds the frames that arrive during it,
@@ -18,11 +21,11 @@ import Foundation
 import UmbraWallet
 
 /// A request to the model: the web wallet's worker's, without the scan's ports (the scan's threads are the wallet's
-/// own) and without sending (phase 8).
+/// own) and without sending (phase 8). `scanner` is Config's choice: `metal` or `cpu`.
 enum WalletRequest: Sendable {
-    case open(server: String, secret: String, options: WalletOptions, persist: Bool)
+    case open(server: String, secret: String, options: WalletOptions, persist: Bool, scanner: String)
     /// Moves the open wallet to another server or other options, with the keys it holds: no secret is given again.
-    case configure(server: String, options: WalletOptions, persist: Bool)
+    case configure(server: String, options: WalletOptions, persist: Bool, scanner: String)
     case sync
     case history
     case measureScan
@@ -39,6 +42,8 @@ struct WalletState: Sendable {
     let reports: [SyncReport]
     let synced: Bool
     let scanner: String
+    /// How the Metal scan was prepared at this launch, or why it is not used.
+    let scanSetup: String?
     let scanMeasurements: [ScanMeasurement]
     /// Rises with every state the model makes: the screens keep the latest, whatever order they arrive in.
     let version: Int
@@ -46,24 +51,25 @@ struct WalletState: Sendable {
     /// The same state with the following's status and the socket's record of a later moment.
     func with(following: FollowingStatus?, socket: SocketView?, version: Int) -> WalletState {
         WalletState(view: view.with(following: following, socket: socket), reports: reports, synced: synced, scanner: scanner,
-                    scanMeasurements: scanMeasurements, version: version)
+                    scanSetup: scanSetup, scanMeasurements: scanMeasurements, version: version)
     }
 }
 
 /// An open wallet as the model drives it: the live `Wallet`, or the fixture of the UI tests (which does not follow).
 protocol OpenWallet: AnyObject {
-    func currentState(version: Int) throws -> WalletState
+    func currentState(version: Int, scanSetup: String?) throws -> WalletState
     func syncNow(progress: (@Sendable ([PhaseCost]) -> Void)?) async -> SyncReport
     func readSpends() async -> SyncReport
     func timeScan() async throws
     func forgetData() throws
-    /// The same keys against another server or with other options.
-    func moved(server: String, options: WalletOptions, storage: Storage) throws -> OpenWallet
+    /// The same keys against another server, with other options or another scan.
+    func moved(server: String, options: WalletOptions, storage: Storage, scanner: UmbraWallet.Scanner) throws -> OpenWallet
 }
 
 extension Wallet: OpenWallet {
-    func currentState(version: Int) throws -> WalletState {
-        WalletState(view: try view(), reports: reports, synced: synced, scanner: scanner.name, scanMeasurements: scanMeasurements, version: version)
+    func currentState(version: Int, scanSetup: String?) throws -> WalletState {
+        WalletState(view: try view(), reports: reports, synced: synced, scanner: scanner.name, scanSetup: scanSetup, scanMeasurements: scanMeasurements,
+                    version: version)
     }
 
     func syncNow(progress: (@Sendable ([PhaseCost]) -> Void)?) async -> SyncReport { await sync(progress: progress) }
@@ -74,8 +80,8 @@ extension Wallet: OpenWallet {
 
     func forgetData() throws { try forget() }
 
-    func moved(server: String, options: WalletOptions, storage: Storage) throws -> OpenWallet {
-        try Wallet.withKeys(server: server, keys: keys, options: options, storage: storage)
+    func moved(server: String, options: WalletOptions, storage: Storage, scanner: UmbraWallet.Scanner) throws -> OpenWallet {
+        try Wallet.withKeys(server: server, keys: keys, options: options, storage: storage, scanner: scanner)
     }
 }
 
@@ -111,9 +117,16 @@ actor WalletModel {
     private var syncRunning = false
     private var followSyncQueued = false
     private var changed: (@Sendable (WalletState) -> Void)?
+    /// The scan on the GPU, with the CPU's cores as its fallback; its `cpu` alone when Config chooses the CPU.
+    let metal: MetalScan
 
-    init(fixture: Bool = false) {
+    init(fixture: Bool = false, metal: MetalScan) {
         self.fixture = fixture
+        self.metal = metal
+    }
+
+    private func scanner(_ choice: String) -> UmbraWallet.Scanner {
+        choice == "cpu" ? metal.cpu : metal
     }
 
     /// Where the screens are told of what following changes: a frame, a sync the follower asked for.
@@ -144,7 +157,7 @@ actor WalletModel {
     private func state() throws -> WalletState {
         guard let wallet else { throw ModelError(description: "no wallet is open") }
         version += 1
-        let next = try wallet.currentState(version: version)
+        let next = try wallet.currentState(version: version, scanSetup: metal.setup)
         last = next
         return next
     }
@@ -156,7 +169,7 @@ actor WalletModel {
 
     private func run(_ request: WalletRequest, phases: (@Sendable ([PhaseCost]) -> Void)?) async throws -> WalletState? {
         switch request {
-        case let .open(server, secret, options, persist):
+        case let .open(server, secret, options, persist, choice):
             stopFollowing()
             wallet = nil
             // Refused before anything is derived (the Rust library checks it again before it derives).
@@ -167,12 +180,12 @@ actor WalletModel {
                 return try state()
             }
             #endif
-            wallet = try Wallet.open(server: server, secret: secret, options: options, storage: try storage(persist: persist))
+            wallet = try Wallet.open(server: server, secret: secret, options: options, storage: try storage(persist: persist), scanner: scanner(choice))
             return try state()
-        case let .configure(server, options, persist):
+        case let .configure(server, options, persist, choice):
             guard let open = wallet else { throw ModelError(description: "no wallet is open") }
             stopFollowing()
-            wallet = try open.moved(server: server, options: options, storage: try storage(persist: persist))
+            wallet = try open.moved(server: server, options: options, storage: try storage(persist: persist), scanner: scanner(choice))
             return try state()
         case .sync:
             try await sync(progress: phases)

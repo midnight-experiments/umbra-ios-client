@@ -1,5 +1,6 @@
-// What the Config screen holds: the three addresses, the network and the genesis expected, the start date, the padding
-// of the PIR calls, whether synced data is kept on the device, and the following of new heights. Nothing of it is
+// What the Config screen holds: the three addresses, the network and the genesis expected, the start date, the scan of
+// the commitments file (Metal or the CPU), the padding of the PIR calls, whether synced data is kept on the device, and
+// the following of new heights. Nothing of it is
 // secret; it is kept in the app's user defaults as one JSON value, as the web wallet keeps its configuration in the
 // browser's local storage (`src/ui/main.ts`, `loadConfig`).
 //
@@ -31,6 +32,13 @@ let paddingTexts: [(padding: Padding, text: String)] = [
     (.none, "No padding, and no call with nothing to read. The server learns the exact counts"),
 ]
 
+/// The scans Config offers, each with what it does, as the web wallet's choice between WebGPU and the CPU's threads.
+let scannerTexts: [(key: String, label: String, text: String)] = [
+    ("metal", "Metal", "The GPU through Metal, after a known scan passed on it; the CPU's cores when it cannot be used (no Metal, a failed "
+        + "check, the app not in the foreground), with the reason in Details."),
+    ("cpu", "CPU", "The CPU's cores only."),
+]
+
 struct AppConfig: Codable, Equatable {
     var server: String
     var network: String
@@ -38,6 +46,8 @@ struct AppConfig: Codable, Equatable {
     /// The wallet's start date, `YYYY-MM-DD`; empty reads every file from its start.
     var startDate: String
     var padding: String
+    /// The scan of the commitments file: `metal` (the GPU, the CPU's cores without it) or `cpu`.
+    var scanner: String
     var persist: Bool
     var follow: Bool
     /// A sync every this many heights while following; 0 or 1 is every height.
@@ -50,7 +60,7 @@ struct AppConfig: Codable, Equatable {
         let info = Bundle.main.infoDictionary ?? [:]
         func given(_ key: String) -> String { (info[key] as? String)?.trimmingCharacters(in: .whitespaces) ?? "" }
         return AppConfig(server: given("UmbraDefaultServer"), network: "preprod", genesis: preprodGenesis, startDate: "", padding: Padding.pow2.rawValue,
-                         persist: true, follow: true, every: 0, prover: given("UmbraDefaultProver"), node: given("UmbraDefaultNode"))
+                         scanner: "metal", persist: true, follow: true, every: 0, prover: given("UmbraDefaultProver"), node: given("UmbraDefaultNode"))
     }
 
     private static let key = "umbra-wallet-config"

@@ -76,7 +76,8 @@ swift build -c release --product umbra-sync
 ```
 
 The options are `headless-sync.ts`'s: `--env`, `--syncs`, `--wait`, `--history`, `--genesis`, `--start-date`,
-`--calls`, `--short`, `--no-dust`; and `--storage DIR`, `--scan-threads N`, and `--at TIME`, the time the view values
+`--calls`, `--short`, `--no-dust`; and `--storage DIR`, `--scan metal|cpu` (the scan on the Mac's GPU, the default, or
+on the CPU's threads; see "The scan on the GPU" below), `--scan-threads N`, and `--at TIME`, the time the view values
 the Dust at (by default when the view is made).
 
 `scripts/compare-web-wallet.sh` syncs one wallet with `umbra-sync` and then with the web wallet's `headless-sync.ts`
@@ -133,6 +134,82 @@ cd <web wallet clone> && node --import tsx <this repository>/scripts/follow-web-
 UMBRA_FOLLOW_SERVER=http://127.0.0.1:10540 swift test --filter FollowLiveTests
 ```
 
+### The scan on the GPU
+
+The scan of the commitments file runs on the GPU through Metal (`Sources/UmbraWallet/MetalScan.swift`), as the web
+wallet runs its scan on WebGPU (`src/scan/gpu.ts`): the 32-bit-limb kernels and their Swift host of
+[ios-shielded-umbra-sync](https://github.com/midnight-experiments/ios-shielded-umbra-sync) (`Metal/PssScanW32.msl` and
+`Metal/MetalScanner.swift`, copied at its commit `dcaf0d3`, each file opening with where it comes from; the kernels are
+generated there by a script that needs code that repository does not hold, so the generated file is what is copied).
+
+- **Compiled at run time**: the kernels' source is a resource of `UmbraWallet`, named `.msl` so that no build compiles
+  it (this Xcode has no offline Metal compiler), and compiled with `MTLDevice.makeLibrary(source:)` as Metal Shading
+  Language 3.0, the newest an iOS 16 device has. The app compiles it at launch, off the main thread, when Config
+  chooses Metal; `umbra-sync` before it opens the wallet. Nothing in the copied host needs more than iOS 16 or macOS
+  13, so neither an availability guard nor a higher deployment target was needed.
+- **Checked before it is used**: a known scan (UmbraDB's fixture chain, 15 entries, a public test secret; from the Rust
+  repository's `scan/webgpu/self-test.ts`) runs on the GPU and its matches are compared; other matches, and the GPU is
+  not used.
+- **The CPU's cores otherwise**, with the reason in the scan's name, which Details shows: no Metal device, kernels that
+  do not compile, a known scan with other matches, the app not in the foreground (iOS refuses GPU work from the
+  background; the app tells the scan of every change of its scene), or a GPU scan that throws (a command buffer
+  refused because the app left the foreground in the middle of it, a lost device). A fallback never fails the sync.
+  Every match, whichever scan found it, is confirmed with the CPU kernel, one test a match.
+- **The secret**: the GPU needs the encryption secret key's scalar, which the Rust library keeps. Its one binding that
+  gives a secret, `WalletKeys.gpuScanSecret()`, hands a copy for one scan: the scan zeroes it after the call (and the
+  digits made from it), never stores, logs or sends it, and releases the GPU's buffers, which hold the products of the
+  last chunk's points and the secret. The scalar finds and reads the wallet's shielded coins; it cannot spend them. The
+  copies the bindings make on the way are freed without being zeroed.
+- **Config** chooses Metal (the default) or the CPU's cores; `umbra-sync --scan metal|cpu`, `metal` by default.
+
+```sh
+swift test --filter MetalScanTests                                   # the files of 16,384 and 70,000 entries, the fallbacks
+UMBRA_SCAN_LARGE=1 swift test -c release -Xswiftc -enable-testing --filter MetalScanTests   # and 1,000,000, 2,000,000
+UMBRA_SCAN_SERVER=http://127.0.0.1:10540 swift test --filter MetalScanLiveTests   # PSS_MNEMONIC_A or _B in the environment
+```
+
+`MetalScanTests` compares the Metal scan's matches with the CPU scan's on UmbraDB's scan vectors and on made-up files:
+a pool of 112 points the ledger accepts, random 4-byte tags, the wallet's matches placed at known positions, and every
+few hundred entries an entry of zeros, random bytes, one of the four points of small order, or a pool point plus the
+point of order 2, 24 of these given their own value's 4 bytes so that the GPU's subgroup check must refuse them. It
+also checks the known scan against the vectors, the binding's scalar against `scan.json`, and each fallback. Each
+comparison prints a `SCAN-MEASURE` line. `MetalScanLiveTests` syncs a test wallet from a server and scans the file it
+holds with both.
+
+Measured on 2026-12-01 (UTC), an Apple M4 Max: **the Mac's and the simulator's figures, both on the Mac's GPU, not a
+phone's.** Every comparison gave the Metal scan the CPU scan's matches.
+
+| Made-up file, entries (matches) | Mac, Metal | Mac, CPU 8 threads | Simulator, Metal | Simulator, CPU 8 threads |
+|---|---|---|---|---|
+| 16,384 (11) | 0.98 µs an entry | 48.43 µs ¹ | 1.10 µs | 46.71 µs ¹ |
+| 70,000 (38) | 0.78 µs | 18.24 µs | 0.82 µs | 16.91 µs |
+| 1,000,000 (475) | 0.69 µs (686 ms) | 13.44 µs (13.4 s) | 0.70 µs (704 ms) | 12.44 µs (12.4 s) |
+| 2,000,000 (940) | 0.69 µs (1.37 s) | 13.66 µs (27.3 s) | 0.71 µs (1.41 s) | 12.06 µs (24.1 s) |
+
+¹ Two pieces of 8,192 entries: two threads at work. Release builds; Metal the best of three calls up to 70,000
+entries, one call above. The simulator's are the package's tests on the "iPhone 17" simulator (iOS 26.3).
+
+- **Both test wallets' commitments file** from the local Preprod server (76,102 entries): wallet A 27 matches, wallet
+  B 15, the Metal scan's equal to the CPU scan's (Mac: 0.71 µs an entry against 16.2). `umbra-sync --scan metal` and
+  `--scan cpu`: the coins, the balances and the Dust chains equal; a first sync of wallet A 534 ms with Metal (the scan
+  66 ms) against 1.76 s with the CPU (the scan 1.29 s); wallet B 338 ms against 1.59 s.
+- **The app on the simulator** (Release build, wallet A): a first sync 544 ms with Metal (the scan 71 ms) against
+  1.76 s with the CPU (the scan 1.25 s), the coins stored equal to each other and to `umbra-sync`'s; wallet B's first
+  sync 408 ms (the scan 72 ms), its coins equal to `umbra-sync`'s. Measure the scan: Metal 1.19 µs at 75,000 entries,
+  0.82 at 250,000, 0.69 at 1,000,000; the CPU's threads 16.75 µs at 75,000, with the same matches as Metal (16 for
+  wallet A, 3 for wallet B).
+- **The kernels' compile time**: the app's first launch 1,079 ms (the source 706 ms, the pipelines 373 ms), a later
+  launch 11 ms; a salted source (what a first launch pays) 392 ms on the Mac and 371 ms in the simulator's test host,
+  2 to 6 ms once Metal's cache holds them; the known scan 8 to 16 ms.
+- **Memory**: the app's peak (`phys_footprint_peak`) during wallet A's first sync with Metal at its first launch 76.0
+  MB (84.1 MB with the CPU scan in the earlier measurement). In the simulator the GPU's private buffers may live on the
+  Mac's side and not count in the app's footprint; on a phone they do (unified memory, about 22 MB a chunk of 32,768
+  entries).
+- **Not measured**: a phone (the plan's task 7.4: the microseconds an entry, the compile time at a first launch, the
+  watchdog, a scan when the app leaves the foreground); a GPU scan that fails in the middle (the simulator does not
+  refuse GPU work in the background, so the fallback after a failed command buffer was not exercised; a scan asked for
+  in the background was); an iOS 16 device.
+
 ## The app: UmbraDB PIR Wallet
 
 `App/` is the iOS app over `UmbraWallet`: the web wallet's screens ([umbra-web-client](https://github.com/midnight-experiments/umbra-web-client),
@@ -150,12 +227,14 @@ new. Remove key deletes the Keychain entry and returns to the first screen; Forg
 - **Details** (light): the last sync phase by phase (requests, PIR calls, bytes up and down, time), every request the
   server received; the WebSocket: its state and since when, its address and topics, the heights received, the
   characters received, the heights the files are at, the gaps, the schedule, the last 4 frames with what became of
-  each and a sheet of all 50, Stop WebSocket and Resync; the tables' sizes and what is held, a measurement of the
-  scan, the ledger parameters, the earlier syncs (the last 60 are kept).
+  each and a sheet of all 50, Stop WebSocket and Resync; the tables' sizes and what is held; the scan: which ran last
+  ("metal (…)", or "cpu (8 threads), Metal not used: …" with the reason), how the Metal kernels were compiled and
+  checked at this launch, and a measurement of each scan; the ledger parameters, the earlier syncs (the last 60 are
+  kept).
 - **Config** (dark): the UmbraDB server, the proof server and the node, each with a Test that asks the address as typed
-  whether it answers (and sends nothing of the wallet); the network and the genesis expected; the start date, the
-  padding of the PIR calls, keeping synced data, the following of new heights; Save and sync, Defaults, Remove key,
-  Forget synced data.
+  whether it answers (and sends nothing of the wallet); the network and the genesis expected; the start date, the scan
+  of the commitments file (Metal, or the CPU's cores), the padding of the PIR calls, keeping synced data, the following
+  of new heights; Save and sync, Defaults, Remove key, Forget synced data.
 - **The status at the top of every screen**: a dot (green while new heights arrive) and the height the files are at;
   a tap shows the last sync, the following, Sync now and Details.
 
@@ -205,7 +284,7 @@ It builds the app and its tests once (`build-for-testing`), starts `scripts/stan
 request it received, relays the topics' WebSocket and sends a made-up frame after each height's: the same frame again,
 text that is not JSON, a topic of no wallet's module, a type the wallet does not know, a height 1,000 ahead; none
 appends a byte to a wallet's files; its control routes let a test mark its log, hold a request or close a module's
-requests while the test runs), and runs eighteen tests:
+requests while the test runs), and runs twenty-one tests:
 
 | Test | What it checks |
 |---|---|
@@ -226,11 +305,16 @@ requests while the test runs), and runs eighteen tests:
 | `testSyncOnReturnAfterAMinute` | not following: back from the background within a minute, no sync; after more than a minute, one |
 | `testBackgroundDuringSync` | the background entered while the stand-in holds a sync's request, following and not: the wallet ends synced, unchanged, and following again when it followed |
 | `testSyncFailsWhileFollowing` | the stand-in closing every Dust request while the wallet follows: the syncs fail in Details, the wallet keeps what it showed and keeps following, and the first sync after reads what was missed |
+| `testMetalScanAndTheChoiceInConfig` | through the stand-in: the first sync scanned on Metal, Details naming it and the kernels' preparation; the measurement of both scans with the same matches; the CPU chosen in Config scanning the next sync, and kept at the next launch |
+| `testMetalFallbacksOnTheScreen` | no Metal device, then a known scan with other matches (the Debug build's `-UmbraMetalTest no-device` and `check-fails`): each sync scanned on the CPU, its reason in Details, the coin found |
+| `testAScanInTheBackgroundIsTheCPUs` | the stand-in holding the commitments file's read while Home is pressed: the scan comes in the background and is the CPU's, "the app was not in the foreground" in Details; back in the foreground, Sync now scans on Metal |
 
 The **fixture wallet** (`-UmbraUITestFixture`, Debug builds only) opens with the keys of the public BIP-39 test phrase
 and shows made-up coins, chains and a made-up sync report; it sends no request. It exists because a token's rows and
 the Send form need coins, and the test wallets' words may not be typed by a test. `-UmbraUITestReset` (Debug builds
-only) deletes the Keychain entry, the configuration and the stored data at launch. A Release build has neither.
+only) deletes the Keychain entry, the configuration and the stored data at launch. `-UmbraMetalTest no-device` and
+`-UmbraMetalTest check-fails` (Debug builds only) take the Metal device away or give the known scan other matches. A
+Release build has none of them.
 
 `scripts/ui-test.sh tour` takes a screenshot of each screen of the fixture wallet (`ScreenTour.swift`), into
 `OUT/shots/`, to look at what was built.
@@ -239,7 +323,8 @@ only) deletes the Keychain entry, the configuration and the stored data at launc
 
 Wallet A of the plan's tests (its addresses, coins and balances are public chain data) on the "iPhone 17" simulator,
 iOS 26.3, Release build, against the local Preprod server on 2026-12-01; the new wallet's words are those of a wallet made
-for the screenshot and thrown away. The following (20 to 25) is wallet B's, the same day.
+for the screenshot and thrown away. The following (20 to 25) is wallet B's, the same day. 27 to 30 are wallet A's with the
+Metal scan (task 7.0.5 of the plan); the earlier ones were taken before it, when the app scanned on the CPU only.
 
 | | | |
 |---|---|---|
@@ -261,6 +346,10 @@ for the screenshot and thrown away. The following (20 to 25) is wallet B's, the 
 | The card's last 4 frames, applied | The sheet of every frame | Stop WebSocket: stopped, Resync |
 | <img src="docs/app/25-syncs-after-return.png" width="230" alt="Back from the background: a sync, then the socket"> | <img src="docs/app/26-pending-banner-fixture.png" width="230" alt="The banner of a coin seen and not fetched, due in 3 blocks (the fixture wallet's made-up following)"> |  |
 | Back from the background: a sync, then the socket | The banner of a coin seen and not fetched, due in 3 blocks (the fixture wallet's made-up following) |  |
+| <img src="docs/app/27-details-first-sync-metal.png" width="230" alt="Details: a first sync scanned on Metal, 544 ms, the scan 71 ms"> | <img src="docs/app/28-details-scan-metal.png" width="230" alt="Details: the last scan on Metal, its kernels compiled at the first launch and checked"> | <img src="docs/app/29-details-scan-measured.png" width="230" alt="Details: the scan measured on Metal and on the CPU's threads, the same matches"> |
+| Details: a first sync scanned on Metal, 544 ms, the scan 71 ms | Details: the last scan on Metal, its kernels compiled at the first launch and checked | Details: the scan measured on Metal and on the CPU's threads, the same matches |
+| <img src="docs/app/30-config-scan.png" width="230" alt="Config: the scan of the commitments file, Metal or the CPU"> |  |  |
+| Config: the scan of the commitments file, Metal or the CPU |  |  |
 
 ### What was measured
 

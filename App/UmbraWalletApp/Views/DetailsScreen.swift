@@ -1,6 +1,7 @@
 // The Details screen, light: what the syncs did and cost, as the web wallet's Details tab (`detailsTab` in
 // `src/ui/main.ts`), in its order: the last sync phase by phase (or the phases of the sync running), its log and every
-// request the server received; the sizes of the tables and of what is held on the device; a measurement of the scan;
+// request the server received; the sizes of the tables and of what is held on the device; the scan (which ran last,
+// how the Metal scan was prepared or why it is not used) and its measurement;
 // the ledger parameters of the last sync; the earlier syncs (the wallet keeps 60). The WebSocket's card
 // (`SocketCard.swift`) comes between the last sync and the sizes, as the web wallet's; the transfers sent come with
 // sending (phase 8 of the plan).
@@ -128,13 +129,20 @@ struct DetailsScreen: View {
 
     private func scan(_ s: WalletState) -> some View {
         Section {
-            Text("Times the test of the commitments file held, repeated to 75,000, 250,000 and 1,000,000 entries, with this wallet's key. Nothing is "
-                 + "sent. The CPU's threads are timed up to 100,000 entries. Last scan: \(s.scanner).")
+            Text("Last scan: \(s.scanner).").font(.callout).fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("last-scan")
+            if let setup = s.scanSetup {
+                Text(setup).font(.footnote).fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("scan-setup")
+            }
+            Text("Chosen in Config: \(scannerTexts.first { $0.key == model.config.scanner }?.label ?? model.config.scanner). Times the test of the "
+                 + "commitments file held, repeated to 75,000, 250,000 and 1,000,000 entries, with this wallet's key, on each scan this device "
+                 + "has. Nothing is sent. The CPU's threads are timed up to 100,000 entries.")
                 .font(.footnote).foregroundStyle(.secondary)
             Button("Measure the scan") { Task { await model.measureScan() } }
                 .disabled(model.running)
                 .accessibilityIdentifier("measure-scan")
-            ForEach(Array(s.scanMeasurements.enumerated()), id: \.offset) { _, m in
+            ForEach(Array(s.scanMeasurements.enumerated()), id: \.offset) { i, m in
                 VStack(alignment: .leading, spacing: 2) {
                     Text(m.scanner).font(.caption).foregroundStyle(.secondary)
                     HStack {
@@ -144,6 +152,8 @@ struct DetailsScreen: View {
                     }
                     .font(.callout.monospacedDigit())
                 }
+                .accessibilityElement(children: .combine)
+                .accessibilityIdentifier("scan-measure-\(i)")
             }
         } header: {
             Text("The scan on this device").font(.headline).textCase(nil).foregroundStyle(.primary)

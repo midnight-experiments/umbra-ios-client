@@ -39,6 +39,7 @@ struct ConfigScreen: View {
             address(.node, "Node (WebSocket URL)", text: $model.draft.node,
                     hint: "Where a transfer would be submitted, and a second reading of the root it states; this version submits nothing, so "
                         + "only Test reaches it. Empty: no node.")
+            MaterialSourceField()
         } header: {
             header("Addresses")
         }

@@ -13,7 +13,9 @@
 # Environment: SIMULATOR (a booted simulator's UDID, required), UPSTREAM (default http://127.0.0.1:10540), OUT (where
 # the result bundle, the stand-in's record and the screenshots go; default results/ui-tests), NODE (the node the
 # Config test reaches, default the Preprod node ws://192.168.100.82:9944), ONLY_TEST (one test of the UI tests, by its
-# name).
+# name), MATERIAL (a folder holding the proving material: the prover's tests download it from a second stand-in,
+# scripts/stand-in-material.mjs, on 127.0.0.1 and a free port above 10000; without it they are skipped),
+# MATERIAL_PUBLIC (1: the one test that downloads the material from Midnight's data provider runs too).
 #
 # The tests are built once (build-for-testing); each run edits a copy of the .xctestrun to hand the tests their
 # variables. Nothing secret is passed here, and no test types a test wallet's words: XCUITest records the text a test
@@ -42,7 +44,10 @@ TARGET=":UmbraWalletAppUITests"
 setenv() { "$PB" -c "Delete $TARGET:EnvironmentVariables:$1" "$RUN" 2>/dev/null || true; "$PB" -c "Add $TARGET:EnvironmentVariables:$1 string $2" "$RUN"; }
 
 STAND_IN_PID=""
-cleanup() { if [[ -n "$STAND_IN_PID" ]]; then kill "$STAND_IN_PID" 2>/dev/null || true; wait "$STAND_IN_PID" 2>/dev/null || true; fi; }
+MATERIAL_PID=""
+cleanup() {
+  for pid in $STAND_IN_PID $MATERIAL_PID; do kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true; done
+}
 trap cleanup EXIT
 
 case "$MODE" in
@@ -65,6 +70,21 @@ case "$MODE" in
       if ! nc -z 127.0.0.1 "$candidate" 2>/dev/null; then CLOSED="$candidate"; break; fi
     done
     setenv CLOSED_PORT "$CLOSED"
+    # The proving material's stand-in source, for the prover's tests.
+    if [[ -n "${MATERIAL:-}" ]]; then
+      MPORT=""
+      for _ in $(seq 1 50); do
+        candidate=$((10000 + RANDOM % 50000))
+        if [[ "$candidate" != "$PORT" && "$candidate" != "$CLOSED" ]] && ! nc -z 127.0.0.1 "$candidate" 2>/dev/null; then MPORT="$candidate"; break; fi
+      done
+      [[ -n "$MPORT" ]] || { echo "no free port" >&2; exit 1; }
+      node "$HERE/scripts/stand-in-material.mjs" --material "$MATERIAL" --port "$MPORT" --log "$OUT/stand-in-material.jsonl" \
+        > "$OUT/stand-in-material.log" 2>&1 &
+      MATERIAL_PID=$!
+      for _ in $(seq 1 60); do grep -q "stand-in material on" "$OUT/stand-in-material.log" 2>/dev/null && break; sleep 0.5; done
+      setenv MATERIAL_STAND_IN "http://127.0.0.1:$MPORT"
+    fi
+    if [[ "${MATERIAL_PUBLIC:-}" == 1 ]]; then setenv MATERIAL_PUBLIC 1; fi
     setenv NODE "${NODE:-ws://192.168.100.82:9944}"
     # The WebSocket card's test writes its screenshots here, and the open checks what they read.
     setenv SHOTS "$OUT/shots"

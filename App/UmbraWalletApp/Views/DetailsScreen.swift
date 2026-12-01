@@ -27,6 +27,7 @@ struct DetailsScreen: View {
                     Text("Open a wallet first: the details of each sync show here.").foregroundStyle(.secondary)
                 }
             }
+            ProverSection()
         }
         .listStyle(.insetGrouped)
     }

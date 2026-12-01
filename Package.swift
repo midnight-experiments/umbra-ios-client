@@ -28,11 +28,13 @@ package.targets.append(contentsOf: [
 // view), ported from the web wallet's `src/`; `umbra-sync`, the macOS command line that syncs one wallet and writes its
 // reading as JSON; and the wallet's tests (the web wallet's tests ported case for case, and the vectors that need the
 // ledger's tree hash). The Metal kernels' source is a resource, copied as it is and compiled at run time (`MetalScan`):
-// named `.msl`, no build step compiles it.
+// named `.msl`, no build step compiles it. The prover's two synthetic test transactions (`Prover/TestTransactions/`,
+// made-up keys, public) are a resource too.
 package.products.append(.library(name: "UmbraWallet", targets: ["UmbraWallet"]))
 package.products.append(.executable(name: "umbra-sync", targets: ["umbra-sync"]))
 package.targets.append(contentsOf: [
-    .target(name: "UmbraWallet", dependencies: ["UmbraClient", "PsClient"], resources: [.copy("Metal/PssScanW32.msl")]),
+    .target(name: "UmbraWallet", dependencies: ["UmbraClient", "PsClient"],
+            resources: [.copy("Metal/PssScanW32.msl"), .copy("Prover/TestTransactions")]),
     .executableTarget(name: "umbra-sync", dependencies: ["UmbraWallet", "UmbraClient", "PsClient"]),
     .testTarget(name: "UmbraWalletTests", dependencies: ["UmbraWallet", "UmbraClient", "PsClient"]),
 ])

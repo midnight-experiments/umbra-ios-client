@@ -91,6 +91,8 @@ struct AppConfig: Codable, Equatable {
     /// The proof server a transfer would be proved at, and the node it would be submitted to.
     var prover: String
     var node: String
+    /// Where the prover's proving material is downloaded from (Details, Prover).
+    var materialSource: String = MaterialStore.defaultSource
 
     static var defaults: AppConfig {
         AppConfig(server: infoString("UmbraDefaultServer"), network: "preprod", genesis: preprodGenesis, startDate: "", padding: Padding.pow2.rawValue,

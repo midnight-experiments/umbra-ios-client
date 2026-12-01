@@ -7,10 +7,11 @@ import SwiftUI
 @main
 struct UmbraWalletApp: App {
     @StateObject private var model = AppModel()
+    @StateObject private var prover = ProverModel()
 
     var body: some Scene {
         WindowGroup {
-            RootView().environmentObject(model)
+            RootView().environmentObject(model).environmentObject(prover)
         }
     }
 }

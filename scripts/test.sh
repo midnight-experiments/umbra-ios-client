@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
-# The iOS round trip from a clean checkout: builds the XCFramework, the Swift bindings and the test server in the Rust
-# repository (RUST_CLIENT, default ../universal-gpu-reinspire-client), copies them into this package, starts the
-# server, and runs every test of the package on an iOS simulator (SIMULATOR, default "iPhone 17"). The scheme is the
-# package's own (PsClient-Package): with two libraries, a library's scheme has no test action.
+# The iOS round trip from a clean checkout: builds the XCFramework (with the feature `prover`, scripts/build-library.sh),
+# the Swift bindings and the test server in the Rust repository (RUST_CLIENT, default ../universal-gpu-reinspire-client),
+# copies them into this package, starts the server, and runs every test of the package on an iOS simulator (SIMULATOR,
+# default "iPhone 17"). The scheme is the package's own (PsClient-Package): with two libraries, a library's scheme has
+# no test action.
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")/.." && pwd)"
 RUST="$(cd "${RUST_CLIENT:-$HERE/../universal-gpu-reinspire-client}" && pwd)"
@@ -10,11 +11,8 @@ PORT="${PORT:-8787}"
 BASE="http://127.0.0.1:$PORT"
 SIMULATOR="${SIMULATOR:-iPhone 17}"
 
-"$RUST/scripts/build-ios.sh"
+RUST_CLIENT="$RUST" "$HERE/scripts/build-library.sh"
 "$RUST/scripts/build-server.sh"
-rm -rf "$HERE/Frameworks" && mkdir -p "$HERE/Frameworks" "$HERE/Sources/PsClient"
-cp -R "$RUST/dist/ios/ps_clientFFI.xcframework" "$HERE/Frameworks/"
-cp "$RUST/dist/ios/ps_client.swift" "$HERE/Sources/PsClient/"
 
 mkdir -p "$HERE/results"
 REPORTS="$HERE/results/reports.jsonl"

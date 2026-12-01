@@ -28,6 +28,9 @@ The iOS shell of the IPIR+SP client: a Swift package over the static libraries a
 | `scripts/compare-app-requests.mjs` | the app's requests, as the stand-in or the relay recorded them, against an `umbra-sync` reading: the same routes, and each PIR call's padded count and bytes |
 | `scripts/run-device.sh`, `scripts/lan-relay.mjs` | build, install and launch the app on an iPhone (it reaches the public Preprod servers); a relay to a server on the Mac for a phone on the local network (HTTP and the topics' WebSocket, the API port only), not needed with the public servers and not used |
 | `docs/app/` | a screenshot of each of the app's screens |
+| `Sources/UmbraWallet/Prover/` | the prover in the app (see "The prover" below): the proving material's store (`MaterialStore`), the requests to the Rust library's prover (`Prover`), and the two synthetic test transactions it can prove (`TestTransactions/`, made-up keys) |
+| `scripts/build-library.sh` | builds the Rust library with the feature `prover` and copies `Frameworks/` and `Sources/PsClient/ps_client.swift` in (`scripts/test.sh` calls it) |
+| `scripts/stand-in-material.mjs`, `test-material.sh`, `app-proofs.sh` | a stand-in source of the proving material on `127.0.0.1` (a file missing, cut short, shorter, with another hash); the store's and the prover's tests against it on the Mac; the test transactions the app proved on a simulator, read out for a verifier |
 
 `Frameworks/` and `Sources/PsClient/ps_client.swift` are build outputs, copied in by `scripts/test.sh` and not
 committed. For distribution they would be zipped into a release asset and referenced with
@@ -332,6 +335,69 @@ public Preprod node's genesis is Preprod's, its Zswap root at the local server's
 manifest's root, and the extrinsic built from its metadata equals the web wallet's. **Not done**: a submission to a real
 node (a later phase, with an explicit yes for each one on Preprod); a node's verdict on a real transaction.
 
+### The prover
+
+`Sources/UmbraWallet/Prover/` proves a transfer on the device with the ledger's own prover, the code a proof server
+runs (`midnight-ledger` tag `ledger-9.1.0.2`), compiled natively in the Rust library (`prove(unproven:material:threads:)`,
+the library's feature `prover`, which `scripts/build-library.sh` builds). It stands where the web wallet posts the
+unproved transaction to a proof server (`src/send/prove.ts`); nothing leaves the device. The app does not send yet: it
+proves only the test transactions of Details' Prover section.
+
+- **The proving material** (`MaterialStore`): the 12 public files a shielded transfer with its Dust fee needs (the
+  Zswap spend and output circuits, the Dust spend circuit, the parameters for 2^13 to 2^15 rows; 29.95 MB), as the Rust
+  library lists them with the SHA-256 the ledger expects (`provingMaterialFiles`). They are downloaded once from Config's
+  source, Midnight's data provider `https://srs.midnight.network/` by default, each written under a temporary name,
+  checked (status, size, SHA-256) and only then moved into place, with where it came from recorded (`origins.json`).
+  They stay in Application Support (`ProvingMaterial/`), excluded from backups, so a later launch downloads nothing.
+  Before use every file is read and checked again (and once more by the library); a file missing, cut short, of another
+  size or with another hash is named, and one whose hash fails is deleted so the next download fetches it again.
+- **A request** (`Prover`): an identifier and a state (waiting, proving, done, failed, cancelled); it takes a
+  transfer's `DraftedTransfer` (or a test transaction) and gives the proved, bound transaction and its hash
+  (`transactionHash`, the ledger package's `transactionHash()`, which the web wallet marks a transfer's spent coins
+  with), or an error that carries only the library's fixed reasons, never the prover's own text. It records the
+  proofs' time, the threads, the process's peak memory during them and the room iOS reported for the app.
+- **One request at a time**, off the main thread, in the order made: the prover's thread pools are one for the process.
+  The thread count is a setting (Details), by default the processor count, at most 8.
+- **Cancelling**: a waiting request ends at once; a proof under way cannot be stopped (the native prover has no way
+  to), so its result is discarded when it ends and the next request proves as usual.
+- **The background**: each proof asks iOS for time to end (`beginBackgroundTask`), so leaving the app does not suspend
+  it at once.
+- **Memory**: a failed allocation ends the whole app, so before a proof the room iOS reports for the app
+  (`os_proc_available_memory`) is read and the request refused, with the reason, below 570 MiB (the process's peak on
+  an iPhone 13). A simulator reports 0, read as "not reported", and is not refused.
+- **The unproved transaction is a secret** (its proofs' inputs hold the coin and Dust secret keys). The prover reaches it
+  only inside `withTransaction`, keeps no copy, and clears the holder (zeroing it) when the request ends, whatever the
+  outcome. The Rust library zeroes the buffer it is handed and its own copy once the ledger has read the transaction.
+  What is not zeroed: the copy the generated Swift bindings write before the call, and the ledger's own structures,
+  freed when the proof ends.
+- The two test transactions are phase 1's synthetic Zswap transfer (3 proofs) and Dust spend (1 proof) of project
+  00068 (made-up keys, public). Since they are public, the app writes each proved result to its Documents folder
+  (`prover-tests/`, with a line of figures in `proofs.jsonl`) for a verifier outside the app; a transfer's transaction
+  is never written anywhere.
+
+```sh
+swift test --filter ProverTests                       # the requests, with a stand-in proving function
+MATERIAL=<folder of the 12 files> OUT=<folder> scripts/test-material.sh   # the store and the real prover, on the Mac
+SIMULATOR=<UDID> OUT=<folder> scripts/app-proofs.sh fetch                 # what the app proved, for a verifier
+```
+
+Measured on 2026-12-01 (UTC), an Apple M4 Max shared with other runs, the "iPhone Air" simulator (iOS 26.3.1):
+
+- `ProverTests` 10 of 10, `MaterialStoreTests` 2 of 2; `scripts/test-material.sh`: `MaterialStoreLiveTests` 6 of 6 (a
+  full download and a second launch that asks nothing; a file missing, cut short, shorter, with another hash, changed
+  on the device: each named and none of it kept) and `ProverLiveTests` (the Zswap transfer in 3.90 s and the Dust spend
+  in 0.36 s on the Mac with 4 threads).
+- In the app on the simulator: the material from a stand-in on `127.0.0.1` in 0.1 to 0.3 s, and once from the data
+  provider in 10.4 s; the Zswap transfer in 2.9 s and the Dust spend in 0.26 s with 8 threads, 12.5 s and 1.13 s with
+  1; the app's peak 634 to 719 MiB (the material and the earlier proof's memory included). With one thread and Home
+  pressed as the proofs started, both ended in the background, at the foreground's speed.
+- Every proved transaction (2 from the Mac, 8 from the app) was accepted and applied by a native ledger verifier
+  outside the app (`midnight-ledger-v9` 1.0.2 with `proof-verifying`), and each copy with one byte changed in a proof,
+  or at 64 places spread over the transaction, refused; each hash the app showed equals `@midnightntwrk/ledger-v9`
+  1.0.2's `transactionHash()` on the same bytes.
+- **Not measured here**: a phone (the room iOS reports, and the times, are a phone's to give); a proof refused for
+  too little room outside the tests; the app suspended without the background time asked for.
+
 ## The app: UmbraDB PIR Wallet
 
 `App/` is the iOS app over `UmbraWallet`: the web wallet's screens ([umbra-web-client](https://github.com/midnight-experiments/umbra-web-client),
@@ -384,8 +450,15 @@ counts the coins seen and not fetched and says in how many blocks the fetch is d
 leaves the foreground; on return the wallet syncs, then opens it again. Stop WebSocket closes it until Resync, which
 syncs what is missing by byte ranges and opens it again.
 
+**The prover** (Details, a section of its own, folded at the start): the proving material (how many of its 12 files are
+held, where they came from, Download with its progress, Delete), the threads a proof takes, and "Prove the test
+transactions", which proves the two synthetic transactions and shows each one's state, time, threads, the app's peak
+memory, the room iOS reported and the hash; a proof under way can be cancelled (its result is discarded when it ends).
+Config holds the material's source (Proving material, by default `https://srs.midnight.network/`).
+
 Not built yet: **sending** (the Send sheet checks the token, the address and the amount, and shows the coins the
-transfer would spend and the change; Send now cannot be pressed and says so; nothing is proved, signed or submitted).
+transfer would spend and the change; Send now cannot be pressed and says so; nothing of a transfer is proved, signed or
+submitted).
 Unshielded tokens are not read. While the app is not active a plain cover hides the screen, so the system's snapshot
 of it never shows words.
 
@@ -427,7 +500,9 @@ It builds the app and its tests once (`build-for-testing`), starts `scripts/stan
 request it received, relays the topics' WebSocket and sends a made-up frame after each height's: the same frame again,
 text that is not JSON, a topic of no wallet's module, a type the wallet does not know, a height 1,000 ahead; none
 appends a byte to a wallet's files; its control routes let a test mark its log, hold a request or close a module's
-requests while the test runs), and runs twenty-five tests. No test syncs from the public servers or tests them: a test
+requests while the test runs), and runs twenty-eight tests: with `MATERIAL` (a folder holding the proving material) it
+starts a second stand-in, `scripts/stand-in-material.mjs`, the prover's tests download from (without it they are
+skipped), and with `MATERIAL_PUBLIC=1` the one that downloads from Midnight's data provider runs too. No test syncs from the public servers or tests them: a test
 that opens a live wallet first types the stand-in's address in Config.
 
 | Test | What it checks |
@@ -456,6 +531,9 @@ that opens a live wallet first types the stand-in's address in Config.
 | `testMetalScanAndTheChoiceInConfig` | through the stand-in: the first sync scanned on Metal, Details naming it and the kernels' preparation; the measurement of both scans with the same matches; the CPU chosen in Config scanning the next sync, and kept at the next launch |
 | `testMetalFallbacksOnTheScreen` | no Metal device, then a known scan with other matches (the Debug build's `-UmbraMetalTest no-device` and `check-fails`): each sync scanned on the CPU, its reason in Details, the coin found |
 | `testAScanInTheBackgroundIsTheCPUs` | the stand-in holding the commitments file's read while Home is pressed: the scan comes in the background and is the CPU's, "the app was not in the foreground" in Details; back in the foreground, Sync now scans on Metal |
+| `testProveTheTestTransactions` | with `MATERIAL`: Config's proving material set to the stand-in source, Details' Prover opened, Prove disabled without the material, the 12 files downloaded, then the two test transactions proved, each done with its time, threads, the app's peak memory, the room reported and its hash; the proved bytes stay in the app's Documents for `scripts/app-proofs.sh` |
+| `testAProofGoesOnInTheBackground` | with `MATERIAL`: one thread, Home pressed as the proofs start and the app brought back 20 s later; both done (the app's `proofs.jsonl` says when each ended) |
+| `testMaterialFromTheDataProvider` | only with `MATERIAL_PUBLIC=1`: the material from the default source, `https://srs.midnight.network/`, once, then the test transactions proved with it |
 
 The **fixture wallet** (`-UmbraUITestFixture`, Debug builds only) opens with the keys of the public BIP-39 test phrase
 and shows made-up coins, chains and a made-up sync report; it sends no request. It exists because a token's rows and
@@ -644,6 +722,9 @@ It builds the XCFramework, the Swift bindings and the test server in the Rust re
 `xcodebuild test` on the simulator. For each table the test loads the masks, makes 7 requests, has the server answer
 them, decodes, and asserts that the decoded row equals the table's row byte for byte. The same run executes
 `BindingsTests`. The reports are in `results/reports.jsonl`, and the Xcode log is in `results/xcodebuild.log`.
+
+The XCFramework is built with the Rust library's feature `prover` (`scripts/build-library.sh`, which `scripts/test.sh`
+calls): the app's prover needs it.
 
 With the XCFramework's Mac slice, the package also builds on macOS: once `scripts/test.sh` (or the Rust repository's
 `scripts/build-ios.sh` and the two copies it makes) has put `Frameworks/` and `Sources/PsClient/ps_client.swift` in

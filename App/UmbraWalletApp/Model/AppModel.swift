@@ -38,6 +38,8 @@ enum Sheet: String, Identifiable {
     case receive, send
     /// Every frame the WebSocket's log keeps.
     case frames
+    /// Every earlier sync of Details.
+    case syncs
     var id: String { rawValue }
 }
 
@@ -83,7 +85,8 @@ final class AppModel: ObservableObject {
     @Published private(set) var config: AppConfig
     /// What the Config screen holds, typed and not saved yet: applied by Save.
     @Published var draft: AppConfig
-    /// The rows of the Wallet and Details screens that are open: `dust`, a token type, `coin:<commitment>`, …
+    /// The rows and sections of the Wallet and Details screens that are open: `dust`, a token type, `coin:<commitment>`,
+    /// `section:<key>`, … None at launch, and none again when a wallet is opened.
     @Published var open: Set<String> = []
     /// A new wallet's words, shown until dismissed.
     @Published private(set) var newWords = ""
@@ -237,6 +240,7 @@ final class AppModel: ObservableObject {
     /// configuration says so.
     private func openWallet(_ secret: String, keep: Bool) async {
         let c = config
+        open.removeAll()
         guard await run("Deriving the keys…", .open(server: c.serverTrimmed, secret: secret, options: c.walletOptions, persist: c.persist, scanner: c.scanner)),
               state != nil else { return }
         if keep {

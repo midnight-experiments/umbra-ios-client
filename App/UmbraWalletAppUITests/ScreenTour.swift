@@ -1,5 +1,6 @@
 // A screenshot of the first screen and of each screen of the fixture wallet, with the tab bar under it (three entries
-// with no wallet open, five with one), written to the folder `SHOTS` names, to look at what was built: clipped,
+// with no wallet open, five with one), Details folded and with its sections open, and Logout's confirmation, written to
+// the folder `SHOTS` names, to look at what was built: clipped,
 // overlapping or empty content shows there (`scripts/ui-test.sh tour`). It is skipped unless `SHOTS` is set, so
 // a run of the UI tests skips it. The fixture wallet's figures are made up; no request is sent and no secret is near.
 // What each screen read is written to `SHOTS/tour.txt` (heights, balances, coin positions).
@@ -69,19 +70,45 @@ final class ScreenTour: XCTestCase {
         XCTAssertTrue(app.buttons["sync-now"].waitForExistence(timeout: 5))
         try shot("status")
         app.buttons["Details →"].tap()
-        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Last '")).firstMatch.waitForExistence(timeout: 5))
+        // Details folded, then the last full sync open, its total and its requests.
+        XCTAssertTrue(app.sectionHeader("last-full").waitForExistence(timeout: 5))
         try shot("details")
+        notes.append("details: \((["last-full", "last-incremental", "socket", "sizes", "scan", "parameters"].map { app.sectionHeader($0).label }).joined(separator: " | "))")
+        app.openSection("last-full")
+        try shot("details-full")
         app.swipeUp()
         try shot("details-total")
-        app.swipeDown()
-        any(app, "requests").tap()
+        any(app, "requests-full").tap()
         app.swipeUp()
         try shot("details-requests")
-        reveal(app, app.buttons["measure-scan"])
+        app.closeSection("last-full")
+        app.openSection("scan")
+        app.reveal(app.buttons["measure-scan"])
         app.buttons["measure-scan"].tap()
         XCTAssertTrue(app.staticTexts["75,000 entries"].waitForExistence(timeout: 10))
-        reveal(app, app.staticTexts["Ledger parameters of the last sync"])
+        app.openSection("parameters")
+        app.swipeUp()
         try shot("details-scan-parameters")
+        app.closeSection("scan")
+        app.closeSection("parameters")
+
+        // Six more syncs: the last incremental one at the top, four of the five earlier syncs listed, and the sheet of all.
+        for _ in 0..<6 {
+            status.tap()
+            XCTAssertTrue(app.buttons["sync-now"].waitForExistence(timeout: 5))
+            app.buttons["sync-now"].tap()
+            Thread.sleep(forTimeInterval: 1)
+            let synced = NSPredicate(format: "NOT (label CONTAINS 'syncing')")
+            XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: synced, object: status)], timeout: 20), .completed)
+        }
+        app.openSection("earlier")
+        app.reveal(app.buttons["earlier-all"])
+        try shot("details-earlier")
+        notes.append("earlier: \(app.buttons["earlier-all"].label)")
+        app.buttons["earlier-all"].tap()
+        XCTAssertTrue(app.staticTexts["syncs-count"].waitForExistence(timeout: 5))
+        try shot("details-syncs-sheet")
+        app.buttons["Done"].tap()
 
         app.tabBars.buttons["Config"].tap()
         XCTAssertTrue(app.textFields["address-server"].waitForExistence(timeout: 5))
@@ -121,8 +148,7 @@ final class ScreenTour: XCTestCase {
         XCTAssertTrue(app.staticTexts["status-following"].waitForExistence(timeout: 5))
         try shot("status-following")
         app.buttons["Details →"].tap()
-        let state = app.staticTexts["socket-state"]
-        reveal(app, state)
+        app.openSection("socket")
         try shot("details-socket")
 
         if let shots {

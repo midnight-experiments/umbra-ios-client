@@ -43,6 +43,8 @@ enum WalletRequest: Sendable {
 struct WalletState: Sendable {
     let view: WalletView
     let reports: [SyncReport]
+    /// The last full sync's report, kept apart from the 60 `reports` (it can be older than all of them).
+    let lastFull: SyncReport?
     let synced: Bool
     let scanner: String
     /// How the Metal scan was prepared at this launch, or why it is not used.
@@ -53,7 +55,7 @@ struct WalletState: Sendable {
 
     /// The same state with the following's status and the socket's record of a later moment.
     func with(following: FollowingStatus?, socket: SocketView?, version: Int) -> WalletState {
-        WalletState(view: view.with(following: following, socket: socket), reports: reports, synced: synced, scanner: scanner,
+        WalletState(view: view.with(following: following, socket: socket), reports: reports, lastFull: lastFull, synced: synced, scanner: scanner,
                     scanSetup: scanSetup, scanMeasurements: scanMeasurements, version: version)
     }
 }
@@ -71,8 +73,8 @@ protocol OpenWallet: AnyObject {
 
 extension Wallet: OpenWallet {
     func currentState(version: Int, scanSetup: String?) throws -> WalletState {
-        WalletState(view: try view(), reports: reports, synced: synced, scanner: scanner.name, scanSetup: scanSetup, scanMeasurements: scanMeasurements,
-                    version: version)
+        WalletState(view: try view(), reports: reports, lastFull: lastFullSync, synced: synced, scanner: scanner.name, scanSetup: scanSetup,
+                    scanMeasurements: scanMeasurements, version: version)
     }
 
     func syncNow(progress: (@Sendable ([PhaseCost]) -> Void)?) async -> SyncReport { await sync(progress: progress) }

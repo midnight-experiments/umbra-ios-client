@@ -147,13 +147,10 @@ extension UmbraWalletAppUITests {
         tab(again, "Wallet")
         control("mark", body: "the same words after Logout")
         restore(again, Self.publicPhrase)
-        // Its first report is a first sync: the last one, or among the earlier ones once the follower synced again.
+        // A full sync: an open starts the wallet's reports afresh, and only a sync with nothing held is a full one.
         tab(again, "Details")
-        let header = lastSyncHeader(again)
-        bring(again, header)
-        let last = header.label
-        let earlier = last.hasPrefix("Last first sync") ? "" : earlierSyncs(again)
-        XCTAssertTrue(last.hasPrefix("Last first sync") || earlier.contains("first sync, "), "\(last) | \(earlier)")
-        record("logout.txt", "opened again\t\(last)\t\(earlier)\t\(try walletStores().joined(separator: " "))")
+        let header = syncHeader(again, full: true)
+        XCTAssertTrue(header.label.hasPrefix("Last full sync, "), header.label)
+        record("logout.txt", "opened again\t\(header.label)\t\(try walletStores().joined(separator: " "))")
     }
 }

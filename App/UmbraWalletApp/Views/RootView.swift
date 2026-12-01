@@ -41,6 +41,7 @@ struct RootView: View {
             case .receive: ReceiveSheet()
             case .send: SendSheet()
             case .frames: FramesSheet()
+            case .syncs: SyncsSheet()
             }
         }
         .overlay {

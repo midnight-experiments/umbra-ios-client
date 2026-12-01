@@ -1,5 +1,6 @@
 // The WebSocket's card of the Details screen and the sheet of every frame its log keeps, as the web wallet's
-// (`socketCard`, `frameRows` and `framesSheet` in `src/ui/main.ts`): the socket's state and since when, its address and
+// (`socketCard`, `frameRows` and `framesSheet` in `src/ui/main.ts`). The card is a section that starts folded, its
+// header the socket's state (`FoldingSection`); inside, the socket's state and since when, its address and
 // topics, the heights received, the characters received in all, the heights the files are at, the gaps, the schedule
 // of the syncs; the last 4 frames, newest first, each folded with its messages' outcomes and their entries' sizes; a
 // button that opens all of them; the last frame as received. Stop WebSocket closes it; Resync syncs what is missing by
@@ -46,7 +47,12 @@ struct SocketCard: View {
     }
 
     var body: some View {
-        Section {
+        FoldingSection(key: "socket") {
+            HStack(spacing: 8) {
+                Text("WebSocket")
+                Badge(text: label, tone: tone).accessibilityIdentifier("socket-state")
+            }
+        } content: {
             if let k = socket {
                 Pair(name: "Address", value: k.url, mono: true, long: true)
                 Pair(name: "Topics", value: k.topics.isEmpty ? "–" : k.topics.joined(separator: "\n"), long: true)
@@ -98,14 +104,6 @@ struct SocketCard: View {
                     .accessibilityIdentifier("socket-last-frame")
                 }
             }
-        } header: {
-            HStack(spacing: 8) {
-                Text("WebSocket")
-                Badge(text: label, tone: tone).accessibilityIdentifier("socket-state")
-            }
-            .font(.headline)
-            .textCase(nil)
-            .foregroundStyle(.primary)
         }
     }
 }

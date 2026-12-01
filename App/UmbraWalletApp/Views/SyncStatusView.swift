@@ -1,6 +1,9 @@
 // The sync's status at the top of every screen: a dot and the height the wallet's files are at. A tap shows its details
-// (what runs, or the height synced to; the last sync's time and bytes; the following of new heights; a problem) with
-// Sync now and Details. Ported from `syncStatus` of the web wallet's page, whose details show under the pointer.
+// in a popover, a list of rows a finger can read: Last sync (when it ended and how long it took, or the step under way),
+// KB up, KB down, WebSocket enabled and Files' last height; a problem's message; then Incremental Sync, Full Sync (which
+// drops what was synced, keeps the key and reads everything again) and Details, each a row wide. It scrolls when a large
+// text size makes it taller than the screen. Ported from `syncStatus` of the web wallet's page, whose details show under
+// the pointer.
 //
 // The dot, as the web wallet's: the problem's colour; beating during a sync; filled green while new heights arrive;
 // hollow and amber while following waits for its socket; hollow while nothing follows new heights. The height is the
@@ -24,6 +27,15 @@ struct SyncStatusView: View {
     /// The tab whose bar holds it: each tab has its own, and the UI tests find the one in view.
     let tab: Tab
     @State private var showing = false
+    /// The height the popover's list takes, measured; it starts at a guess.
+    @State private var detailsHeight: CGFloat = 520
+
+    static let popoverWidth: CGFloat = 340
+    /// Most of the screen's height under the bar, where a popover from the bar has room.
+    static var popoverMaxHeight: CGFloat {
+        let screen = (UIApplication.shared.connectedScenes.first as? UIWindowScene)?.screen.bounds.height ?? 700
+        return max(320, screen - 220)
+    }
 
     var body: some View {
         if let state = model.state {
@@ -44,15 +56,20 @@ struct SyncStatusView: View {
             .accessibilityIdentifier(model.tab == tab ? "sync-status" : "sync-status-\(tab.rawValue)")
             .accessibilityLabel("Height \(height(state).map(int) ?? "none"), \(about)")
             .popover(isPresented: $showing) {
-                details(state)
-                    .padding()
-                    .frame(minWidth: 280, idealWidth: 320)
-                    // Its own context, whatever the screen under it: light, the brand's blue as the tint, opaque.
-                    .environment(\.colorScheme, .light)
-                    .tint(Brand.blue)
-                    // The bar's own text colour (white over the blue and the black) would reach the popover.
-                    .foregroundStyle(Color.black)
-                    .compactPopover()
+                ScrollView {
+                    details(state)
+                        .background(GeometryReader { g in Color.clear.preference(key: DetailsHeight.self, value: g.size.height) })
+                }
+                // As wide as an iPhone 13's screen (390 points) less a margin each side; as tall as the list, up to most of
+                // the screen's height, scrolling beyond.
+                .frame(width: Self.popoverWidth, height: min(detailsHeight, Self.popoverMaxHeight))
+                .onPreferenceChange(DetailsHeight.self) { detailsHeight = $0 }
+                // Its own context, whatever the screen under it: light, the brand's blue as the tint, opaque.
+                .environment(\.colorScheme, .light)
+                .tint(Brand.blue)
+                // The bar's own text colour (white over the blue and the black) would reach the popover.
+                .foregroundStyle(Color.black)
+                .compactPopover()
             }
         }
     }
@@ -145,49 +162,138 @@ struct SyncStatusView: View {
     private func details(_ state: WalletState) -> some View {
         let v = state.view
         let last = model.lastSyncReport
-        VStack(alignment: .leading, spacing: 10) {
-            if model.running {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(model.busy)
-                    if let phase = model.phases.last {
-                        Text("\(phase.phase)\(phase.note.map { " · \($0.prefix(60))" } ?? "")").font(.caption).foregroundStyle(.secondary)
-                    }
-                }
-            } else {
-                Text(v.shieldedHeight.map { "Synced to height \(int($0))" } ?? "Not synced yet").font(.headline)
-            }
-            if let last, !model.running {
-                Text("Last sync \(ms(last.totals.ms)), \(bytes(last.totals.bytesUp)) up, \(bytes(last.totals.bytesDown)) down")
-                    .font(.caption).foregroundStyle(.secondary)
-            }
-            if let follow = v.following {
-                Badge(text: follow.connected ? "Following new heights, files at \(follow.shieldedHeight.map(int) ?? "–")" : "Following: not connected",
-                      tone: follow.connected ? .success : .plain)
-                    .accessibilityIdentifier("status-following")
-            } else if v.socket?.state == .stopped {
-                Badge(text: "WebSocket stopped").accessibilityIdentifier("status-following")
+        VStack(alignment: .leading, spacing: 18) {
+            VStack(spacing: 0) {
+                StatusRow(name: "Last sync", value: lastSyncText(last), id: "status-last-sync")
+                Divider()
+                StatusRow(name: "KB up", value: last.map { kilobytes($0.totals.bytesUp) } ?? "–", id: "status-up")
+                Divider()
+                StatusRow(name: "KB down", value: last.map { kilobytes($0.totals.bytesDown) } ?? "–", id: "status-down")
+                Divider()
+                StatusRow(name: "WebSocket enabled", value: v.following.map { $0.connected ? "Yes, connected" : "Yes, connecting" } ?? "No",
+                          id: "status-socket")
+                Divider()
+                StatusRow(name: "Files' last height", value: height(state).map(int) ?? "–", id: "status-height")
             }
             if !model.error.isEmpty { Message(text: model.error, place: "status") }
-            HStack {
-                Button("Sync now") {
+            VStack(alignment: .leading, spacing: 12) {
+                Button {
                     showing = false
                     Task { await model.sync() }
+                } label: {
+                    Text("Incremental Sync").frame(maxWidth: .infinity)
                 }
-                .buttonStyle(.borderedProminent)
-                .foregroundStyle(Color.white)
+                .buttonStyle(StatusButtonStyle(prominent: true))
                 .disabled(model.running)
-                .accessibilityIdentifier("sync-now")
-                Button("Details →") {
+                .accessibilityIdentifier("sync-incremental")
+                VStack(alignment: .leading, spacing: 6) {
+                    Button {
+                        showing = false
+                        Task { await model.fullSync() }
+                    } label: {
+                        Text("Full Sync").frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(StatusButtonStyle(prominent: false))
+                    .disabled(model.running)
+                    .accessibilityIdentifier("sync-full")
+                    Text("Deletes what is synced on this device, keeps the key, and reads everything again")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Button {
                     showing = false
                     model.tab = .details
+                } label: {
+                    Text("Details").frame(maxWidth: .infinity)
                 }
-                .buttonStyle(.bordered)
-                .foregroundStyle(Brand.blue)
+                .buttonStyle(StatusButtonStyle(prominent: false))
+                .accessibilityIdentifier("status-details")
             }
-            .controlSize(.small)
+        }
+        .padding(20)
+    }
+
+    /// When the last sync ended and how long it took; the step under way while one runs. A figure and its unit are
+    /// joined by a space no line breaks at, so a large text size never leaves "s" or "UTC" alone on a line.
+    private func lastSyncText(_ last: SyncReport?) -> String {
+        if model.running {
+            return model.phases.last.map { SyncProgress.words($0.phase) } ?? "Starting"
+        }
+        guard let last else { return "Not synced yet" }
+        let ended = (try? millisecondsOf(iso: last.startedAt)).map { isoString(milliseconds: $0 + Int64(last.totals.ms.rounded())) }
+        let joined = "\u{00A0}"
+        return "\(ended.map(clockOf) ?? clockOf(last.startedAt))\(joined)UTC, \(ms(last.totals.ms).replacingOccurrences(of: " ", with: joined))"
+    }
+}
+
+/// A name and its value in the status's popover, side by side with the value at the right; one under the other at the
+/// accessibility text sizes, where a line holds a few words. VoiceOver reads the name, then the value; the UI tests find
+/// the value by `id`.
+private struct StatusRow: View {
+    @Environment(\.dynamicTypeSize) private var size
+    let name: String
+    let value: String
+    let id: String
+
+    var body: some View {
+        Group {
+            if size.isAccessibilitySize {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(name).foregroundStyle(.secondary)
+                    Text(value).fontWeight(.medium)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            } else {
+                HStack(alignment: .firstTextBaseline, spacing: 12) {
+                    Text(name).foregroundStyle(.secondary)
+                    Spacer(minLength: 12)
+                    Text(value).fontWeight(.medium).multilineTextAlignment(.trailing)
+                }
+            }
         }
         .fixedSize(horizontal: false, vertical: true)
+        .padding(.vertical, 12)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(name)
+        .accessibilityValue(value)
+        .accessibilityIdentifier(id)
     }
+}
+
+/// The popover's buttons: a capsule a row wide and at least 50 points tall, the brand's blue filled (`prominent`) or
+/// tinted; disabled, a dark grey label on a light grey capsule, drawn here because the system's disabled look of a
+/// bordered button all but vanishes on the popover's white.
+private struct StatusButtonStyle: ButtonStyle {
+    let prominent: Bool
+
+    func makeBody(configuration: Configuration) -> some View {
+        Look(configuration: configuration, prominent: prominent)
+    }
+
+    private struct Look: View {
+        @Environment(\.isEnabled) private var enabled
+        let configuration: ButtonStyleConfiguration
+        let prominent: Bool
+
+        var body: some View {
+            configuration.label
+                .multilineTextAlignment(.center)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 12)
+                .frame(maxWidth: .infinity, minHeight: 50)
+                .foregroundStyle(!enabled ? Color.black.opacity(0.55) : prominent ? Color.white : Brand.blue)
+                .background(Capsule().fill(!enabled ? Color.black.opacity(0.1) : prominent ? Brand.blue : Brand.blue.opacity(0.16)))
+                .opacity(configuration.isPressed ? 0.65 : 1)
+                .contentShape(Capsule())
+        }
+    }
+}
+
+/// The height of the popover's list, for its frame.
+private struct DetailsHeight: PreferenceKey {
+    static var defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = max(value, nextValue()) }
 }
 
 #if DEBUG

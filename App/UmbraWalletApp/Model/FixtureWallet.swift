@@ -108,7 +108,8 @@ final class FixtureWallet: OpenWallet {
             $0.ms += $1.ms
             $0.networkMs += $1.networkMs
         }
-        return SyncReport(startedAt: isoString(milliseconds: currentMilliseconds()), kind: reports.isEmpty ? "first" : "incremental", scanner: "cpu (fixture)",
+        return SyncReport(startedAt: isoString(milliseconds: currentMilliseconds()), kind: reports.isEmpty || forgotten ? "first" : "incremental",
+                          scanner: "cpu (fixture)",
                           phases: phases, totals: totals, requests: requests, shielded: nil, dust: nil,
                           log: ["Fixture wallet of the UI tests: these figures are made up, and no request was sent."], error: nil)
     }
@@ -184,8 +185,9 @@ final class FixtureWallet: OpenWallet {
 
     func syncNow(progress: (@Sendable ([PhaseCost]) -> Void)?) async -> SyncReport {
         try? await Task.sleep(nanoseconds: 300_000_000)
-        forgotten = false
+        // A full sync after its data was dropped, as the live wallet's.
         let r = report
+        forgotten = false
         reports.append(r)
         progress?(r.phases)
         return r

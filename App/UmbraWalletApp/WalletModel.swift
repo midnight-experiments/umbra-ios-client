@@ -34,7 +34,9 @@ enum WalletRequest: Sendable {
     case follow(everyHeights: Int)
     case unfollow
     case close
-    case forget
+    /// Drops everything synced for the open wallet, the wallet `walletId`: what it holds, and every store Application
+    /// Support holds for it, from every server. The keys stay.
+    case forget(walletId: String)
     /// Closes the wallet and deletes everything Application Support holds for the wallet `walletId`, from every server.
     case logout(walletId: String)
 }
@@ -227,9 +229,10 @@ actor WalletModel {
             stopFollowing()
             wallet = nil
             return nil
-        case .forget:
+        case let .forget(walletId):
             stopFollowing()
             try wallet?.forgetData()
+            try Wallet.deleteStored(walletId: walletId, storage: try FileStorage.applicationSupport())
             return try state()
         case let .logout(walletId):
             stopFollowing()

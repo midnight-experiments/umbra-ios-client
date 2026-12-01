@@ -67,9 +67,9 @@ final class ScreenTour: XCTestCase {
         app.staticTexts["dust-balance"].tap()
 
         status.tap()
-        XCTAssertTrue(app.buttons["sync-now"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["sync-incremental"].waitForExistence(timeout: 5))
         try shot("status")
-        app.buttons["Details →"].tap()
+        app.buttons["status-details"].tap()
         // Details folded, then the last full sync open, its total and its requests.
         XCTAssertTrue(app.sectionHeader("last-full").waitForExistence(timeout: 5))
         try shot("details")
@@ -95,8 +95,8 @@ final class ScreenTour: XCTestCase {
         // Six more syncs: the last incremental one at the top, four of the five earlier syncs listed, and the sheet of all.
         for _ in 0..<6 {
             status.tap()
-            XCTAssertTrue(app.buttons["sync-now"].waitForExistence(timeout: 5))
-            app.buttons["sync-now"].tap()
+            XCTAssertTrue(app.buttons["sync-incremental"].waitForExistence(timeout: 5))
+            app.buttons["sync-incremental"].tap()
             Thread.sleep(forTimeInterval: 1)
             let synced = NSPredicate(format: "NOT (label CONTAINS 'syncing')")
             XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: synced, object: status)], timeout: 20), .completed)
@@ -145,9 +145,9 @@ final class ScreenTour: XCTestCase {
         try shot("wallet-following")
         notes.append("following: \(app.staticTexts["pending-when"].label); status: \(app.buttons["sync-status"].label)")
         app.buttons["sync-status"].tap()
-        XCTAssertTrue(app.staticTexts["status-following"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["sync-incremental"].waitForExistence(timeout: 5))
         try shot("status-following")
-        app.buttons["Details →"].tap()
+        app.buttons["status-details"].tap()
         app.openSection("socket")
         try shot("details-socket")
 

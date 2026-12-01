@@ -13,10 +13,8 @@ extension UmbraWalletAppUITests {
     /// Incremental syncs from the status's popover, one after the other (the fixture's takes 0.3 s).
     func syncAgain(_ app: XCUIApplication, times: Int) {
         for _ in 0..<times {
-            app.buttons["sync-status"].tap()
-            let sync = app.buttons["sync-now"]
-            XCTAssertTrue(sync.waitForExistence(timeout: 5))
-            sync.tap()
+            openStatus(app)
+            app.buttons["sync-incremental"].tap()
             Thread.sleep(forTimeInterval: 1)
             waitForSynced(app)
         }

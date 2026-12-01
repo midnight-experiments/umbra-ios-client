@@ -12,10 +12,10 @@ The iOS shell of the IPIR+SP client: a Swift package over the static libraries a
 | `scripts/vendor-umbradb-vectors.sh` | copies those vectors from a commit of an UmbraDB clone, without the server's own (`table-follow/`, `answer-at-a-height/`) |
 | `Sources/UmbraClient/` | UmbraDB's private-sync client library in Swift, ported from its TypeScript: the table layer (profile, shapes, placement, cells, capacity, the manifest, calls, refusals, routes, changes), the record formats (shielded, Dust spends and first coins, the date map, LEB128), the Merkle paths with the tree hash given by the caller, the IPIR+SP sizes and the masks file. It depends on nothing else in the package |
 | `Tests/UmbraClientTests/` | one XCTest file a vector folder, run on macOS (`scripts/test-client.sh`) |
-| `Sources/UmbraWallet/` | the wallet, ported from the web wallet's `src/` (`umbra-web-client`): HTTP and its meter, the PIR reader and its padding, storage, the scan over the CPU's cores, the shielded sync, the wallet and its view. The Dust sync comes next |
+| `Sources/UmbraWallet/` | the wallet, ported from the web wallet's `src/` (`umbra-web-client`): HTTP and its meter, the PIR reader and its padding, storage, the scan over the CPU's cores, the shielded sync, the Dust sync, the wallet and its view |
 | `Sources/umbra-sync/` | the macOS command line: one sync of a wallet, its reading written as the web wallet's `scripts/headless-sync.ts` writes it |
-| `Tests/UmbraWalletTests/` | the web wallet's tests ported case for case, the Dust commitment paths with the ledger's tree hash, the requests and the stores |
-| `scripts/stand-in-server.mjs`, `compare-web-wallet.*`, `failure-cases.sh` | the tools that compare `umbra-sync` with the web wallet against a real server, and its failure cases |
+| `Tests/UmbraWalletTests/` | the web wallet's tests ported case for case (`shielded`, `padding`, `pir`, `dust`), the vectors that need the ledger's functions (Dust first coins, commitment and generation paths, the walk and the check of the chains), the requests, the stores and the journal a failed sync rolls back |
+| `scripts/stand-in-server.mjs`, `compare-web-wallet.*`, `dust-value-at.mts`, `failure-cases.sh` | the tools that compare `umbra-sync` with the web wallet against a real server, and its failure cases |
 
 `Frameworks/` and `Sources/PsClient/ps_client.swift` are build outputs, copied in by `scripts/test.sh` and not
 committed. For distribution they would be zipped into a release asset and referenced with
@@ -44,34 +44,52 @@ and its tests out of the package (`Package.swift`), so nothing has to be built f
 also runs `BindingsTests`, and the round trip is skipped because `PS_SERVER` is not set. The vectors are
 `vendor/umbradb/test/private-sync/vectors/`, or the folder `UMBRADB_VECTORS` names. What the vectors hold that only the
 ledger computes is not asserted here: the tree hash (group roots, the hashed siblings, a path's root), Dust coins
-derived from a record or a spend, and the parameters' own bytes; the Rust library gives those.
+derived from a record or a spend, and the parameters' own bytes; the Rust library gives those, and
+`Tests/UmbraWalletTests/` asserts the first two (the parameters' bytes wait for sending).
 
 ## UmbraWallet and umbra-sync
 
-`UmbraWallet` (`Sources/UmbraWallet/`) is the wallet over `UmbraClient` and the Rust library: so far the shielded half
-(the manifest, the files by byte range with `If-Match`, the scan on the device, the candidates' records and the paths
-by padded PIR calls, the spends from the nullifier file), as the web wallet syncs it. `umbra-sync` syncs one wallet on
-the Mac. The mnemonic is read from an environment variable (`PSS_MNEMONIC_A` by default) and is never printed or
-written; the wallet's data is kept in memory, or in a folder with `--storage`:
+`UmbraWallet` (`Sources/UmbraWallet/`) is the wallet over `UmbraClient` and the Rust library, synced as the web wallet
+syncs it. The shielded half: the manifest, the files by byte range with `If-Match`, the scan on the device, the
+candidates' records and the paths by padded PIR calls, the spends from the nullifier file. The Dust half
+(`Sync/Dust.swift`): the first-coins map scanned with the wallet's Dust key and the candidates' records by PIR, the
+spend file from the chunk holding its next entry, the walk of each chain through it with the ledger's nullifier and
+successor (no request), one call to `paths` that checks every coin the walk reached and gives each chain's last coin
+its path, one call to `generation-paths` for the Night records' paths, the change log of the Nights spent, and each
+chain's value at a time. A sync that fails leaves both halves as they were, in memory and in storage
+(`Storage/SyncJournal.swift`). `umbra-sync` syncs one wallet on the Mac. The mnemonic is read from an environment
+variable (`PSS_MNEMONIC_A` by default) and is never printed or written; the wallet's data is kept in memory, or in a
+folder with `--storage`:
 
 ```sh
 swift build -c release --product umbra-sync
-(set -a; . <a file that sets PSS_MNEMONIC_A>; set +a; .build/release/umbra-sync --no-dust --server http://127.0.0.1:10540 --padding full --out reading.json)
+(set -a; . <a file that sets PSS_MNEMONIC_A>; set +a; .build/release/umbra-sync --server http://127.0.0.1:10540 --padding full --out reading.json)
 ```
 
-`--no-dust` is required until the Dust sync is built. The other options are `headless-sync.ts`'s: `--env`, `--syncs`,
-`--wait`, `--history`, `--genesis`, `--start-date`, `--calls`, `--short`.
+The options are `headless-sync.ts`'s: `--env`, `--syncs`, `--wait`, `--history`, `--genesis`, `--start-date`,
+`--calls`, `--short`, `--no-dust`; and `--storage DIR`, `--scan-threads N`, and `--at TIME`, the time the view values
+the Dust at (by default when the view is made).
 
 `scripts/compare-web-wallet.sh` syncs one wallet with `umbra-sync` and then with the web wallet's `headless-sync.ts`
 through `scripts/stand-in-server.mjs`, which pins the server's latest manifests at one height so both read the same
-height, and compares the two readings field by field and the requests phase by phase (`compare-web-wallet.mjs`).
-`scripts/failure-cases.sh` runs a stored wallet through the stand-in while it answers another genesis, `412`, a height
-that left the window, or closes every connection, and checks the reason is reported and the wallet unchanged.
+height (and holds the files that change in place, the Dust spend file and generation roots, as they were then), and
+compares the two readings field by field and the requests phase by phase (`compare-web-wallet.mjs`). What the Dust is
+worth depends on the time: the web wallet's chains are valued with its own functions at `umbra-sync`'s time
+(`dust-value-at.mts`), and at a second time when a chain still gains. `scripts/failure-cases.sh` runs a stored wallet
+through the stand-in while it answers another genesis, `412`, a height that left the window, closes every connection,
+or closes the Dust routes alone (the shielded half has saved when the Dust sync fails), and checks the reason is
+reported and both halves unchanged.
 
-Measured on 2026-11-30 against a local Preprod server (an M4 Max, release build): for the two test wallets and each of
-the five padding policies, the readings and the requests equal the web wallet's; a first sync reads 3.4 MB and takes
-1.5 s, of which 1.2 s is the scan of 76,098 entries on 8 threads; a second sync with no new entry downloads 20 kB. Not
-measured: a phone, and a first sync with a start date.
+Measured on 2026-12-01 (UTC) against a local Preprod server (an M4 Max, release build): for the two test wallets and
+each of the five padding policies, the readings (coins, Dust chains, the balance at one time) and the requests equal
+the web wallet's. A first sync of both halves sends 24 requests, reads 5.4 to 6.7 MB depending on the padding, and
+takes 1.6 to 1.7 s, of which 1.2 s is the scan of 76,098 entries on 8 threads and 0.1 to 0.3 s the Dust half (the
+spend file is 1.9 MB of 198,000 entries; the request building of the `paths` call is most of the rest). A second
+sync from stored data six blocks later reads 92 kB (1.6 % of the first: the spend file from its last chunk, a block of
+masks, the five calls), and its reading equals a fresh sync's and the web wallet's; the incremental syncs' requests
+equal the web wallet's at one height and at two. A failed sync, the Dust half failing after the shielded half saved
+included, leaves storage byte for byte as it was. Not measured: a phone, a first sync with a start date, and a wallet
+with a Night spent or a chain that moved between two syncs (neither test wallet has one).
 
 ## Build and test
 

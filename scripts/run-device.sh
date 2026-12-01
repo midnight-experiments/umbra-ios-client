@@ -14,7 +14,8 @@
 #                     no relay is needed). Config's "This Mac" choice still offers the local server, for the simulator.
 #   NODE              the same for the node; by default the public Preprod node, wss://preprod-rpc.zkdojo.com.
 #   PROVER            the same for the proof server; empty by default, as the app does not send.
-#   DEVICE            the phone, as `xcrun devicectl list devices` names it; by default the first available iPhone.
+#   DEVICE            the phone, as `xcrun devicectl list devices` names it; by default the first iPhone listed as
+#                     available or connected.
 #   CONFIGURATION     Release (default) or Debug.
 # The build goes to build/DeviceDerivedData. Needs Frameworks/ (scripts/test.sh, or the Rust repository's
 # scripts/build-ios.sh and the two copies it makes), XcodeGen, and for install and launch the phone connected, unlocked,
@@ -44,7 +45,9 @@ build() {
 
 device() {
   if [[ -n "${DEVICE:-}" ]]; then echo "$DEVICE"; return; fi
-  xcrun devicectl list devices 2>/dev/null | grep -E 'available.*iPhone|iPhone.*available' \
+  # A phone reachable for an install is listed as `available (paired)` or, once a tunnel to it is open, `connected`;
+  # `unavailable` is neither.
+  xcrun devicectl list devices 2>/dev/null | grep -E 'iPhone' | grep -Ev 'unavailable' | grep -E 'available|connected' \
     | grep -oE '[0-9A-F]{8}(-[0-9A-F]{4}){3}-[0-9A-F]{12}' | head -1
 }
 

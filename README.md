@@ -246,8 +246,14 @@ new. Remove key deletes the Keychain entry and returns to the first screen; Forg
   typed whether it answers (and sends nothing of the wallet); the network and the genesis expected; the start date, the scan
   of the commitments file (Metal, or the CPU's cores), the padding of the PIR calls, keeping synced data, the following
   of new heights; Save and sync, Defaults, Remove key, Forget synced data.
-- **The status at the top of every screen**: a dot (green while new heights arrive) and the height the files are at;
-  a tap shows the last sync, the following, Sync now and Details.
+- **The status at the top of every screen**: a dot (green while new heights arrive, beating during a sync the screens
+  started) and the height the files are at; a tap shows the last sync, the following, Sync now and Details. On iOS 26
+  the system draws a bubble around it: the label has 6 points of its own before the dot and 5 after the height, so
+  the dot and the last digit are each about 10 points from the bubble's edge (measured on the "iPhone 17" simulator for
+  seven and eight digits, the "–" before a first sync, each kind of dot, the three screens and the largest text size).
+  The beat is the dot's opacity, computed from the clock on each frame inside its 10 points; it is not an animation, so
+  no change of the bar's layout is carried and repeated by it. Not checked on iOS 16 to 18, where there is no bubble
+  (no simulator of them here).
 
 **Following new heights** (on by default, a sync at every height; Config sets the interval): once a wallet has synced,
 the app opens the WebSocket and each new height's public entries arrive on it; a coin of the wallet's in them is a
@@ -333,7 +339,9 @@ The **fixture wallet** (`-UmbraUITestFixture`, Debug builds only) opens with the
 and shows made-up coins, chains and a made-up sync report; it sends no request. It exists because a token's rows and
 the Send form need coins, and the test wallets' words may not be typed by a test. `-UmbraUITestReset` (Debug builds
 only) deletes the Keychain entry, the configuration and the stored data at launch. `-UmbraMetalTest no-device` and
-`-UmbraMetalTest check-fails` (Debug builds only) take the Metal device away or give the known scan other matches. A
+`-UmbraMetalTest check-fails` (Debug builds only) take the Metal device away or give the known scan other matches.
+`-UmbraUITestDot <danger|busy|live|waiting|off>`, `-UmbraUITestBeat <opacity>` and `-UmbraUITestHeight <height>` (Debug
+builds only) set the status's dot, hold its beat at one opacity and show another height, for screenshots of each. A
 Release build has none of them.
 
 `scripts/ui-test.sh tour` takes a screenshot of each screen of the fixture wallet (`ScreenTour.swift`), into

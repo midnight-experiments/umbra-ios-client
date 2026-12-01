@@ -5,6 +5,15 @@
 // The dot, as the web wallet's: the problem's colour; beating during a sync; filled green while new heights arrive;
 // hollow and amber while following waits for its socket; hollow while nothing follows new heights. The height is the
 // one the files are at: the last height applied while following, else the last sync's.
+//
+// On iOS 26 the system draws a bubble (a glass capsule) around a bar's item, and the label's own bounds are all the room
+// it has there: the label has padding of its own at both ends, so the dot at the start and the height's last digit at the
+// end are as far from the bubble's edge. The beat is the dot's opacity computed from the clock on each frame, not an
+// animation: a repeating animation started with the dot can carry any change of the bar's layout made in the same moment
+// (the height's width, the item appearing) and repeat it forever, the likely cause of a dot seen moving out of the bubble
+// on a phone; now nothing but its opacity changes, inside its 10 points. In Debug builds, launch arguments set the dot's kind (`-UmbraUITestDot busy`),
+// hold the beat at one opacity (`-UmbraUITestBeat 1`) and show another height (`-UmbraUITestHeight 12345678`), for the
+// screenshots of each kind and size.
 
 import SwiftUI
 import UIKit
@@ -28,6 +37,8 @@ struct SyncStatusView: View {
                         .lineLimit(1)
                         .fixedSize()
                 }
+                .padding(.leading, Self.leadingRoom)
+                .padding(.trailing, Self.trailingRoom)
             }
             .buttonStyle(.plain)
             .accessibilityIdentifier(model.tab == tab ? "sync-status" : "sync-status-\(tab.rawValue)")
@@ -46,13 +57,26 @@ struct SyncStatusView: View {
         }
     }
 
-    private enum Kind { case danger, busy, live, waiting, off }
+    /// The room inside the bubble before the dot and after the height, beyond the bubble's own (about 4 points each
+    /// side on iOS 26): the dot fills its frame to the edge, and a digit's glyph stops about 1.3 points short of its own,
+    /// so 6 and 5 leave the dot and the last digit about 10 points from the bubble's edge each (measured on the
+    /// "iPhone 17" simulator).
+    static let leadingRoom: CGFloat = 6
+    static let trailingRoom: CGFloat = 5
+
+    fileprivate enum Kind: String { case danger, busy, live, waiting, off }
 
     private func height(_ state: WalletState) -> Int? {
-        state.view.following?.shieldedHeight ?? state.view.shieldedHeight
+        #if DEBUG
+        if let height = DebugStatus.height { return height }
+        #endif
+        return state.view.following?.shieldedHeight ?? state.view.shieldedHeight
     }
 
     private var dotKind: Kind {
+        #if DEBUG
+        if let kind = DebugStatus.kind { return kind }
+        #endif
         let follow = model.state?.view.following
         return !model.error.isEmpty ? .danger : model.running ? .busy : follow?.connected == true ? .live : follow != nil ? .waiting : .off
     }
@@ -65,19 +89,33 @@ struct SyncStatusView: View {
 
     private struct Dot: View {
         let kind: Kind
-        @State private var beat = false
         @Environment(\.colorScheme) private var scheme
 
         var body: some View {
             // An image in its own colours: iOS 26 draws a bar's items through the glass, which dims a shape's colour on
             // the Wallet screen's blue (a green dot showed near black there); an image of original rendering keeps it.
-            Image(uiImage: Self.image(color: UIColor(color), filled: kind != .off && kind != .waiting))
+            let dot = Image(uiImage: Self.image(color: UIColor(color), filled: kind != .off && kind != .waiting))
                 .renderingMode(.original)
                 .frame(width: 10, height: 10)
-                .opacity(kind == .busy && beat ? 0.35 : 1)
-                .animation(kind == .busy ? .easeInOut(duration: 0.6).repeatForever() : .default, value: beat)
-                .onAppear { beat = kind == .busy }
-                .onChange(of: kind) { beat = $0 == .busy }
+            if kind == .busy {
+                #if DEBUG
+                if let held = DebugStatus.beat {
+                    dot.opacity(held)
+                } else {
+                    TimelineView(.animation) { context in dot.opacity(Self.beat(at: context.date)) }
+                }
+                #else
+                TimelineView(.animation) { context in dot.opacity(Self.beat(at: context.date)) }
+                #endif
+            } else {
+                dot
+            }
+        }
+
+        /// The beat's opacity at a moment: from 1 down to 0.35 and back every 1.2 seconds, eased at both ends.
+        static func beat(at date: Date) -> Double {
+            let phase = date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 1.2) / 1.2
+            return 0.675 + 0.325 * cos(2 * Double.pi * phase)
         }
 
         /// A dot of 10 points: a ring of 2 points, filled or not.
@@ -151,6 +189,21 @@ struct SyncStatusView: View {
         .fixedSize(horizontal: false, vertical: true)
     }
 }
+
+#if DEBUG
+/// The Debug build's launch arguments for the status: the dot's kind, the beat held at one opacity, another height.
+private enum DebugStatus {
+    static let kind: SyncStatusView.Kind? = value("-UmbraUITestDot").flatMap(SyncStatusView.Kind.init(rawValue:))
+    static let beat: Double? = value("-UmbraUITestBeat").flatMap(Double.init)
+    static let height: Int? = value("-UmbraUITestHeight").flatMap { Int($0) }
+
+    private static func value(_ name: String) -> String? {
+        let arguments = ProcessInfo.processInfo.arguments
+        guard let i = arguments.firstIndex(of: name), i + 1 < arguments.count else { return nil }
+        return arguments[i + 1]
+    }
+}
+#endif
 
 private extension View {
     /// A popover on a phone too, where iOS 16.4 and later allow it; a sheet on iOS 16.0 to 16.3.

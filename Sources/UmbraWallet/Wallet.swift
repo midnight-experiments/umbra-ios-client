@@ -1,6 +1,6 @@
 // The wallet: its keys, its shielded and Dust halves, a sync of both against one server, what each sync cost, the
-// following of new heights (`Follow.swift`), and the view the screens draw. Ported from the web wallet's
-// `src/wallet.ts`, without sending (phase 8 of the plan).
+// following of new heights (`Follow.swift`), the transfers it sent (`Send/SentTransfer.swift`), and the view the screens
+// draw. Ported from the web wallet's `src/wallet.ts`; a transfer's steps are in `Send/`.
 //
 // A sync that fails leaves the wallet as it was before it, both halves: what it holds in memory goes back to the state
 // the sync started from, and storage goes back byte for byte (`SyncJournal`: the shielded half saves before the Dust
@@ -98,8 +98,12 @@ public final class Wallet {
     /// kept apart from the 60 in `reports`, which a wallet that syncs at every height fills with incremental syncs
     /// within minutes. Kept with them, in memory: neither is written to storage.
     public private(set) var lastFullSync: SyncReport?
-    /// The core's ledger parameters, read at each sync.
+    /// The core's ledger parameters, read at each sync (not stored: a transfer after a relaunch syncs first).
     public private(set) var parameters: JSONValue?
+    /// When the last sync that passed ended, milliseconds since 1970 (the web wallet's `#syncedAt`); nil before one.
+    public private(set) var syncedAt: Int64?
+    /// The transfers this wallet sent, oldest first, kept with its data (`SentTransfer`).
+    public internal(set) var transfers: [SentTransfer] = []
     public let prover: String?
     public let node: String?
     public let scanner: Scanner
@@ -149,6 +153,7 @@ public final class Wallet {
         let wallet = try Wallet(server: base, keys: keys, options: options, storage: storage, transport: transport, scanner: scanner, prefix: prefix)
         try wallet.shielded.load()
         try wallet.dust?.load()
+        wallet.transfers = try loadTransfers(wallet.shielded.storage, prefix: prefix)
         return wallet
     }
 
@@ -248,6 +253,8 @@ public final class Wallet {
         if error != nil {
             shieldedSummary = nil
             dustSummary = nil
+        } else {
+            syncedAt = currentMilliseconds()
         }
         let report = SyncReport(startedAt: startedAt, kind: kind, scanner: scanner.name, phases: meter.phases, totals: meter.totals(),
                                 requests: meter.requests, shielded: shieldedSummary, dust: dustSummary, log: log.all, error: error)
@@ -359,7 +366,7 @@ public final class Wallet {
             entries: s.state.scanned, coins: coins, balances: s.balances(), pending: s.state.candidates.count, dust: try dustView(at: at),
             parameters: parameters, prover: prover, node: node, feeReady: try dust.map { try !feeChains(keys: keys, wallet: $0).isEmpty } ?? false,
             tables: try tables(), held: held(), padding: options.padding.rawValue, following: following?.status,
-            socket: following?.socketView ?? stoppedSocket)
+            socket: following?.socketView ?? stoppedSocket, sent: transfers)
     }
 
     /// The Dust half as the screens show it, valued at `at` (milliseconds): each chain's last coin, what it is worth and

@@ -98,7 +98,8 @@ final class AppModel: ObservableObject {
     /// Whether the launch has read the Keychain yet.
     @Published private(set) var launched = false
 
-    private let model: WalletModel
+    /// The wallet's model; the Send sheet's transfer (`TransferModel`) runs its steps on the wallet through it too.
+    let model: WalletModel
     /// The scan on the GPU, with its fallback; made once a launch.
     let metal: MetalScan
     /// Whether the app is in the foreground, as the scan asks it from the wallet's thread.
@@ -111,10 +112,11 @@ final class AppModel: ObservableObject {
     init() {
         var fixture = false
         #if DEBUG
-        // The UI tests' launch arguments: a clean start, and the fixture wallet instead of a live one.
+        // The UI tests' launch arguments: a clean start, and a fixture wallet instead of a live one (the transfer fixture's
+        // is chosen by the model).
         let arguments = ProcessInfo.processInfo.arguments
         if arguments.contains("-UmbraUITestReset") { Self.resetForUITests() }
-        fixture = arguments.contains("-UmbraUITestFixture")
+        fixture = arguments.contains("-UmbraUITestFixture") || arguments.contains(TransferFixtureWallet.argument)
         #endif
         let loaded = AppConfig.load()
         config = loaded
@@ -136,7 +138,7 @@ final class AppModel: ObservableObject {
     }
 
     /// Shows `next` unless a later state is shown already, and only while a wallet is open.
-    private func take(_ next: WalletState?) {
+    func take(_ next: WalletState?) {
         guard let next else {
             state = nil
             return

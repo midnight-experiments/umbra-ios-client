@@ -15,7 +15,11 @@
 # Config test reaches, default the Preprod node ws://192.168.100.82:9944), ONLY_TEST (one test of the UI tests, by its
 # name), MATERIAL (a folder holding the proving material: the prover's tests download it from a second stand-in,
 # scripts/stand-in-material.mjs, on 127.0.0.1 and a free port above 10000; without it they are skipped),
-# MATERIAL_PUBLIC (1: the one test that downloads the material from Midnight's data provider runs too).
+# MATERIAL_PUBLIC (1: the one test that downloads the material from Midnight's data provider runs too), SEND (1: the
+# sending tests' stand-in node, scripts/stand-in-node.mjs, on 127.0.0.1 and a free port above 10000, answering for the
+# transfer fixture's made-up chain: its genesis, its Zswap root at its height; it keeps the transactions it is sent in
+# OUT/node-kept/ and its log in OUT/node.jsonl, and sends nothing anywhere; without it those tests are skipped),
+# TEXT_SIZE (a content size category the sending tests run the app at, as UICTContentSizeCategoryAccessibilityL).
 #
 # The tests are built once (build-for-testing); each run edits a copy of the .xctestrun to hand the tests their
 # variables. Nothing secret is passed here, and no test types a test wallet's words: XCUITest records the text a test
@@ -45,8 +49,9 @@ setenv() { "$PB" -c "Delete $TARGET:EnvironmentVariables:$1" "$RUN" 2>/dev/null 
 
 STAND_IN_PID=""
 MATERIAL_PID=""
+NODE_PID=""
 cleanup() {
-  for pid in $STAND_IN_PID $MATERIAL_PID; do kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true; done
+  for pid in $STAND_IN_PID $MATERIAL_PID $NODE_PID; do kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true; done
 }
 trap cleanup EXIT
 
@@ -85,6 +90,28 @@ case "$MODE" in
       setenv MATERIAL_STAND_IN "http://127.0.0.1:$MPORT"
     fi
     if [[ "${MATERIAL_PUBLIC:-}" == 1 ]]; then setenv MATERIAL_PUBLIC 1; fi
+    # The sending tests' stand-in node: the transfer fixture's chain.
+    if [[ "${SEND:-}" == 1 ]]; then
+      NPORT=""
+      for _ in $(seq 1 50); do
+        candidate=$((10000 + RANDOM % 50000))
+        if [[ "$candidate" != "$PORT" && "$candidate" != "$CLOSED" && "$candidate" != "${MPORT:-}" ]] && ! nc -z 127.0.0.1 "$candidate" 2>/dev/null; then
+          NPORT="$candidate"; break
+        fi
+      done
+      [[ -n "$NPORT" ]] || { echo "no free port" >&2; exit 1; }
+      FIXTURE="$HERE/Tests/UmbraWalletTests/Fixtures/transfer-web-wallet.json"
+      CHAIN="$(node -e 'const m = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).sync.shielded.manifest;
+        console.log(`${m.genesis} ${m.height} ${m.names.paths.root}`)' "$FIXTURE")"
+      read -r GENESIS HEIGHT ROOT <<< "$CHAIN"
+      node "$HERE/scripts/stand-in-node.mjs" --port "$NPORT" --metadata "$HERE/Tests/UmbraWalletTests/Fixtures/preprod-metadata.bin" \
+        --log "$OUT/node.jsonl" --genesis "$GENESIS" --best "$HEIGHT" --root "$HEIGHT:$ROOT" --keep "$OUT/node-kept" > "$OUT/node.log" 2>&1 &
+      NODE_PID=$!
+      for _ in $(seq 1 60); do grep -q "stand-in node on" "$OUT/node.log" 2>/dev/null && break; sleep 0.5; done
+      setenv NODE_STAND_IN "ws://127.0.0.1:$NPORT"
+      setenv NODE_LOG "$OUT/node.jsonl"
+    fi
+    if [[ -n "${TEXT_SIZE:-}" ]]; then setenv TEXT_SIZE "$TEXT_SIZE"; fi
     setenv NODE "${NODE:-ws://192.168.100.82:9944}"
     # The WebSocket card's test writes its screenshots here, and the open checks what they read.
     setenv SHOTS "$OUT/shots"

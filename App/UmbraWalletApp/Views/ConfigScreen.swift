@@ -44,11 +44,11 @@ struct ConfigScreen: View {
             address(.server, "UmbraDB server (base URL)", text: $model.draft.server,
                     hint: "The private-sync server the wallet syncs from. On the simulator, 127.0.0.1 is this Mac.")
             address(.prover, "Proof server (base URL)", text: $model.draft.prover,
-                    hint: "Not used: this version of the app does not send, so only Test reaches this address. A transfer's proofs are made from "
-                        + "the coins' secret keys, so a proof server must be your own. Empty: none.")
+                    hint: "Not used: a transfer's proofs are made on this device (Details, Prover), so only Test reaches this address. A proof "
+                        + "server is given the coins' secret keys, so one must be your own. Empty: none.")
             address(.node, "Node (WebSocket URL)", text: $model.draft.node,
-                    hint: "Where a transfer would be submitted, and a second reading of the root it states; this version submits nothing, so "
-                        + "only Test reaches it. Empty: no node.")
+                    hint: "Where a transfer is submitted, after the node's verdict and a second reading of the root it states. Empty: no node, "
+                        + "and nothing can be sent.")
             MaterialSourceField()
         } header: {
             header("Addresses")

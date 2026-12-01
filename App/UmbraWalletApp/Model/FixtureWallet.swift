@@ -8,9 +8,14 @@
 // socket is opened for it. Launched with `-UmbraUITestFixtureFollowing` too, it shows a made-up following instead (a
 // socket's record connected with a sync every 5 heights, 2 of them received since the last, and one coin seen and not
 // fetched), for the pending banner's "in N blocks" and the status while following.
+//
+// Its coins are made up, so it cannot build a transfer: the Send sheet's review works, and Send now says why it goes no
+// further. The UI tests of sending use the transfer fixture (`TransferFixture.swift`), whose chain is made up too but
+// whole.
 
 #if DEBUG
 import Foundation
+import PsClient
 import UmbraClient
 import UmbraWallet
 
@@ -210,5 +215,19 @@ final class FixtureWallet: OpenWallet {
         moved.reports = reports
         return moved
     }
+
+    var syncedAt: Int64? { reports.isEmpty ? nil : currentMilliseconds() }
+
+    var hasParameters: Bool { true }
+
+    func transferNow() -> Int64 { currentMilliseconds() }
+
+    func draft(_ request: TransferRequest, now: UInt64) throws -> DraftedTransfer {
+        throw WalletError("this fixture wallet's coins are made up, with no paths to a root: it cannot build a transfer")
+    }
+
+    func markSent(_ hash: String?, positions: [Int], chain: Int?) throws {}
+
+    func record(_ transfer: SentTransfer) throws {}
 }
 #endif

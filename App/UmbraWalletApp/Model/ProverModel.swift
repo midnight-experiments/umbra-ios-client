@@ -6,16 +6,30 @@
 // "Prove the test transactions" proves the two synthetic transactions bundled with the wallet's package (made-up keys,
 // public: `TestTransactions.swift`), one after the other. Since they are public, each proved result is written to the
 // app's Documents folder (`prover-tests/<kind>-<time>.proved.bin`, with a line of its figures in `proofs.jsonl`), where a
-// verifier outside the app reads it (`scripts/app-proofs.sh fetch`). A transfer's transaction is never written anywhere.
+// verifier outside the app reads it (`scripts/app-proofs.sh fetch`). A transfer is proved through the same prover
+// (`proveTransfer`, the Send sheet's), one request at a time with the others; its transaction is never written
+// anywhere, proved or not.
+//
+// The last proof made on this device (its time, its number of proofs, its threads) is kept in the user defaults: the
+// Send sheet's review estimates a transfer's proofs from it, and says when there is none.
 //
 // The prover proves with the Rust library's `prove` and the material, read and checked from the store at the first
 // proof and kept until the material is downloaded again or deleted. In Debug builds the UI tests' `-UmbraUITestReset`
-// deletes the material and the thread setting too.
+// deletes the material, the thread setting and the last proof too, and `-UmbraUITestProverRoom <MiB>` makes the room iOS
+// reports for the app that many MiB (a simulator reports none), so the refusal for too little memory can be seen.
 
 import Foundation
 import PsClient
 import SwiftUI
 import UmbraWallet
+
+/// A proof made on this device: what the Send sheet's estimate is made from.
+struct MeasuredProof: Codable, Equatable {
+    let seconds: Double
+    let proofs: Int
+    let threads: Int
+    let label: String
+}
 
 /// The material as the prover takes it, read from the store once and kept: reached from the prover's thread.
 final class MaterialCache: @unchecked Sendable {
@@ -53,8 +67,13 @@ final class ProverModel: ObservableObject {
     @Published private(set) var threads: Int
     /// The requests made since launch, in the order made.
     @Published private(set) var requests: [ProvingRequest] = []
+    /// The last proof made on this device, kept over launches.
+    @Published private(set) var lastProof: MeasuredProof?
 
     private static let threadsKey = "umbra-prover-threads"
+    private static let lastProofKey = "umbra-prover-last-proof"
+    /// The proofs each request takes, by its identifier.
+    private var proofCounts: [UUID: Int] = [:]
     private let store: MaterialStore?
     private let cache: MaterialCache
     private var prover: Prover!
@@ -63,17 +82,26 @@ final class ProverModel: ObservableObject {
 
     init() {
         #if DEBUG
-        if ProcessInfo.processInfo.arguments.contains("-UmbraUITestReset") {
+        let arguments = ProcessInfo.processInfo.arguments
+        if arguments.contains("-UmbraUITestReset") {
             UserDefaults.standard.removeObject(forKey: Self.threadsKey)
+            UserDefaults.standard.removeObject(forKey: Self.lastProofKey)
             try? MaterialStore.applicationSupport().remove()
         }
+        var system = ProverSystem.current
+        if let i = arguments.firstIndex(of: "-UmbraUITestProverRoom"), i + 1 < arguments.count, let mebibytes = UInt64(arguments[i + 1]) {
+            system.availableMemory = { mebibytes << 20 }
+        }
+        #else
+        let system = ProverSystem.current
         #endif
+        lastProof = UserDefaults.standard.data(forKey: Self.lastProofKey).flatMap { try? JSONDecoder().decode(MeasuredProof.self, from: $0) }
         let kept = UserDefaults.standard.integer(forKey: Self.threadsKey)
         threads = kept > 0 ? min(kept, Prover.maxThreads) : Prover.defaultThreads
         store = try? MaterialStore.applicationSupport()
         let cache = MaterialCache(store)
         self.cache = cache
-        prover = Prover(prove: { unproven, threads in try prove(unproven: unproven, material: cache.get(), threads: threads) },
+        prover = Prover(prove: { unproven, threads in try prove(unproven: unproven, material: cache.get(), threads: threads) }, system: system,
                         onChange: { [weak self] r in Task { @MainActor in self?.changed(r.id) } })
         files = store?.states() ?? []
     }
@@ -153,6 +181,7 @@ final class ProverModel: ObservableObject {
                 let transaction = try TestTransaction(kind)
                 let r = prover.submit(transaction, label: label, threads: threads)
                 testKinds[r.id] = kind
+                proofCounts[r.id] = kind == "zswap-transfer" ? 3 : 1
                 show(r)
             } catch {
                 downloadNote = Prover.reason(error)
@@ -165,12 +194,38 @@ final class ProverModel: ObservableObject {
         if let r = prover.request(id) { show(r) }
     }
 
+    /// A transfer's unproved transaction, proved with the threads set, after the requests made before it. The prover
+    /// clears it when the request ends; the result is the request's (`ended`), never written anywhere.
+    func proveTransfer(_ transfer: DraftedTransfer, label: String, proofs: Int) -> UUID {
+        let r = prover.submit(transfer, label: label, threads: threads)
+        proofCounts[r.id] = proofs
+        show(r)
+        return r.id
+    }
+
+    /// Waits until a request ends; nil for one this prover never made.
+    func ended(_ id: UUID) async -> ProvingRequest? {
+        await prover.ended(id)
+    }
+
+    /// The time the proofs of a transfer of `proofs` proofs would take on this device, from the last proof made here:
+    /// nil when none was made.
+    func estimate(proofs: Int) -> (seconds: Double, from: MeasuredProof)? {
+        guard let last = lastProof, last.proofs > 0 else { return nil }
+        return (last.seconds / Double(last.proofs) * Double(proofs), last)
+    }
+
     /// A request changed: the screens take it as the prover holds it now (the latest of the changes told).
     private func changed(_ id: UUID) {
         guard let r = prover.request(id) else { return }
         let ended = requests.first { $0.id == id }.map { !$0.state.ended && r.state.ended } ?? r.state.ended
         show(r)
         if ended, r.state == .done, let kind = testKinds[id] { keep(r, kind: kind) }
+        if ended, r.state == .done, let seconds = r.seconds, let proofs = proofCounts[id] {
+            let measured = MeasuredProof(seconds: seconds, proofs: proofs, threads: r.threads, label: r.label)
+            lastProof = measured
+            if let data = try? JSONEncoder().encode(measured) { UserDefaults.standard.set(data, forKey: Self.lastProofKey) }
+        }
     }
 
     private func show(_ r: ProvingRequest) {

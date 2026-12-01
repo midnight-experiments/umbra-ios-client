@@ -584,10 +584,15 @@ final class UmbraWalletAppUITests: XCTestCase {
         XCTAssertTrue(el(app, "review-amount").waitForExistence(timeout: 5))
         XCTAssertTrue(el(app, "review-coins").label.contains("2 coins of 13.25"))
         XCTAssertTrue(el(app, "review-change").label.contains("none"))
+        // Send now waits for the prover's material (a clean start holds none), and says so. Both lie below the screen's
+        // first rows: brought into view before they are looked for.
         let sendNow = app.buttons["send-now"]
+        bring(app, sendNow)
         XCTAssertTrue(sendNow.exists)
         XCTAssertFalse(sendNow.isEnabled)
-        XCTAssertTrue(app.staticTexts["send-not-built"].label.hasPrefix("Sending is not built in this version"))
+        let material = el(app, "send-material")
+        bring(app, material)
+        XCTAssertTrue(material.label.hasPrefix("The prover needs its proving material"), material.label)
 
         // One coin that holds the amount, and its change.
         app.buttons["send-back"].tap()
@@ -596,6 +601,7 @@ final class UmbraWalletAppUITests: XCTestCase {
         XCTAssertTrue(el(app, "review-coins").waitForExistence(timeout: 5))
         XCTAssertTrue(el(app, "review-coins").label.contains("1 coin of 12.5"))
         XCTAssertTrue(el(app, "review-change").label.contains("11.5"))
+        bring(app, app.buttons["send-now"])
         XCTAssertFalse(app.buttons["send-now"].isEnabled)
 
         // A token whose coin waits for a sync: nothing of it can be sent now.

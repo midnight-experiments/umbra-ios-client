@@ -1,16 +1,20 @@
 #!/usr/bin/env node
 // A stand-in Midnight node for the tests of the node's client (`Sources/UmbraWallet/Send/Node.swift` and the web
-// wallet's `src/send/node.ts`): JSON-RPC over a WebSocket, on 127.0.0.1 only. It answers what a transfer asks of a
-// node from recorded and made-up values, records every request, and takes nothing anywhere: no transaction it is sent
-// goes further than its log, and it reaches no other server. Node 18 or later, no dependency.
+// wallet's `src/send/node.ts`) and of the app's Send sheet: JSON-RPC over a WebSocket, on 127.0.0.1 only. It answers what
+// a transfer asks of a node from recorded and made-up values, records every request, and takes nothing anywhere: no
+// transaction it is sent goes further than its log (and, with `--keep`, a folder of its own), and it reaches no other
+// server. Node 18 or later, no dependency.
 //
 //   node scripts/stand-in-node.mjs --port P --metadata <state_getMetadata's bytes> --log <requests.jsonl>
-//        [--genesis HEX] [--best H]
+//        [--genesis HEX] [--best H] [--root H:HEX] [--keep DIR]
 //
 // The node's chain: the genesis given (the Preprod genesis by default), blocks 1 to H + 5 (H = 1,000 by default) whose
 // hashes are SHA-256("stand-in block <n>"), H the best; each block's Zswap root is SHA-256("stand-in root <n>") read as
-// a little-endian integer, its top four bits cleared. `state_getMetadata` answers the metadata given (recorded from a
-// real node). The path of the socket's address chooses how a validation (`state_call` of
+// a little-endian integer, its top four bits cleared, or, for a height named by `--root`, the 32 bytes given (hex,
+// little-endian, as a wallet's manifest writes `paths.root`): so a made-up chain's root can be the node's. With
+// `--keep`, the transaction each validation and submission carries is written there, out of its extrinsic
+// (`validated-<n>.bin`, `submitted-<n>.bin`), for a verifier. `state_getMetadata` answers the metadata given (recorded
+// from a real node). The path of the socket's address chooses how a validation (`state_call` of
 // `TaggedTransactionQueue_validate_transaction`) and a submission (`author_submitAndWatchExtrinsic`) are answered:
 //
 //   /accept     valid;                         submission: ready, in block H + 1, finalized H + 1
@@ -22,12 +26,19 @@
 //   /no-final   valid;                         submission: in block H + 1, and nothing more
 //   /early      valid;                         submission: its first notifications sent before the subscription's answer
 //   /close      the socket is closed when its first request arrives
+//   /taken-then-invalid   valid;                submission: ready, then "invalid"
+//   /refused-at-submit    valid;                submission: refused at once (error 1010, "Invalid Transaction")
+//   /expired-root  the first validation on this path invalid, Custom 241 (an unknown Merkle root, ledger 9's code),
+//                  the next ones valid;         submission: ready, in block H + 1, finalized H + 1
+//   /silent     the socket opens and no request is answered
+//   /silent-submit  every read and validation answered (valid); a submission never answered
 //
 // Each request is a line of `--log`: the path, the method, its parameters (a long text replaced by its length and
 // SHA-256), and for a validation or a submission the SHA-256 of the extrinsic it carries.
 
 import { createHash } from "node:crypto";
-import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { createServer } from "node:http";
 import { parseArgs } from "node:util";
 
@@ -38,6 +49,8 @@ const { values } = parseArgs({
     log: { type: "string" },
     genesis: { type: "string", default: "df831b09a8baa92badf47762ce5ac439b7e47e3ed3d39600cfdd44fad552361b" },
     best: { type: "string", default: "1000" },
+    root: { type: "string", multiple: true, default: [] },
+    keep: { type: "string" },
   },
 });
 if (values.port === undefined || values.metadata === undefined || values.log === undefined) {
@@ -46,6 +59,12 @@ if (values.port === undefined || values.metadata === undefined || values.log ===
 }
 const metadataHex = `0x${readFileSync(values.metadata).toString("hex")}`;
 const BEST = Number(values.best);
+/** Roots given by height (`--root H:HEX`), little-endian bytes. */
+const ROOTS = new Map(values.root.map((r) => { const [h, hex] = r.split(":"); return [Number(h), Buffer.from(hex.replace(/^0x/, ""), "hex")]; }));
+if (values.keep !== undefined) mkdirSync(values.keep, { recursive: true });
+let kept = 0;
+/** Validations answered, by the path of the socket they came on. */
+const validations = new Map();
 const GENESIS = `0x${values.genesis.replace(/^0x/, "")}`;
 writeFileSync(values.log, "");
 
@@ -54,13 +73,40 @@ const blockHash = (n) => (n === 0 ? GENESIS : `0x${sha256(`stand-in block ${n}`)
 const heights = new Map(Array.from({ length: BEST + 6 }, (_, n) => [blockHash(n), n]));
 /** A block's Zswap root in SCALE compact form, as the node's `midnight_zswapStateRoot` gives it: a list of numbers. */
 function rootOf(n) {
-  const le = Buffer.from(sha256(`stand-in root ${n}`));
-  le[31] &= 0x0f;
+  const le = ROOTS.has(n) ? Buffer.from(ROOTS.get(n)) : Buffer.from(sha256(`stand-in root ${n}`));
+  if (!ROOTS.has(n)) le[31] &= 0x0f;
   let length = 32;
   while (length > 4 && le[length - 1] === 0) length--;
   return [((length - 4) << 2) | 3, ...le.subarray(0, length)];
 }
 const short = (v) => (typeof v === "string" && v.length > 120 ? { characters: v.length, sha256: sha256(v).toString("hex") } : v);
+
+/** A SCALE compact integer at `at` of `bytes`: its value and the bytes it takes. */
+function compactAt(bytes, at) {
+  const mode = bytes[at] & 3;
+  if (mode === 0) return [bytes[at] >> 2, 1];
+  if (mode === 1) return [bytes.readUInt16LE(at) >> 2, 2];
+  if (mode === 2) return [bytes.readUInt32LE(at) >>> 2, 4];
+  const n = (bytes[at] >> 2) + 4;
+  let v = 0;
+  for (let i = n - 1; i >= 0; i--) v = v * 256 + bytes[at + 1 + i];
+  return [v, 1 + n];
+}
+
+/** The transaction an unsigned `send_mn_transaction` extrinsic carries: compact(length) ‖ 4 ‖ pallet ‖ call ‖ compact(n) ‖ bytes. */
+function transactionOf(extrinsic) {
+  const [, a] = compactAt(extrinsic, 0);
+  const [n, b] = compactAt(extrinsic, a + 3);
+  return extrinsic.subarray(a + 3 + b, a + 3 + b + n);
+}
+
+/** Keeps the transaction an extrinsic carries in `--keep`, when it is given. */
+function keep(kind, extrinsic) {
+  if (values.keep === undefined) return undefined;
+  const name = `${kind}-${++kept}.bin`;
+  writeFileSync(join(values.keep, name), transactionOf(extrinsic));
+  return name;
+}
 const record = (line) => appendFileSync(values.log, `${JSON.stringify(line)}\n`);
 
 // The WebSocket (RFC 6455, text frames, server side), as `scripts/stand-in-server.mjs` writes and reads its frames.
@@ -110,6 +156,10 @@ server.on("upgrade", (req, socket, head) => {
       socket.destroy();
       return;
     }
+    if (path === "/silent") {
+      record({ ...line, note: "not answered" });
+      return;
+    }
     switch (m.method) {
       case "system_chain":
         record(line);
@@ -138,20 +188,26 @@ server.on("upgrade", (req, socket, head) => {
       case "state_call": {
         const input = Buffer.from(String(params[1] ?? "").replace(/^0x/, ""), "hex");
         const extrinsic = input.subarray(1, input.length - 32);
-        record({ ...line, extrinsicSha256: sha256(extrinsic).toString("hex"), extrinsicBytes: extrinsic.length, at: params[2] });
+        const file = params[0] === "TaggedTransactionQueue_validate_transaction" ? keep("validated", extrinsic) : undefined;
+        record({ ...line, extrinsicSha256: sha256(extrinsic).toString("hex"), extrinsicBytes: extrinsic.length, at: params[2], ...(file ? { kept: file } : {}) });
         if (params[0] !== "TaggedTransactionQueue_validate_transaction") return refuse(-32000, `the stand-in does not answer ${params[0]}`);
+        validations.set(path, (validations.get(path) ?? 0) + 1);
+        if (path === "/expired-root" && validations.get(path) === 1) return reply("0x010007f1");
         const verdicts = { "/refuse": "0x010001", "/custom": "0x0100072a", "/unknown": "0x010101" };
         // Valid: priority, requires (none), provides (one tag), longevity, propagate.
         return reply(verdicts[path] ?? `0x00${"0000000000000000"}00${"04"}${"10"}${"01020304"}${"4000000000000000"}01`);
       }
       case "author_submitAndWatchExtrinsic": {
         const extrinsic = Buffer.from(String(params[0] ?? "").replace(/^0x/, ""), "hex");
-        record({ ...line, extrinsicSha256: sha256(extrinsic).toString("hex"), extrinsicBytes: extrinsic.length, note: "kept in this log only; sent nowhere" });
-        if (path === "/refuse") return refuse(1010, "Invalid Transaction", "Transaction has a bad signature");
+        const file = keep("submitted", extrinsic);
+        record({ ...line, extrinsicSha256: sha256(extrinsic).toString("hex"), extrinsicBytes: extrinsic.length, note: "kept in this log only; sent nowhere", ...(file ? { kept: file } : {}) });
+        if (path === "/refuse" || path === "/refused-at-submit") return refuse(1010, "Invalid Transaction", "Transaction has a bad signature");
+        if (path === "/silent-submit") return;
         const id = `stand-in-${++subscriptions}`;
         const steps = {
           "/accept": ["ready", { inBlock: blockHash(BEST + 1) }, { finalized: blockHash(BEST + 1) }],
           "/custom": ["ready", "invalid"],
+          "/taken-then-invalid": ["ready", "invalid"],
           "/unknown": ["ready", "dropped"],
           "/usurped": ["ready", { usurped: blockHash(BEST + 1) }],
           "/retracted": [{ inBlock: blockHash(BEST + 1) }, { retracted: blockHash(BEST + 1) }, { inBlock: blockHash(BEST + 2) }, { finalized: blockHash(BEST + 2) }],

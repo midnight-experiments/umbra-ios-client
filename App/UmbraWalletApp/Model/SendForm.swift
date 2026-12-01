@@ -1,8 +1,8 @@
 // The Send form's checks and the figures that need no proof: the coins a transfer could spend now, the ones it would
 // spend for an amount and the change back to the wallet. Ported from the web wallet's `readSendForm` (`src/ui/main.ts`)
 // and `spendable` (`src/send/shielded.ts`); the coins it would spend are `UmbraWallet`'s `chooseCoins`, the choice the
-// transfer itself makes (`transferInputs`). Nothing here proves, signs or submits: sending is phase 8 of the plan, so
-// the review that follows the form shows these figures with Send now disabled.
+// transfer itself makes (`transferInputs`). Nothing here proves or submits: Send now, after the review, does
+// (`TransferModel`).
 
 import Foundation
 import UmbraWallet
@@ -51,8 +51,7 @@ func reviewSendForm(_ view: WalletView, type: String, address: String, amountTex
         let rest = compareDecimal(available, balance) < 0 ? " (the rest waits for a sync)" : ""
         return .failure(SendProblem("The wallet can send \(units(available, t.decimals)) \(t.symbol) now\(rest)."))
     }
-    // No proof server is asked for (the web wallet's form asks for one here): nothing is proved in this version, and
-    // Config has none by default.
+    // No proof server is asked for (the web wallet's form asks for one here): the proofs are made on this device.
     if view.dust == nil { return .failure(SendProblem("This wallet has no Dust key: it cannot pay a fee.")) }
     // The library's choice, the one the transfer makes: the smallest coin that holds the amount, or the largest first.
     guard let chosen = try? chooseCoins(coins, amount: amount) else {
@@ -68,6 +67,3 @@ struct SendProblem: Error, Equatable {
     let text: String
     init(_ text: String) { self.text = text }
 }
-
-/// Why Send now cannot be pressed in this version.
-let sendNotBuilt = "Sending is not built in this version of the app: nothing is proved, signed or submitted. The figures above need no proof."

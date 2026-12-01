@@ -26,6 +26,9 @@ targets:
     platform: iOS
     sources:
       - path: UmbraWalletApp
+      # The transfer fixture's made-up chain (Debug builds only: Release leaves it out below), for the UI tests of sending.
+      - path: ../Tests/UmbraWalletTests/Fixtures/transfer-web-wallet.json
+        buildPhase: resources
     dependencies:
       - package: PsClient
         product: UmbraWallet
@@ -74,6 +77,10 @@ targets:
         UMBRA_DEFAULT_SERVER: $(UMBRA_PUBLIC_SERVER)
         UMBRA_DEFAULT_PROVER: ""
         UMBRA_DEFAULT_NODE: $(UMBRA_PUBLIC_NODE)
+      configs:
+        Release:
+          # The UI tests' transfer fixture is not in a Release build.
+          EXCLUDED_SOURCE_FILE_NAMES: transfer-web-wallet.json
   UmbraWalletAppUITests:
     type: bundle.ui-testing
     platform: iOS

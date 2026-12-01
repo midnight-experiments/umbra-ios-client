@@ -11,6 +11,10 @@
 // The scan: the model holds the app's one `MetalScan` (its kernels compiled once a launch) and gives each wallet it opens
 // either that scan, which falls back to the CPU's cores, or the CPU's cores alone, as Config chooses.
 //
+// Sending (plan 00068, phase 5): a transfer's steps that touch the wallet (its draft, the marks on the coins it spends,
+// its record) run in the same line of requests (`inLine`); the rest (the proofs, the node) is the Send sheet's
+// (`TransferModel`).
+//
 // Following new heights: `follow` starts the wallet's `Follow` and its socket's loop on this actor, so the frames and
 // the requests take the wallet in turn. The syncs the follower asks for (when the subscription is taken, and every N
 // heights) join the line of requests; the follower is told of every sync, and holds the frames that arrive during it,
@@ -19,10 +23,11 @@
 // view is not read then). `unfollow` stops at once, ahead of the line, as the web wallet's Stop WebSocket does.
 
 import Foundation
+import PsClient
 import UmbraWallet
 
 /// A request to the model: the web wallet's worker's, without the scan's ports (the scan's threads are the wallet's
-/// own) and without sending (phase 8). `scanner` is Config's choice: `metal` or `cpu`.
+/// own); a transfer's steps go through `inLine`. `scanner` is Config's choice: `metal` or `cpu`.
 enum WalletRequest: Sendable {
     case open(server: String, secret: String, options: WalletOptions, persist: Bool, scanner: String)
     /// Moves the open wallet to another server or other options, with the keys it holds: no secret is given again.
@@ -69,6 +74,20 @@ protocol OpenWallet: AnyObject {
     func forgetData() throws
     /// The same keys against another server, with other options or another scan.
     func moved(server: String, options: WalletOptions, storage: Storage, scanner: UmbraWallet.Scanner) throws -> OpenWallet
+
+    // Sending.
+    /// When the last sync that passed ended, milliseconds since 1970; nil before one.
+    var syncedAt: Int64? { get }
+    /// Whether the last sync read the ledger parameters a transfer's fee is priced with.
+    var hasParameters: Bool { get }
+    /// The time a transfer is dated at, milliseconds since 1970: now (the transfer fixture's own time in the UI tests).
+    func transferNow() -> Int64
+    /// The unproved transaction of a transfer of `request` from the last sync, at `now` (seconds since 1970).
+    func draft(_ request: TransferRequest, now: UInt64) throws -> DraftedTransfer
+    /// Marks the coins and the Dust chain a transfer spends with its hash, or takes the marks off (`hash` nil).
+    func markSent(_ hash: String?, positions: [Int], chain: Int?) throws
+    /// Keeps a transfer's record (a new one, or one with the same hash replaced).
+    func record(_ transfer: SentTransfer) throws
 }
 
 extension Wallet: OpenWallet {
@@ -88,6 +107,10 @@ extension Wallet: OpenWallet {
     func moved(server: String, options: WalletOptions, storage: Storage, scanner: UmbraWallet.Scanner) throws -> OpenWallet {
         try Wallet.withKeys(server: server, keys: keys, options: options, storage: storage, scanner: scanner)
     }
+
+    var hasParameters: Bool { parameters?["parameters"]?.string != nil }
+
+    func transferNow() -> Int64 { currentMilliseconds() }
 }
 
 extension WalletView {
@@ -96,7 +119,7 @@ extension WalletView {
         WalletView(walletId: walletId, server: server, network: network, addresses: addresses, genesis: genesis, shieldedHeight: shieldedHeight,
                    shieldedBlockTime: shieldedBlockTime, entries: entries, coins: coins, balances: balances, pending: pending, dust: dust,
                    parameters: parameters, prover: prover, node: node, feeReady: feeReady, tables: tables, held: held, padding: padding,
-                   following: following, socket: socket)
+                   following: following, socket: socket, sent: sent)
     }
 }
 
@@ -181,7 +204,10 @@ actor WalletModel {
             guard secretOpensWallet(secret) else { throw ModelError(description: invalidSecretMessage) }
             #if DEBUG
             if fixture {
-                wallet = try FixtureWallet(server: server, options: options)
+                // The transfer fixture (`-UmbraUITestTransferFixture`) keeps what it holds as a live wallet does.
+                wallet = ProcessInfo.processInfo.arguments.contains(TransferFixtureWallet.argument)
+                    ? try TransferFixtureWallet(server: server, options: options, storage: try storage(persist: persist))
+                    : try FixtureWallet(server: server, options: options)
                 return try state()
             }
             #endif
@@ -237,6 +263,19 @@ actor WalletModel {
             try Wallet.deleteStored(walletId: walletId, storage: try FileStorage.applicationSupport())
             return nil
         }
+    }
+
+    /// Runs `body` on the open wallet after every request made before it, as `handle` runs a request: a transfer's draft,
+    /// the marks on its coins, its record.
+    func inLine<T>(_ body: @escaping (OpenWallet) throws -> T) async throws -> T {
+        let previous = tail
+        let task = Task { () async throws -> T in
+            await previous?.value
+            guard let wallet = self.wallet else { throw ModelError(description: "no wallet is open") }
+            return try body(wallet)
+        }
+        tail = Task { _ = try? await task.value }
+        return try await task.value
     }
 
     /// One sync, with the follower told of it: the frames that arrive meanwhile wait for its end.

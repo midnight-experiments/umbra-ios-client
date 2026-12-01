@@ -2,8 +2,8 @@
 // the web wallet's shape: the keys in the order its objects are built, absent fields left out, values above 2^53 as
 // decimal strings. `umbra-sync --out` writes `{ view, reports }` with these, as `scripts/headless-sync.ts --out` does.
 // The Dust part is null for a wallet with no Dust half; `following` is null while the wallet does not follow new heights,
-// and `socket` until a socket was opened (kept, as stopped, after a stop); until phase 8 of the plan `send.prepared` is
-// null and `send.sent` empty. Each type has a public initializer, so the app's fixture wallet (its UI tests) can make a
+// and `socket` until a socket was opened (kept, as stopped, after a stop); `send.prepared` is null (a transfer under way
+// is the app's, not the view's) and `send.sent` holds the transfers sent (`SentTransfer`). Each type has a public initializer, so the app's fixture wallet (its UI tests) can make a
 // view without a sync.
 
 import Foundation
@@ -173,11 +173,14 @@ public struct WalletView: Sendable {
     public let following: FollowingStatus?
     /// The WebSocket to the topics and what it brought: nil until one is opened; kept, as stopped, after a stop.
     public let socket: SocketView?
+    /// The transfers sent, oldest first.
+    public let sent: [SentTransfer]
 
     public init(walletId: String, server: String, network: String, addresses: WalletAddressesView, genesis: String?, shieldedHeight: Int?,
                 shieldedBlockTime: String?, entries: Int, coins: [CoinView], balances: [(type: String, value: String)], pending: Int,
                 dust: DustView?, parameters: JSONValue?, prover: String?, node: String?, feeReady: Bool, tables: [TableView],
-                held: [(what: String, bytes: Int)], padding: String, following: FollowingStatus? = nil, socket: SocketView? = nil) {
+                held: [(what: String, bytes: Int)], padding: String, following: FollowingStatus? = nil, socket: SocketView? = nil,
+                sent: [SentTransfer] = []) {
         self.walletId = walletId
         self.server = server
         self.network = network
@@ -199,6 +202,7 @@ public struct WalletView: Sendable {
         self.padding = padding
         self.following = following
         self.socket = socket
+        self.sent = sent
     }
 }
 
@@ -264,7 +268,7 @@ extension WalletView {
             ])),
             ("dust", dust?.json ?? .null),
             ("parameters", parameters ?? .null),
-            ("send", .object([("prover", orNull(prover)), ("node", orNull(node)), ("prepared", .null), ("sent", .array([])), ("feeReady", .bool(feeReady))])),
+            ("send", .object([("prover", orNull(prover)), ("node", orNull(node)), ("prepared", .null), ("sent", .array(sent.map(\.json))), ("feeReady", .bool(feeReady))])),
             ("tables", .array(tables.map(\.json))),
             ("held", .array(held.map { .object([("what", s($0.what)), ("bytes", n($0.bytes))]) })),
             ("padding", s(padding)),

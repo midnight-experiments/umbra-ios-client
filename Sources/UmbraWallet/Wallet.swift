@@ -14,6 +14,12 @@
 // storage goes back byte for byte (`SyncJournal`), so the reason is in the report and its next update starts from the
 // same counts; the other half's result stands, its summary in the report. (The web wallet keeps in memory, unsaved, what
 // a failed sync had read.)
+//
+// A sync or an update whose task is cancelled (the app's Logout) stops at its next request (URLSession ends a request
+// under way when its task is cancelled), its next wait (the wait before a read refused `409 height-ahead` is asked
+// again, the wait of a server not ready), or the end of the scan's piece under way; each half it interrupted goes back
+// to what it held before that pass, as for a failure, and no report is kept or saved. A sync then throws
+// `CancellationError`.
 
 import Foundation
 import PsClient
@@ -141,7 +147,7 @@ public final class Wallet {
     private let journal: SyncJournal
     private let stateFile: WalletStateFile
     private let prefix: String
-    private var syncing: Task<SyncReport, Never>?
+    private var syncing: Task<SyncReport, Error>?
     /// The following of new heights, while it runs; its owner drives it (`Follow`).
     public private(set) var following: Follow?
     /// The height the topic's files are at, per half, when the wallet is in step: after a sync or an update (the target
@@ -220,13 +226,14 @@ public final class Wallet {
     /// phases so far every quarter of a second while the sync runs, and once at its end (the screens show the phase
     /// in progress); a caller that joins a running sync is not. A wallet that follows new heights is synced by the owner
     /// of its `following`, which tells the follower of it: `syncStarted()` before, `synced()` or `syncFailed()` after.
-    public func sync(progress: (@Sendable ([PhaseCost]) -> Void)? = nil) async -> SyncReport {
-        if let running = syncing { return await running.value }
-        let task = Task { await self.runSync(progress: progress) }
+    /// The caller's task cancelled, the sync stops (see the file's description) and throws `CancellationError`, with no
+    /// report kept; a sync's failure is in its report, never thrown.
+    public func sync(progress: (@Sendable ([PhaseCost]) -> Void)? = nil) async throws -> SyncReport {
+        if let running = syncing { return try await running.value }
+        let task = Task { try await self.runSync(progress: progress) }
         syncing = task
-        let report = await task.value
-        syncing = nil
-        return report
+        defer { syncing = nil }
+        return try await withTaskCancellationHandler { try await task.value } onCancel: { task.cancel() }
     }
 
     /// Runs `body` so that, if it throws, both halves and the property list are as they were before it, in memory and
@@ -254,7 +261,7 @@ public final class Wallet {
         }
     }
 
-    private func runSync(progress: (@Sendable ([PhaseCost]) -> Void)?) async -> SyncReport {
+    private func runSync(progress: (@Sendable ([PhaseCost]) -> Void)?) async throws -> SyncReport {
         let meter = Meter()
         let log = LogLines()
         let startedAt = isoNow()
@@ -273,6 +280,8 @@ public final class Wallet {
             progress?(meter.phases)
         }
         let done = await run(meter, log, sync: true, readFiles: true, height: nil)
+        // Cancelled: each half it interrupted went back; no report.
+        try Task.checkCancellation()
         let report = SyncReport(startedAt: startedAt, wallMs: monotonicMilliseconds() - started, kind: kind, scanner: scanner.name, phases: meter.phases,
                                 totals: meter.totals(), requests: meter.requests, shielded: done.shielded, dust: done.dust, log: log.all,
                                 error: done.errors.isEmpty ? nil : done.errors.joined(separator: "; "))
@@ -378,7 +387,7 @@ public final class Wallet {
             log.add("\(gone.values.map(\.message).joined(separator: "; ")): every file read again as of height \(target)")
             return true
         }
-        while !alive.isEmpty {
+        while !alive.isEmpty && !Task.isCancelled {
             // (1) and (2): every file's missing bytes as of T, the scans, the spends and changes they show.
             let how = UpdateHow(target: target, tails: tails, privateRead: false, readsChain: !sync)
             let (s, d) = await pass(meter, log, shielded: alive.contains(.shielded), dust: alive.contains(.dust), how: how, waitsBeyondCommitted: waits)
@@ -409,7 +418,7 @@ public final class Wallet {
             // (3) and (4): the private read at T, for a sync, or once what was found is due; each half's once a run.
             let due = sync || privateReadDue()
             let wants = due ? alive.subtracting(privateDone) : []
-            if wants.isEmpty { break }
+            if wants.isEmpty || Task.isCancelled { break }
             if !sync && !out.privateRead {
                 log.add("found at height \(pendingSince.map(String.init) ?? "-"), the delay of \(readDelay) block\(readDelay == 1 ? "" : "s") passed: "
                     + "read privately, as a sync")
@@ -607,7 +616,8 @@ public final class Wallet {
     /// message's: the next one in step, or the one that showed a missed height) or, with none, the server's height.
     /// `readFiles` false: a topic message in step brought the files to `height` (the files it does not carry are read as
     /// of it for the private read). Its report is of kind `update`, kept with the reports and as `lastUpdate`, never as a
-    /// sync's. Returns the entries each half's files gained, and whether the private read ran.
+    /// sync's. Returns the entries each half's files gained, and whether the private read ran. Cancelled, it stops as a
+    /// sync does and keeps no report.
     @discardableResult
     public func update(readFiles: Bool, height: Int? = nil) async -> (shielded: Int, dust: Int, privateRead: Bool) {
         let meter = Meter()
@@ -615,6 +625,8 @@ public final class Wallet {
         let startedAt = isoNow()
         let started = monotonicMilliseconds()
         let done = await run(meter, log, sync: false, readFiles: readFiles, height: height)
+        // Cancelled: each half it interrupted went back; no report.
+        if Task.isCancelled { return (done.gained.shielded, done.gained.dust, done.privateRead) }
         let report = SyncReport(startedAt: startedAt, wallMs: monotonicMilliseconds() - started, kind: "update", scanner: scanner.name, phases: meter.phases,
                                 totals: meter.totals(), requests: meter.requests, shielded: nil, dust: nil, log: log.all,
                                 error: done.errors.isEmpty ? nil : done.errors.joined(separator: "; "))

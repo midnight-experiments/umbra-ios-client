@@ -17,6 +17,10 @@
 // (`Wallet.update`): the files' missing bytes, the scan, and the private read of what it found once Config's delay has
 // passed: a return after a minute or more away runs it here; the follower runs it for a missed height and while the
 // socket is down, and a topic message in step brings its bytes.
+//
+// Logout is taken whatever runs: the model cancels what runs and waits (`WalletModel`), and a request under way when
+// Logout came is not shown when it ends, nor does a sequence of requests (an opening's sync, then the following) go on:
+// each belongs to a session, which Logout ends.
 
 // The scan on the GPU (`MetalScan`) is made here, once: its kernels are compiled at launch off the main thread when
 // Config chooses Metal, and it is told whether the app is in the foreground (iOS refuses GPU work from the background;
@@ -114,6 +118,8 @@ final class AppModel: ObservableObject {
     private var sendOpenings = 0
     /// Whether the launch has read the Keychain yet.
     @Published private(set) var launched = false
+    /// Rises at each Logout: a request of an earlier session is not shown when it ends, and its sequence stops.
+    private var session = 0
 
     /// The wallet's model; the Send sheet's transfer (`TransferModel`) runs its steps on the wallet through it too.
     let model: WalletModel
@@ -155,7 +161,7 @@ final class AppModel: ObservableObject {
         Task {
             // What following changes reaches the screens: a state is taken when it is later than the one shown.
             await model.onChange { [weak self] next in
-                Task { @MainActor in self?.take(next) }
+                Task { @MainActor in self?.takeFollowing(next) }
             }
             await self.launch(fixture: fixture)
         }
@@ -163,6 +169,12 @@ final class AppModel: ObservableObject {
         NotificationCenter.default.addObserver(forName: UIApplication.protectedDataWillBecomeUnavailableNotification, object: nil, queue: .main) { [weak self] _ in
             Task { @MainActor in self?.lockedSinceActive = true }
         }
+    }
+
+    /// A state the following made: shown only while a wallet is open (one made just before Logout can arrive after it).
+    private func takeFollowing(_ next: WalletState) {
+        guard state != nil else { return }
+        take(next)
     }
 
     /// Shows `next` unless a later state is shown already, and only while a wallet is open.
@@ -228,9 +240,13 @@ final class AppModel: ObservableObject {
         }
     }
 
-    /// Runs one request, with `what` shown while it runs; returns whether it passed.
+    /// Runs one request, with `what` shown while it runs; returns whether it passed. `session` is the session the request
+    /// belongs to (the one now by default): a request of a session Logout ended is not sent, and one under way when
+    /// Logout came changes nothing on the screens when it ends, and returns false.
     @discardableResult
-    private func run(_ what: String, _ request: WalletRequest) async -> Bool {
+    private func run(_ what: String, _ request: WalletRequest, in session: Int? = nil) async -> Bool {
+        let mine = session ?? self.session
+        guard mine == self.session else { return false }
         busy = what
         error = ""
         phases = []
@@ -240,18 +256,21 @@ final class AppModel: ObservableObject {
         default: break
         }
         defer {
-            busy = ""
-            if case .sync = request { syncFailure = error.isEmpty ? nil : error }
+            if mine == self.session {
+                busy = ""
+                if case .sync = request { syncFailure = error.isEmpty ? nil : error }
+            }
         }
         do {
             let report: @Sendable ([PhaseCost]) -> Void = { [weak self] phases in
                 Task { @MainActor in
-                    guard let self, !self.busy.isEmpty else { return }
+                    guard let self, self.session == mine, !self.busy.isEmpty else { return }
                     self.phases = phases
                     self.progress = SyncProgress(phases: phases, dust: self.hasDust).notBehind(self.progress)
                 }
             }
             let next = try await model.handle(request, phases: report)
+            guard mine == self.session else { return false }
             take(next)
             switch request {
             case .sync:
@@ -263,6 +282,7 @@ final class AppModel: ObservableObject {
                 break
             }
         } catch {
+            guard mine == self.session else { return false }
             self.error = message(error)
         }
         return error.isEmpty
@@ -272,8 +292,10 @@ final class AppModel: ObservableObject {
     /// configuration says so.
     private func openWallet(_ secret: String, keep: Bool) async {
         let c = config
+        let mine = session
         open.removeAll()
-        guard await run("Deriving the keys…", .open(server: c.serverTrimmed, secret: secret, options: c.walletOptions, persist: c.persist, scanner: c.scanner)),
+        guard await run("Deriving the keys…", .open(server: c.serverTrimmed, secret: secret, options: c.walletOptions, persist: c.persist, scanner: c.scanner),
+                        in: mine),
               state != nil else { return }
         if keep {
             do {
@@ -285,8 +307,8 @@ final class AppModel: ObservableObject {
                 return
             }
         }
-        await run("Syncing…", .sync)
-        if c.follow { await run("", .follow) }
+        await run("Syncing…", .sync, in: mine)
+        if c.follow { await run("", .follow, in: mine) }
     }
 
     /// OK on the Restore screen: the words typed open the wallet; an invalid phrase is refused before anything is
@@ -360,16 +382,20 @@ final class AppModel: ObservableObject {
         guard let s = state else { return }
         notice = ""
         let follows = s.view.following != nil
-        guard await run("Deleting what was synced…", .forget(walletId: s.view.walletId)) else { return }
-        await run("Syncing…", .sync)
-        if follows { await run("", .follow) }
+        let mine = session
+        guard await run("Deleting what was synced…", .forget(walletId: s.view.walletId), in: mine) else { return }
+        await run("Syncing…", .sync, in: mine)
+        if follows { await run("", .follow, in: mine) }
     }
 
-    /// Logout: the wallet closes, everything stored for it on this device is deleted (what each server it synced from
-    /// gave), then its key in the Keychain, and the first screen returns. Config's settings stay. Opening the wallet again
-    /// takes its words, and its first sync reads everything again.
+    /// Logout, whatever runs: what runs and waits is cancelled (a sync, an update, the following, the follower's work)
+    /// with no server waited for, the wallet closes, everything stored for it on this device is deleted (what each server
+    /// it synced from gave), then its key in the Keychain, and the first screen returns. Nothing of the cancelled work is
+    /// shown or written after it. Config's settings stay. Opening the wallet again takes its words, and its first sync
+    /// reads everything again.
     func logout() async {
         guard let walletId = state?.view.walletId else { return }
+        session += 1
         notice = ""
         var problems: [String] = []
         do {
@@ -384,7 +410,14 @@ final class AppModel: ObservableObject {
         }
         error = problems.joined(separator: " ")
         state = nil
+        busy = ""
+        phases = []
+        progress = nil
         syncFailure = nil
+        sendSyncing = false
+        sendSyncFailure = nil
+        reviewWaiting = false
+        sendOpenings += 1
         newWords = ""
         restoring = false
         open.removeAll()
@@ -396,7 +429,8 @@ final class AppModel: ObservableObject {
     /// The Dust balance grows with time: the view is asked again while the Wallet screen shows and nothing runs.
     func refreshView() async {
         guard state != nil, busy.isEmpty, tab == .wallet else { return }
-        if let next = try? await model.handle(.view), busy.isEmpty { take(next) }
+        let mine = session
+        if let next = try? await model.handle(.view), busy.isEmpty, mine == session { take(next) }
     }
 
     /// Coming back to the app. The device locked meanwhile: the wallet was unlocked, and syncs as at an opening. Else,
@@ -411,12 +445,13 @@ final class AppModel: ObservableObject {
         guard let s = state else { return }
         let follows = resumeFollowing
         resumeFollowing = false
+        let mine = session
         if unlocked {
-            await run("Syncing…", .sync)
+            await run("Syncing…", .sync, in: mine)
         } else if let away, away >= Self.returnAfterSeconds, busy.isEmpty, s.view.socket?.state != .stopped || follows {
-            await run("Updating…", .update)
+            await run("Updating…", .update, in: mine)
         }
-        if follows { await run("", .follow) }
+        if follows { await run("", .follow, in: mine) }
     }
 
     /// Leaving the foreground: a socket does not live in the background, so following stops, to start again on return.
@@ -424,7 +459,8 @@ final class AppModel: ObservableObject {
         backgroundedAt = Date()
         guard let s = state, s.view.following != nil else { return }
         resumeFollowing = true
-        if let next = try? await model.handle(.unfollow) { take(next) }
+        let mine = session
+        if let next = try? await model.handle(.unfollow), mine == session { take(next) }
     }
 
     /// Stop WebSocket: the socket closes, and no sync runs on its own until Resync.
@@ -435,7 +471,8 @@ final class AppModel: ObservableObject {
     /// Resync: what is missing first, by byte ranges from the counts held; the socket opens again after a sync that
     /// passed.
     func resync() async {
-        if await run("Syncing…", .sync) { await run("", .follow) }
+        let mine = session
+        if await run("Syncing…", .sync, in: mine) { await run("", .follow, in: mine) }
     }
 
     func startRefreshing() {
@@ -464,10 +501,13 @@ final class AppModel: ObservableObject {
             return
         }
         let c = config
-        guard await run("Applying the configuration…", .configure(server: c.serverTrimmed, options: c.walletOptions, persist: c.persist, scanner: c.scanner))
+        let mine = session
+        guard await run("Applying the configuration…", .configure(server: c.serverTrimmed, options: c.walletOptions, persist: c.persist, scanner: c.scanner),
+                        in: mine)
         else { return }
-        guard await run("Syncing…", .sync) else { return }
-        await run("", c.follow ? .follow : .unfollow)
+        guard await run("Syncing…", .sync, in: mine) else { return }
+        await run("", c.follow ? .follow : .unfollow, in: mine)
+        guard mine == session else { return }
         notice = "Saved and synced."
     }
 
@@ -521,8 +561,10 @@ final class AppModel: ObservableObject {
         sheet = .send
         guard busy.isEmpty, state != nil, !sendSyncing else { return }
         sendSyncing = true
+        let mine = session
         Task {
-            let passed = await run("Syncing…", .sync)
+            let passed = await run("Syncing…", .sync, in: mine)
+            guard mine == session else { return }
             sendSyncFailure = passed ? nil : error
             sendSyncing = false
         }

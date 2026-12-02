@@ -325,7 +325,7 @@ final class MetalScanLiveTests: XCTestCase {
         var options = WalletOptions()
         options.dust = false
         let wallet = try Wallet.withKeys(server: server, keys: keys, options: options)
-        let report = await wallet.sync()
+        let report = try await wallet.sync()
         XCTAssertNil(report.error)
         let file = wallet.shielded.commitments
         XCTAssertGreaterThan(file.count, 0)

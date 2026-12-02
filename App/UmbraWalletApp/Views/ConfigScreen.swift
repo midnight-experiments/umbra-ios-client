@@ -3,7 +3,8 @@
 // Preprod servers by default; the network and the genesis expected; the start date, the padding of the PIR calls,
 // keeping synced data, the following of new heights and its interval; Save Changes (and Sync, with a wallet open) and
 // Restore Default Settings, each on a row of its own; and for an open wallet, Logout, which deletes its key and
-// everything synced for it after a confirmation that its words open it again.
+// everything synced for it after a confirmation that its words open it again. Logout is offered whatever runs: what runs
+// is stopped, and its confirmation says so.
 //
 // What is typed is kept while the screen is left, and applied only by Save Changes. The scan of the commitments file is chosen
 // here, as the web wallet's choice between WebGPU and the CPU's threads: Metal (the CPU's cores without it) or the CPU.
@@ -31,9 +32,17 @@ struct ConfigScreen: View {
             Button("Logout", role: .destructive) { Task { await model.logout() } }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("Its key and everything synced for it are deleted from this device. To open it again you need its words (or its "
-                 + "Zswap seed): without them, this wallet cannot be opened.")
+            Text(logoutStops + "Its key and everything synced for it are deleted from this device. To open it again you need its words (or "
+                 + "its Zswap seed): without them, this wallet cannot be opened.")
         }
+    }
+
+    /// What Logout's confirmation says of the request that runs, if one does: "Syncing stops now, with no server waited
+    /// for. "
+    private var logoutStops: String {
+        var what = model.busy
+        while what.hasSuffix("…") || what.hasSuffix(".") { what.removeLast() }
+        return what.isEmpty ? "" : "\(what) stops now, with no server waited for. "
     }
 
     // MARK: - the addresses
@@ -209,11 +218,11 @@ struct ConfigScreen: View {
             Pair(name: "Server", value: s.view.server, mono: true, long: true)
             Pair(name: "Genesis", value: s.view.genesis ?? "not read yet", mono: true, long: true)
             Button("Logout", role: .destructive) { confirmingLogout = true }
-                .disabled(model.running)
                 .accessibilityIdentifier("logout")
-            Text("Logout closes this wallet and deletes from this device its key, kept in the Keychain, and everything synced for it, from "
-                 + "every server; the first screen returns, and the settings above stay. Opening the wallet again takes its words, and its "
-                 + "first sync reads everything again.")
+            Text("Logout stops what the wallet is doing (a sync, an update), with no server waited for, closes this wallet and deletes "
+                 + "from this device its key, kept in the Keychain, and everything synced for it, from every server; the first screen "
+                 + "returns, and the settings above stay. Opening the wallet again takes its words, and its first sync reads everything "
+                 + "again.")
                 .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         } header: {
             header("This wallet")

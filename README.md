@@ -133,6 +133,20 @@ the web wallet's but one: `generation-paths` as of T carries the manifest's `eta
 specification's FR-011), none there; the phases are named apart (the web wallet's `· check` phases). Not measured: a phone, and a
 wallet with a Night spent or a chain that moved between two syncs (neither test wallet has one).
 
+A sync or an update whose task is cancelled (the app's Logout) stops at its next request (URLSession ends a request
+under way when its task is cancelled, and it is not sent again), at its next wait (before a read refused `409
+height-ahead` is asked again, or a server not ready, or a request sent again after a closed connection), or at the end
+of the CPU scan's piece under way (8,192 entries a thread; a Metal pass under way ends, and is not run again on the
+CPU). Each half it interrupted goes back to what it held before that pass, as for a failure, and no report is kept or
+saved; `Wallet.sync` then throws `CancellationError` (a failure stays in its report, never thrown). What is not
+stopped: a call into the Rust library under way (a piece of the scan, a PIR answer's decoding) ends first.
+`ClosableStorage` is a store a caller closes for good: from then on every call is refused, and the close waits only
+for a write already under way; the app's Logout closes the wallet's before it deletes the wallet's files.
+`CancelTests` (no server): a sync cancelled while a file's read is held throws `CancellationError` within a second, the
+store byte for byte as before and no report kept, and the next update reads from there; an update cancelled keeps no
+report; a sync cancelled in a 30-second wait after a `409` ends at once; the CPU scan stops after the pieces under way;
+a closed store refuses every call after the write under way lands.
+
 ### Updates between syncs, and following new heights
 
 A sync, which reads the manifests and the masks and makes the PIR calls whatever the scan found, runs when the wallet's
@@ -576,7 +590,9 @@ is refused before anything is derived. The secret is kept in this device's Keych
 unlocked, never synchronized, `kSecAttrAccessibleWhenUnlockedThisDeviceOnly`), so the next launch opens the wallet with no
 words typed; what a sync reads is kept in Application Support, excluded from backups, so the next sync reads only what is
 new. Logout, after a confirmation, deletes the Keychain entry and everything synced for the wallet, from every server,
-and returns to the first screen; Config's settings stay.
+and returns to the first screen; Config's settings stay. It is offered whatever runs: a sync or an update under way is
+stopped with no server waited for (its requests, its waits, its scan, the topics' socket), and nothing of it is shown or
+written after the deletion. A Restore right after it starts once the stopped work has ended.
 
 - **Wallet** (on the brand's blue): the Dust total, its chains on a tap (a wallet opened from a Zswap seed says instead that
   it has no Dust key); one row a shielded token, its coins one line each,
@@ -619,8 +635,9 @@ and returns to the first screen; Config's settings stay.
   the genesis expected; the start date, the scan of the commitments file (Metal, or the CPU's cores), the padding of the
   PIR calls, keeping synced data, the following of new heights, the delay in blocks before what an update found is read
   privately (0, the default: "Read what is found at once"); Save Changes and Sync ("Save Changes" with no wallet open)
-  and Restore Default Settings, each on a row of its own; Logout, which asks first: the wallet's words (or its Zswap
-  seed) are needed to open it again.
+  and Restore Default Settings, each on a row of its own; Logout, offered whatever runs, which asks first (and says,
+  while a sync runs, "Syncing stops now, with no server waited for"): the wallet's words (or its Zswap seed) are needed
+  to open it again.
 - **The status at the top of every screen**: a dot (green while new heights arrive and apply, amber while the socket
   connects or the files are put in step, beating during a sync the screens started) and the height the files are at.
   A tap opens a popover, a list of rows: Last sync (when it ended, in UTC, and how long it took; "Not synced yet" before
@@ -709,7 +726,7 @@ text that is not JSON, a topic of no wallet's module, a type the wallet does not
 appends a byte to a wallet's files, though the gap and the unreadable frame put the files out of step, so the wallet
 puts them in step by an update that reads every file as of one height; its control routes let a test mark its log,
 hold a request, close a module's requests (by a path's start, or a regular expression over it), count the requests
-received, cut the WebSocket or turn the made-up frames off while the test runs), and runs forty-six tests: with
+received, cut the WebSocket or turn the made-up frames off while the test runs), and runs forty-eight tests: with
 `MATERIAL` (a folder holding the proving material) it starts a second stand-in, `scripts/stand-in-material.mjs`, the
 prover's tests download from (without it they are skipped), with `MATERIAL_PUBLIC=1` the one that downloads from
 Midnight's data provider runs too, and with `SEND=1` a stand-in node, `scripts/stand-in-node.mjs`, for the sending
@@ -744,6 +761,8 @@ public servers or tests them: a test that opens a live wallet first types the st
 | `testDefaults` | what Save Changes keeps over a new launch, and Restore Default Settings bringing the defaults back (the public server and node), kept too |
 | `testConfigButtons` | Save Changes (no wallet) and Save Changes and Sync (the fixture wallet) above Restore Default Settings, each on a row of its own and as wide as it; Logout, and neither of the two buttons it replaced |
 | `testLogout` | through the stand-in: the public test phrase synced from two servers (the stand-in, and the same as `localhost`) has two stores in the app's folder; Logout asks first (Cancel leaves the wallet open), then shows the first screen with no file of the wallet left; a new launch opens no wallet and keeps Config's settings; the same words open the wallet with a first sync |
+| `testLogoutDuringAHeldSync` | through the stand-in, not following: the public test phrase synced (its files on disk), then Incremental Sync held 60 s at the commitments file; Logout offered, its confirmation saying "Syncing stops now", the first screen within 5 s with no file of the wallet left, the request still held at the stand-in; still no file 5 s after its release; a new launch opens no wallet; the same words open the wallet with a full sync |
+| `testLogoutWithTheServerDown` | through the stand-in: the public test phrase synced and following, then every request closed without an answer and the topics' socket refused; Incremental Sync, then Logout at once: the first screen within 5 s, no file of the wallet left, none 5 s later; a new launch opens no wallet; with the server back, the same words open the wallet with a full sync |
 | `testReadWhereCoinsWereSpent` | the public phrase's spent coin: "height not read yet", then the height the nullifier table's PIR call reads; in Details the read is an earlier sync by its own name, neither the last full nor an incremental sync |
 | `testZswapSeedWallet` | a made-up Zswap seed: a shielded-only wallet that says it has no Dust key, has the shielded address alone (`umbra-sync`'s), follows the shielded topic alone, and never reads `mod-dust` |
 | `testCopyButtons`, `testNewWordsCopy` | each Copy of Receive, and a new wallet's words, pasted back on the Restore screen equal to what was shown (the words open the same wallet) |
@@ -780,7 +799,8 @@ Release build has none of them.
 The "iPhone 17" simulator, iOS 26.3, on 2026-12-01. 05 to 15 and 26 are the fixture wallet's (made-up coins, Debug
 build), taken by `scripts/ui-test.sh tour` after Receive and Send moved into the tab bar (task 7.0.7 of the plan); 15
 and 36 again after Config's buttons changed (task 7.0.10); 09 to 12, 37 and 38 again after Details' sections started
-folded (task 7.0.11); 13 again after Config lost its choice of Preprod servers and its proof server (task 7.0.15); 08
+folded (task 7.0.11); 13 again after Config lost its choice of Preprod servers and its proof server (task 7.0.15); 15
+again after Logout's text changed, and 54 by a UI test, Logout's confirmation during a held sync (task 7.0.16); 08
 again, and 39 to 42 by the status's UI tests (39 and 40 the fixture wallet's, 41 and 42
 the public test phrase's through the stand-in), after the status's popover became a list (task 7.0.12); 43 by a UI
 test after the two sync reports were saved (task 7.0.13); 44 to 49 by the sending UI tests on "iPhone Air" (the transfer
@@ -803,8 +823,8 @@ them.
 | The Dust chains | The status's popover: five rows, then Incremental Sync, Full Sync and Details | Details at the start: every section folded, the last full sync and the last incremental one at the top |
 | <img src="docs/app/10-details-total.png" width="230" alt="Details: the last full sync open, phase by phase, its total"> | <img src="docs/app/11-details-requests.png" width="230" alt="Details: the requests the server received"> | <img src="docs/app/12-details-scan-parameters.png" width="230" alt="Details: the scan measured, the ledger parameters"> |
 | Details: the last full sync open, phase by phase, its total and its log | Details: the requests the server received, and what the server sees | Details: the scan measured, the ledger parameters |
-| <img src="docs/app/13-config.png" width="230" alt="Config: the UmbraDB server and the Midnight Node RPC, each with Test"> | <img src="docs/app/14-config-sync.png" width="230" alt="Config: the network, the start date, the scan, the padding"> | <img src="docs/app/15-config-wallet.png" width="230" alt="Config: Save Changes and Sync, Restore Default Settings, this wallet, Logout"> |
-| Config: the UmbraDB server and the Midnight Node RPC, each with Test | Config: the network, the start date, the scan, the padding | Config: Save Changes and Sync and Restore Default Settings on two rows; this wallet, Logout |
+| <img src="docs/app/13-config.png" width="230" alt="Config: the UmbraDB server and the Midnight Node RPC, each with Test"> | <img src="docs/app/14-config-sync.png" width="230" alt="Config: the network, the start date, the scan, the padding"> | <img src="docs/app/15-config-wallet.png" width="230" alt="Config: Save Changes and Sync, Restore Default Settings, this wallet, Logout and what it stops"> |
+| Config: the UmbraDB server and the Midnight Node RPC, each with Test | Config: the network, the start date, the scan, the padding | Config: Save Changes and Sync and Restore Default Settings on two rows; this wallet, Logout and what it stops |
 | <img src="docs/app/16-receive.png" width="230" alt="Receive: the addresses with Copy"> | <img src="docs/app/17-send-form.png" width="230" alt="Send: the form refusing more than can be sent"> | <img src="docs/app/18-send-review.png" width="230" alt="Send: the review, its coin and change, Send now disabled"> |
 | Receive: the addresses with Copy | Send: the form refusing more than can be sent | Send: the review, its coin and change, Send now disabled |
 | <img src="docs/app/19-second-launch.png" width="230" alt="The second launch's incremental sync in Details"> | <img src="docs/app/20-following-status.png" width="230" alt="Wallet B following: the status, a following sync"> | <img src="docs/app/21-websocket-card.png" width="230" alt="The WebSocket card: connected, a sync every 5 blocks"> |
@@ -829,6 +849,8 @@ them.
 | Send's review on the transfer fixture: the coins and the change, the 5 proofs it takes on this device (not measured here yet), the proving material missing and its download | Send now under way: Build and the root against the node done, Prove running, Cancel | Accepted, finalized in block 1,001 (the stand-in node), each step with its time, the transaction's hash |
 | <img src="docs/app/47-wallet-sent-not-seen.png" width="230" alt="The Wallet screen: the two coins spent shown sent, not seen yet"> | <img src="docs/app/48-details-transfers-sent.png" width="230" alt="Details: Transfers sent, the record finalized at height 1,001"> | <img src="docs/app/49-send-cancelling.png" width="230" alt="Cancel during the proofs: the proof cannot be stopped, it is still ending"> |
 | The Wallet screen after it: the two coins spent "sent, not seen yet" until a sync sees them spent | Details' Transfers sent: the token and amount, the recipient, the fee, the height, the coins and the change, the hash | Cancel during the proofs: a proof cannot be stopped, so it is still ending; its result is discarded and nothing is submitted |
+| <img src="docs/app/54-logout-during-sync.png" width="230" alt="Logout's confirmation while a sync is held: Syncing stops now, with no server waited for"> | | |
+| Logout's confirmation while an Incremental Sync is held by the stand-in: "Syncing stops now, with no server waited for", Save Changes and Sync and Restore Default Settings disabled, "Syncing…" under them | | |
 
 ### What was measured
 
@@ -851,6 +873,14 @@ Preprod server:
   (the stand-in, and the same as `localhost`) held 32 files in two stores of the wallet; after Logout, 0 files of it
   in the app's folder, and a launch after it showed the first screen and opened nothing; the same words opened the
   wallet with a first sync. (Remove key and Forget synced data, above, were the two buttons Logout replaced.)
+- **Logout while a sync runs** (task 7.0.16, by UI tests through the stand-in, Debug build): an Incremental Sync held
+  60 s at the commitments file's read, the wallet's 17 files on disk: Logout offered, its confirmation saying "Syncing
+  stops now", the first screen 2.78 s after the tap on Logout (as XCUITest measures it, its own waits included), 0
+  files of the wallet while the request was still held, 0 files 5 s after its release, and no request from the app
+  after Logout (the stand-in's log); with every request closed and the topics' socket refused (the Incremental Sync
+  tapped before had failed by then), the first screen 1.74 s after the tap, 0 files then and 10 s later, and no request
+  or socket upgrade after Logout. In both, a new launch opened no wallet and the same words opened it with a full sync. Not
+  measured: a phone; a Metal pass or a PIR call under way at Logout (each ends first).
 - **Following new heights**, wallet B, 05:03 to 05:11 UTC: with a sync at every height, 20 heights in two minutes, 0
   gaps, one sync a frame (151 to 315 ms, 5 PIR calls, 251.3 kB up, 50 to 98 kB down; the files come by the socket,
   so a following sync reads none); most frames find their height already held, because each sync reads a manifest

@@ -47,7 +47,7 @@ final class SyncLiveTests: XCTestCase {
         options.sync.expectedGenesis = preprodGenesis
         let wallet = try Wallet.open(server: server, secret: secret, options: options, storage: MemoryStorage())
         for round in ["first", "second"] {
-            let report = await wallet.sync()
+            let report = try await wallet.sync()
             XCTAssertNil(report.error, "\(round) sync of wallet \(who)")
             XCTAssertEqual(report.kind, round == "first" ? "first" : "incremental")
             // Each request is counted to its own half's phase, though the halves ran at the same time.
@@ -101,7 +101,7 @@ final class SyncLiveTests: XCTestCase {
         let server = try server
         let storage = MemoryStorage()
         let wallet = try Wallet.open(server: server, secret: followPhrase, storage: storage, transport: DustGone())
-        let report = await wallet.sync()
+        let report = try await wallet.sync()
         XCTAssertNotNil(report.shielded, "the shielded half's result stands")
         XCTAssertNil(report.dust)
         XCTAssertTrue(report.error?.hasPrefix("Dust sync: NetworkError") == true, report.error ?? "")
@@ -114,7 +114,7 @@ final class SyncLiveTests: XCTestCase {
         XCTAssertEqual(again.shielded.commitments.count, wallet.shielded.commitments.count)
         XCTAssertNil(again.dust?.state.manifest)
         // The next sync, with the Dust routes back, brings the Dust half and goes on from the shielded half held.
-        let next = await again.sync()
+        let next = try await again.sync()
         XCTAssertNil(next.error)
         XCTAssertNotNil(next.dust)
         Self.assertOneHeight(next, try XCTUnwrap(next.shielded?.height))

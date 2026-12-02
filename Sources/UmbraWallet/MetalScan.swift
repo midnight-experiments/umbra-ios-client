@@ -6,7 +6,9 @@
 // (iOS refuses GPU work from an app in the background), or a GPU scan that fails (a command buffer refused because the
 // app left the foreground in the middle of it, a lost device). A fallback never fails the sync: the scanner's name says
 // which scan ran and why the GPU was not used. Whichever scan found a match, the sync confirms it with the CPU kernel,
-// one test a match (`Sync/Shielded.swift`).
+// one test a match (`Sync/Shielded.swift`). A scan whose task is cancelled is not run on the CPU in its place: a GPU
+// pass under way ends (its command buffers are not stopped; a pass over Preprod's file takes well under a second) and
+// the scan throws `CancellationError`; on the CPU it stops after its piece.
 //
 // The secret. The GPU needs the encryption secret key's scalar, which the Rust library otherwise keeps to itself:
 // `WalletKeys.gpuScanSecret()` gives a copy for one scan. It is held for that call only, zeroed after it (and
@@ -236,6 +238,7 @@ public final class MetalScan: Scanner, @unchecked Sendable {
         if entries.count % MetalScanner.entryBytes != 0 {
             throw WalletError("a scan takes whole entries of \(MetalScanner.entryBytes) bytes, got \(entries.count) bytes")
         }
+        try Task.checkCancellation()
         switch await gpu() {
         case let .failure(fallback):
             let hits = try await cpu.scan(entries, keys: keys, progress: progress)
@@ -244,11 +247,14 @@ public final class MetalScan: Scanner, @unchecked Sendable {
         case let .success(scanner):
             do {
                 let hits = try await Self.run(scanner, entries, keys: keys)
+                try Task.checkCancellation()
                 let total = entries.count / MetalScanner.entryBytes
                 progress?(total, total)
                 setName("metal (\(scanner.device.name))")
                 return hits
             } catch {
+                // Cancelled: not scanned again on the CPU.
+                if error is CancellationError || Task.isCancelled { throw CancellationError() }
                 // A GPU that fails a scan (work refused in the background, a lost device): the same scan on the CPU.
                 let hits = try await cpu.scan(entries, keys: keys, progress: progress)
                 let left = foreground() ? "" : ", the app having left the foreground"

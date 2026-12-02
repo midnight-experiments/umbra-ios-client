@@ -1,10 +1,12 @@
 #!/usr/bin/env bash
 # One wallet's transfers drafted by umbra-sync (the Swift side and the Rust library) and by the web wallet's own code,
 # at the same height and time, and the two compared (scripts/compare-transfer.mjs). Both sync through a stand-in
-# server that pins the latest manifests and the ledger parameters at the height it read when it started
-# (scripts/stand-in-server.mjs --pin); umbra-sync then drafts its cases (`--draft`, `auto` by default: picked from the
-# coins that can be spent now), and the web wallet drafts the same requests at the same time
-# (scripts/draft-web-wallet.mts).
+# server pinned at the height H it read when it started (scripts/stand-in-server.mjs --pin): the server's height is H,
+# every file and manifest is answered as of H on the routes by height, and the ledger parameters are H's. Both wallets
+# read every file as of the server's height (project 00072), so both sync at H. umbra-sync then drafts its cases
+# (`--draft`, `auto` by default: picked from the coins that can be spent now), and the web wallet drafts the same
+# requests at the same time (scripts/draft-web-wallet.mts). WEB_WALLET must be a clone of the web wallet that reads by
+# height (umbra-web-client from 24d3685, pull request 4): an older one fails its file check on the servers' new etag.
 #
 #   NAME=PSS_MNEMONIC_A TO=<a shielded address> OUT=<folder> PORT=<free port above 10000> WEB_WALLET=<web wallet clone> \
 #     SERVER=http://127.0.0.1:10540 [PADDING=pow2] [DRAFTS="auto"|"TYPE:AMOUNT …"] scripts/compare-transfer.sh

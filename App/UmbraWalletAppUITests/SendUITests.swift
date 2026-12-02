@@ -206,14 +206,15 @@ extension UmbraWalletAppUITests {
 
         let outcome = try sendNow(app, shots: ["build", "root", "prove", "verdict", "submit"])
         XCTAssertTrue(outcome.hasPrefix("Accepted: finalized in block 1,001."), outcome)
-        for key in ["build", "root", "prove", "verdict", "submit"] {
-            XCTAssertTrue(stepLine(app, key).contains(": done"), stepLine(app, key))
-        }
-        XCTAssertTrue(stepLine(app, "prove").contains("5 proofs"), stepLine(app, "prove"))
+        // The hash under the outcome, read while the sheet shows its top; then the steps, scrolled to at a large size.
         let hash = el(app, "transfer-hash").label
         XCTAssertNotNil(hash.range(of: "^[0-9a-f]{64}$", options: .regularExpression), hash)
         record("send.txt", "accepted\thash \(hash)")
         try shot("accepted")
+        for key in ["build", "root", "prove", "verdict", "submit"] {
+            XCTAssertTrue(stepLine(app, key).contains(": done"), stepLine(app, key))
+        }
+        XCTAssertTrue(stepLine(app, "prove").contains("5 proofs"), stepLine(app, "prove"))
         XCTAssertEqual(submissions() - submitted, 1)
         app.buttons["send-close"].tap()
 

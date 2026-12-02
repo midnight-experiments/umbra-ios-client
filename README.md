@@ -456,7 +456,9 @@ SIMULATOR=<UDID> MATERIAL=<folder of the 12 files> SEND=1 OUT=<folder> scripts/u
 
 Measured on 2026-12-01 (UTC), the "iPhone Air" simulator (iOS 26.3.1) on an Apple M4 Max shared with other runs:
 
-- `SentTransferTests` 8 of 8 on the Mac; the seven sending UI tests pass (their rows in "UI tests" below).
+- `SentTransferTests` 8 of 8 on the Mac; the seven sending UI tests pass (their rows in "UI tests" below), and five of
+  them again at a large accessibility text size (`TEXT_SIZE=UICTContentSizeCategoryAccessibilityL`: accepted, refused,
+  the node not answering, the material missing, a cancel during the proofs), their screens read.
 - A transfer of 2 coins with change, 5 proofs: Build 54 ms, the root against the node 18 ms, Prove 4.00 s with 8 threads
   (17 s with 1), the node's verdict 46 ms, Submit 197 ms to "finalized in block 1,001" (the stand-in's answers).
 - **Verified outside the app**: every transaction the stand-in received in these tests (for a verdict or a submission)

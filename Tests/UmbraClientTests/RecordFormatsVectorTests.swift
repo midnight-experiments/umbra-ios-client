@@ -128,7 +128,7 @@ final class RecordFormatsVectorTests: XCTestCase {
             XCTAssertTrue(chunks.dropLast().allSatisfy { $0["count"]!.int! == spendChunkEntries }, "\(height)")
             XCTAssertEqual(chunks.map { $0["first"]!.int! }, (0..<chunks.count).map { $0 * spendChunkEntries })
             XCTAssertEqual(h["mark"]!.int!, chunks.dropLast().last.map { ints($0["range"])[1] + 1 } ?? 0, "where the full chunks end at \(height)")
-            if chunks.count == 1 { XCTAssertEqual(h["etag"]?.string, chunks[0]["sha256"]?.string, "a file of one chunk is that chunk") }
+            if chunks.count == 1 { XCTAssertEqual(h["contentHash"]?.string, chunks[0]["sha256"]?.string, "a file of one chunk is that chunk") }
         }
     }
 

@@ -47,8 +47,8 @@ final class BundleTests: XCTestCase {
         let names = folders.map { $0["folder"]!.string! }
         XCTAssertEqual(names, names.sorted())
         XCTAssertEqual(Set(names).count, names.count)
-        XCTAssertEqual(names.count, 26)
-        XCTAssertEqual(folders.reduce(0) { $0 + $1["files"]!.array!.count }, 110)
+        XCTAssertEqual(names.count, 27)
+        XCTAssertEqual(folders.reduce(0) { $0 + $1["files"]!.array!.count }, 111)
         var checked = 0
         for folder in folders {
             let name = folder["folder"]!.string!
@@ -68,15 +68,15 @@ final class BundleTests: XCTestCase {
                 checked += 1
             }
         }
-        XCTAssertEqual(checked, 107)
+        XCTAssertEqual(checked, 108)
         // The vendored folder holds the listed folders, the list and its page, and nothing else.
         XCTAssertEqual(Set(try Vectors.files("")), Set(names).subtracting(leftOut).union(["README.md", "bundle.json"]))
     }
 
     func testThePageNamesTheListsTotalsAndTheVectorsTheirCommit() throws {
         let readme = try Vectors.text("README.md")
-        XCTAssertTrue(readme.contains("26 folders, 110 files."))
+        XCTAssertTrue(readme.contains("27 folders, 111 files."))
         let commit = try String(contentsOf: Vectors.root.appendingPathComponent("../../../COMMIT").standardized, encoding: .utf8)
-        XCTAssertEqual(commit.trimmingCharacters(in: .whitespacesAndNewlines), "a7bcd41e01bb09620d0d320d8707024945befea7")
+        XCTAssertEqual(commit.trimmingCharacters(in: .whitespacesAndNewlines), "ee3a27cb1026e6d7c05290d8e3c6ece507e1bf8d")
     }
 }

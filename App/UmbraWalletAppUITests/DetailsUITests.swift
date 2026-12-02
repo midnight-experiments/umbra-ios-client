@@ -27,20 +27,31 @@ extension UmbraWalletAppUITests {
         tab(app, "Details")
         let headers = Self.detailsSections.map { app.sectionHeader($0) }
         XCTAssertTrue(headers[0].waitForExistence(timeout: 5))
-        // Every section folded, in order, the two syncs at the top.
+        // Every section folded, in order, the two syncs at the top. A list draws its rows only as they come into view:
+        // with the last update's section the last ones lie below the screen's foot until scrolled to. The order is
+        // compared between headers drawn at the same time; then back to the top.
+        var labels: [String] = []
         for (key, header) in zip(Self.detailsSections, headers) {
+            if !header.exists { app.reveal(header) }
             XCTAssertTrue(header.exists, key)
             XCTAssertEqual(header.value as? String, "Folded", key)
+            labels.append(header.label)
         }
-        for (above, below) in zip(headers, headers.dropFirst()) {
+        app.reveal(headers[0])
+        for (above, below) in zip(headers, headers.dropFirst()) where above.exists && below.exists {
             XCTAssertLessThan(above.frame.minY, below.frame.minY, "\(above.identifier) above \(below.identifier)")
         }
+        app.reveal(headers.last!)
+        for (above, below) in zip(headers, headers.dropFirst()) where above.exists && below.exists {
+            XCTAssertLessThan(above.frame.minY, below.frame.minY, "\(above.identifier) above \(below.identifier)")
+        }
+        app.reveal(headers[0])
         XCTAssertFalse(app.staticTexts["shielded · scan"].exists, "no phase while folded")
         XCTAssertFalse(app.buttons["measure-scan"].exists)
         XCTAssertFalse(app.buttons["section-earlier"].exists, "one report: no earlier sync")
         XCTAssertTrue(headers[0].label.hasPrefix("Last full sync, 1.37 s"), headers[0].label)
         XCTAssertTrue(headers[1].label.hasPrefix("Last incremental sync"), headers[1].label)
-        record("details.txt", "folded at launch\t\(headers.map(\.label).joined(separator: " | "))")
+        record("details.txt", "folded at launch\t\(labels.joined(separator: " | "))")
         try shot("details-folded")
 
         // Each opened, its content there, then closed.
@@ -125,13 +136,20 @@ extension UmbraWalletAppUITests {
         XCTAssertTrue(el(app, "token-twUSDC").waitForExistence(timeout: 20))
         tab(app, "Details")
         XCTAssertTrue(headers[0].waitForExistence(timeout: 5))
-        for (key, header) in zip(Self.detailsSections, headers) { XCTAssertEqual(header.value as? String, "Folded", "\(key) after an open") }
+        for (key, header) in zip(Self.detailsSections, headers) {
+            if !header.exists { app.reveal(header) }
+            XCTAssertEqual(header.value as? String, "Folded", "\(key) after an open")
+        }
         app.terminate()
         let again = launch(fixture: true)
         XCTAssertTrue(el(again, "token-twUSDC").waitForExistence(timeout: 20))
         tab(again, "Details")
         let first = again.sectionHeader("last-full")
         XCTAssertTrue(first.waitForExistence(timeout: 5))
-        for key in Self.detailsSections { XCTAssertEqual(again.sectionHeader(key).value as? String, "Folded", "\(key) at a new launch") }
+        for key in Self.detailsSections {
+            let header = again.sectionHeader(key)
+            if !header.exists { again.reveal(header) }
+            XCTAssertEqual(header.value as? String, "Folded", "\(key) at a new launch")
+        }
     }
 }

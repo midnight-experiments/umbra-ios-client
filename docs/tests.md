@@ -1,0 +1,200 @@
+# Tests
+
+How each kind of test is run, the stand-in servers they use, how a test wallet's words are passed, and the app's UI
+tests. The figures the tests gave are in [measured.md](measured.md).
+
+## Kinds of test
+
+| Kind | Command | Needs |
+|---|---|---|
+| `UmbraClient` over UmbraDB's client vectors, and the bindings' test when `Frameworks/` is built | `scripts/test-client.sh` | A Mac; nothing built first |
+| The package's tests on the Mac | `swift test`, or `swift test --filter <class>` | `Frameworks/` (`scripts/build-library.sh`) |
+| Every test of the package on a simulator, with the IPIR+SP round trip against the Rust repository's test server (port 8787, `PORT`) | `scripts/test.sh` | The Rust repository beside this one (or `RUST_CLIENT`); `SIMULATOR`, default "iPhone 17" |
+| Tests against a real server | `SyncLiveTests`, `FollowLiveTests`, `MetalScanLiveTests`, below | An UmbraDB server; a test wallet's words for two of them |
+| `umbra-sync` against the web wallet | `scripts/compare-web-wallet.sh`, `compare-transfer.sh`, `compare-node.sh`, `failure-cases.sh` | Node 18 or later, a clone of the web wallet, a server |
+| The proving material and the prover | `scripts/test-material.sh`, `scripts/app-proofs.sh`, `scripts/prove-transfer.mts` | The 12 files of the material; a proof server and a native ledger verifier for the last |
+| The app's UI tests | `scripts/ui-test.sh tests`, `scripts/ui-test.sh tour` | A booted simulator, `Frameworks/`, XcodeGen, Node 18 or later, an UmbraDB server behind the stand-in |
+
+The package's tests on the Mac, by class (each runs with `swift test --filter`):
+
+- `UmbraClientTests`: one file a folder of UmbraDB's client vectors (`vendor/umbradb/test/private-sync/vectors/`, or
+  the folder `UMBRADB_VECTORS` names).
+- `ShieldedTests`, `PaddingTests`, `PirTests`, `DustTests`: the web wallet's tests ported case for case;
+  `DustCommitmentPathHashTests`, `SpendFileTests`: the vectors that need the ledger's functions.
+- `FileCheckTests`, `ModuleClientTests`, `StoredDataTests`, `ReportsTests`, `SyncProgressTests`, `CancelTests`: the
+  requests, the files' checks, the stores and the journal a failed sync rolls back, the reports, cancelling.
+- `FollowTests`, `TopicTests`: the following of new heights, against a stand-in module whose files grow with UmbraDB's
+  fixture chain (the web wallet's own test of its follower, ported).
+- `MetalScanTests`: the Metal scan's matches against the CPU scan's, on UmbraDB's scan vectors and on made-up files of
+  16,384 and 70,000 entries (with `UMBRA_SCAN_LARGE=1`, 1,000,000 and 2,000,000), and each fallback.
+- `TransferTests`, `SentTransferTests`, `AddressBookTests`, `NodeTests`, `ProverTests`, `MaterialStoreTests`: the
+  transfer against the web wallet's answers for a synthetic chain of made-up keys, the records of transfers sent, the
+  address book, the node's client against the web wallet's answers on recorded Preprod metadata, the prover's requests,
+  the material's store.
+
+```sh
+swift test --filter MetalScanTests
+UMBRA_SCAN_LARGE=1 swift test -c release -Xswiftc -enable-testing --filter MetalScanTests
+UMBRA_SYNC_SERVER=http://127.0.0.1:10540 swift test --filter SyncLiveTests            # PSS_MNEMONIC_A or _B set
+UMBRA_SCAN_SERVER=http://127.0.0.1:10540 swift test --filter MetalScanLiveTests       # PSS_MNEMONIC_A or _B set
+UMBRA_FOLLOW_SERVER=http://127.0.0.1:10540 swift test --filter FollowLiveTests
+```
+
+## Comparisons with the web wallet
+
+Each script syncs through `scripts/stand-in-server.mjs --pin`, so both wallets read one height, and compares field by
+field. The mnemonic is in the variable `NAME` names, set by the caller; nothing prints it. The web wallet's clone is
+only read.
+
+```sh
+NAME=PSS_MNEMONIC_A PADDING=pow2 OUT=<folder> PORT=<free port above 10000> WEB_WALLET=<web wallet clone> \
+  SERVER=http://127.0.0.1:10540 scripts/compare-web-wallet.sh
+NAME=PSS_MNEMONIC_A TO=<a shielded address> OUT=<folder> PORT=<free port above 10000> WEB_WALLET=<web wallet clone> \
+  SERVER=http://127.0.0.1:10540 scripts/compare-transfer.sh
+OUT=<folder> PORT=<free port> UNREACHABLE=<another free port> WEB_WALLET=<web wallet clone> scripts/compare-node.sh
+```
+
+- `compare-web-wallet.sh`: the readings (every coin, the balances, the Dust chains and their value at two times) and
+  the requests phase by phase (`compare-web-wallet.mjs`).
+- `compare-transfer.sh`: one wallet's transfers drafted by `umbra-sync --draft auto` and by the web wallet's own code
+  at one height and time (`compare-transfer.mjs`). Nothing is proved or sent; of each unproved transaction only its
+  length is written.
+- `compare-node.sh`: the node's client in Swift against the web wallet's, over real sockets to
+  `scripts/stand-in-node.mjs`; with `PREPROD=wss://preprod-rpc.zkdojo.com SERVER=<server>`, both also read the public
+  node (its genesis, its Zswap root, the extrinsic). Nothing is validated or submitted on the public node.
+- `failure-cases.sh`: a stored wallet synced while the stand-in answers another genesis, `412`, a height out of the
+  window, closed connections or the Dust routes gone; the reason reported and both halves unchanged. It was written
+  before the reads by height and has not been brought to them.
+- `transfer-web-wallet.mts` and `node-web-wallet.mts` write `TransferTests`' and `NodeTests`' fixtures again from the
+  web wallet's code; `prove-transfer.mts` has a proof server prove the made-up wallet's transactions `TransferTests`
+  wrote and a native ledger verifier judge them, with copies of one byte changed.
+
+## The prover
+
+```sh
+MATERIAL=<folder of the 12 files> OUT=<folder> scripts/test-material.sh
+SIMULATOR=<UDID> OUT=<folder> scripts/app-proofs.sh fetch
+```
+
+`test-material.sh` serves the material from `scripts/stand-in-material.mjs` and runs `MaterialStoreLiveTests` (a full
+download, a second launch that asks nothing, a file missing, cut short, shorter, with another hash) and
+`ProverLiveTests` (the two test transactions proved on the Mac, written for a verifier). `app-proofs.sh` reads out what
+the app proved from Details, Prover.
+
+## The stand-ins
+
+All listen on `127.0.0.1` only, on a free port above 10000, and send nothing anywhere but where their header says.
+
+| Stand-in | What it does |
+|---|---|
+| `scripts/stand-in-server.mjs` | An UmbraDB server in front of a real one (`--upstream`): it forwards and records every request; `--pin` answers every file and manifest as of one height; `--topics` relays the topics' WebSocket, `--made-up-frames` sends made-up frames between the server's (the same frame, text that is not JSON, another topic, an unknown type, a gap); `--control` lets a running test mark the log, hold a request, close a module's requests, count requests, cut the WebSocket |
+| `scripts/stand-in-node.mjs` | A Midnight node, JSON-RPC over a WebSocket: recorded metadata, made-up blocks and roots; the address's path chooses how a validation and a submission are answered (accepted, refused, invalid, dropped, usurped, retracted, no finality, closed); it keeps the transactions it is sent for a verifier |
+| `scripts/stand-in-material.mjs` | The proving material's source: the files of a folder under the data provider's names; the path chooses a file missing, cut short, shorter, with one byte changed, or sent slowly |
+
+`scripts/compare-app-requests.mjs` compares the app's requests, as a stand-in recorded them, with an `umbra-sync`
+reading: the same routes, and each PIR call's padded count and bytes.
+
+## A test wallet's words
+
+The two Preprod test wallets' words are in the environment variables `PSS_MNEMONIC_A` and `PSS_MNEMONIC_B`, set from a
+file outside the repository.
+
+- **The Mac's tools and tests** read the variable: `umbra-sync` (`--env`), `SyncLiveTests` and `MetalScanLiveTests`,
+  and the comparison scripts (the variable `NAME` names). None prints or writes the words.
+- **The app** gets them only through the simulator's pasteboard: `xcrun simctl pbcopy` fed from the variable by a shell
+  builtin, with Simulator.app not running (it copies the simulator's pasteboard to the Mac's), then Paste on the Restore
+  screen. The app empties the pasteboard once it has pasted.
+
+  ```sh
+  sh -c 'printf %s "$PSS_MNEMONIC_A" | xcrun simctl pbcopy booted'
+  ```
+
+- **Never** in a file, on a command line, in a launch argument, in an environment variable the app reads, or in a
+  screenshot. No UI test types them, since XCUITest records the text a test types: the UI tests type only public
+  phrases (the BIP-39 test phrase of zero entropy, a phrase whose checksum fails, a made-up Zswap seed) or open the
+  fixture wallet.
+
+## The UI tests
+
+```sh
+SIMULATOR=<UDID of a booted simulator> scripts/ui-test.sh tests
+SIMULATOR=<UDID of a booted simulator> scripts/ui-test.sh tour
+```
+
+`App/UmbraWalletAppUITests/` holds 50 `test…()` functions: 49 UI tests in `UmbraWalletAppUITests`, which
+`ui-test.sh tests` runs, and the screen tour `testTourFixture`, which `ui-test.sh tour` runs (a screenshot of each
+screen of the fixture wallet, into `OUT/shots/`). `tests` builds the app and its tests once (`build-for-testing`),
+starts the stand-in server in front of `UPSTREAM` (default `http://127.0.0.1:10540`) with its topics, made-up frames
+and control routes, and runs them. No test syncs from the public servers: a test that opens a live wallet first types
+the stand-in's address in Config. The environment:
+
+| Variable | What it does |
+|---|---|
+| `SIMULATOR` | The booted simulator's UDID (required) |
+| `UPSTREAM` | The UmbraDB server behind the stand-in |
+| `OUT` | Where the result bundle, the stand-ins' records, the screenshots and the checks go (default `results/ui-tests`) |
+| `ONLY_TEST` | One test, by name |
+| `NODE` | The node `testAddressTests` reaches with Config's Test; set it to a node that answers, such as `wss://preprod-rpc.zkdojo.com` |
+| `MATERIAL` | A folder holding the proving material: the prover's tests download it from `stand-in-material.mjs` (without it they are skipped) |
+| `MATERIAL_PUBLIC=1` | The one test that downloads the material from Midnight's data provider runs too |
+| `SEND=1` | The sending tests' stand-in node, for the transfer fixture's made-up chain (without it they are skipped) |
+| `TEXT_SIZE` | A content size category the sending and address book tests run the app at, as `UICTContentSizeCategoryAccessibilityL` |
+
+Debug builds only (a Release build has none of them): `-UmbraUITestFixture` opens the **fixture wallet**, the keys of
+the public BIP-39 test phrase with made-up coins, chains and a sync report, sending no request (a token's rows and the
+Send form need coins, and the test wallets' words may not be typed by a test); `-UmbraUITestTransferFixture` opens a
+wallet holding the last sync of the transfer fixture's made-up chain (network `local-test`); `-UmbraUITestReset` deletes
+the Keychain entry, the configuration and the stored data at launch; `-UmbraMetalTest no-device|check-fails` takes the
+Metal device away or fails the known scan; `-UmbraUITestDot`, `-UmbraUITestBeat` and `-UmbraUITestHeight` set the
+status's dot, its beat and its height for screenshots.
+
+| Test | What it checks |
+|---|---|
+| `testCreateNewWallet` | Create new wallet shows 24 words, the wallet syncs, "I saved them" hides them, Logout brings the first screen back |
+| `testRestoreWallet` | Restore's field and Back; a phrase whose checksum fails refused with the field emptied and nothing opened; an empty field; the public test phrase opened and synced, its spent coin shown, its shielded address equal to `umbra-sync`'s |
+| `testRestoreWordsHidden` | The fixture wallet and the public test phrase: the words hidden at each opening (a secure field, its value dots); the field one line high while hidden, empty and holding the phrase; shown, growing with the words up to its cap, then scrolling; OK, Back and Paste under the field at each height; the eye showing and hiding with the text kept; Back emptying the field; a paste while hidden staying hidden and equal to the phrase once shown; OK from the hidden state opening the wallet; no Passwords offer and no alert after OK; at the default, `AccessibilityL` and `AccessibilityXXXL` text sizes |
+| `testEachScreen` | The fixture wallet: the Dust total, the tokens, the status and its popover, Details (each section opened), Config's two addresses and their Tests, Receive's three addresses |
+| `testDetailsFolded` | Every section of Details folded at launch; the last full sync, the last incremental one and the last update at the top; each opened and closed by a tap; after more syncs the last 4 earlier syncs and "See all 5 syncs"; a section left open stays open; all folded again after a wallet is opened and at a launch |
+| `testFirstSyncProgress` | A first sync held at the commitments file and at the ledger parameters: "Syncing", the bar and the phase under way at each hold, then the balances |
+| `testFirstSyncFailsThenTryAgain` | Every shielded request closed: "The first sync failed", its reason, Try again; once the requests answer, Try again syncs |
+| `testReceiveAndSendInTheTabBar` | Wallet, Details and Config with no wallet open; with one, Receive and Send too; each sheet opened from each screen, the screen kept and Receive and Send never selected; Logout takes the two away |
+| `testTokenRows` | A token's balance and counts, its coins, a coin's position, path and spend height, the Dust chains |
+| `testSendForm` | Opening Send starts a sync, said on the sheet, and Review waits for it; each refusal of the form in the web wallet's words; an amount typed with a comma read with it as the decimal separator and shown with a dot; Max; the review's coins and change; Send now disabled while the proving material is missing |
+| `testAddressBook` | The address book's button beside the address; its list of Wallet Alice, Wallet Bob and Wallet Charlie, each its name and its address shortened; a choice replacing the field's text, a second choice replacing the first, Close leaving it; the review reached with Bob's and with Charlie's address; no button on the transfer fixture (network `local-test`) |
+| `testSendAccepted` | With `SEND` and `MATERIAL`: the review's estimate and the material downloaded from it; Send now's six steps each seen running and done; "Accepted: finalized in block 1,001" and the hash; the coins spent "sent, not seen yet"; the record in Transfers sent and over a launch; none after Full Sync or Logout |
+| `testSendRefused` | The node takes the transaction, then reports it invalid: refused, no coin marked; then refused by the verdict: nothing submitted, no record |
+| `testSendNodeDoesNotAnswer` | A node that answers nothing, a port where nothing listens, a node that never answers the submission |
+| `testSendProofFails` | The room iOS reports below what a proof needs: the proof refused with the reason, nothing submitted |
+| `testSendNeedsTheMaterial` | The material's source missing a file: the download stops naming it, Send now stays disabled; from the good source, enabled |
+| `testSendCancelDuringProof` | Cancel while the proofs run: "still ending", cancelled, nothing submitted; the next transfer accepted and timed from that proof |
+| `testSendExpiredRoot` | The verdict names an unknown root once: said, then a new sync, build and proofs, and accepted; two verdicts, one submission |
+| `testOpeningSendSyncs` | Opening Send starts a sync at one height, said on the sheet while its manifest is held; no latest manifest; a failure on the sheet |
+| `testAddressTests` | Config's two Tests against the stand-in's server and the node `NODE` names, and against a port where nothing listens |
+| `testConfigAddresses` | Config starts from the public server and node; a server typed and saved kept over a launch; a configuration an earlier build saved loads with its server and settings |
+| `testWebSocketCard` | The WebSocket card (connected, the heights, the last 4 frames), the sheet of every frame with what became of each, Stop WebSocket and Resync |
+| `testPendingBannerWhileFollowing` | The fixture's made-up following with a delay of 5 blocks: "1 incoming coin", read privately "in 3 blocks", the popover "Yes, connected" |
+| `testSaveAndSyncEachPadding` | Keeping synced data off: each padding chosen, Save Changes and Sync, a first sync each time with the policy in Details; a launch opens the wallet from the Keychain |
+| `testStartDate` | A start date: the date map read at the first sync, fewer bytes; off, every file from its start |
+| `testDefaults` | What Save Changes keeps over a launch, and Restore Default Settings bringing the defaults back |
+| `testConfigButtons` | Save Changes and Save Changes and Sync above Restore Default Settings, each a row of its own; Logout |
+| `testLogout` | The public test phrase synced from two servers; Logout asks first, then the first screen with no file of the wallet left; a launch opens no wallet and keeps the settings |
+| `testLogoutDuringAHeldSync` | Logout during an Incremental Sync held 60 s: "Syncing stops now", the first screen within 5 s, no file of the wallet left, none after the request's release |
+| `testLogoutWithTheServerDown` | Every request closed and the socket refused: Logout at once, the first screen within 5 s, no file left |
+| `testReadWhereCoinsWereSpent` | The public phrase's spent coin: the height the nullifier table's PIR call reads; the read named apart in Details |
+| `testZswapSeedWallet` | A made-up Zswap seed: a shielded-only wallet with no Dust key that never reads `mod-dust` |
+| `testCopyButtons`, `testNewWordsCopy` | Each Copy of Receive, and a new wallet's words pasted back on Restore, equal to what was shown |
+| `testUpdateOnReturnAfterAMinute` | Back within a minute: nothing read; after more than a minute an update with no manifest, mask or call |
+| `testBackgroundDuringSync` | The background entered while a request is held: the wallet ends synced, and following again when it followed |
+| `testSyncFailsWhileFollowing` | Every Dust request closed while following: the sync fails in Details, the wallet keeps what it showed and keeps following |
+| `testNoRequestWithoutTheUser` | In step for a minute: no request; the socket cut: the server's height and every file's tail; back: nothing; no manifest, mask or call, no sync |
+| `testStatusPopover` | The popover's rows against the fixture; Incremental Sync and Full Sync from it; Details opened from it |
+| `testStatusPopoverAtRest` | The popover at rest at the default and the largest text size on three screens, every row inside it, 340 points wide |
+| `testStatusPopoverDuringASyncAndAProblem` | A held sync (both sync buttons disabled, the step under way), then a problem's message |
+| `testSyncSectionsAfterARelaunch` | The last full and incremental syncs read from the saved reports at a launch, while its own sync waits |
+| `testFullSyncKeepsTheKey` | Full Sync reads the commitments file again and follows again; a launch opens the wallet from the Keychain |
+| `testMetalScanAndTheChoiceInConfig` | The first sync scanned on Metal and named in Details; both scans measured with the same matches; the CPU chosen in Config, kept at the next launch |
+| `testMetalFallbacksOnTheScreen` | No Metal device, then a known scan with other matches: the CPU's scan, its reason in Details, the coin found |
+| `testAScanInTheBackgroundIsTheCPUs` | A scan that comes while the app is in the background runs on the CPU; back in the foreground, on Metal |
+| `testProveTheTestTransactions` | With `MATERIAL`: Prove disabled without the material, the 12 files downloaded, the two test transactions proved with their figures and hashes |
+| `testAProofGoesOnInTheBackground` | With `MATERIAL`: one thread, Home pressed as the proofs start; both done |
+| `testMaterialFromTheDataProvider` | Only with `MATERIAL_PUBLIC=1`: the material from `https://srs.midnight.network/`, then the test transactions proved with it |

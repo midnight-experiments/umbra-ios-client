@@ -7,8 +7,8 @@
 //
 // - `testSendAccepted`: the material missing, its download, the review's estimate; build, root, prove, verdict and
 //   submit, each running and done; accepted and finalized; the coins pending on the Wallet screen; Transfers sent in
-//   Details; a sync where the height arrives (the coins spent, the change); the record after a relaunch, gone after
-//   Logout.
+//   Details; a sync where the height arrives (the coins spent, the change); the record after a relaunch, gone after Full
+//   Sync and after Logout.
 // - `testSendRefused`: refused at the submission after the node took it (no coin stays marked; the record says
 //   refused), and refused by the node's verdict (nothing submitted, no record).
 // - `testSendNodeDoesNotAnswer`: a node that never answers, a port where nothing listens, a node that does not answer
@@ -102,9 +102,12 @@ extension UmbraWalletAppUITests {
         XCTAssertTrue(sendNow.isEnabled)
     }
 
-    /// A step's line: "Build: done; 120 ms; …".
+    /// A step's line: "Build: done; 120 ms; …". At a large text size the steps run past the screen's foot: a step not
+    /// drawn is brought into view first.
     func stepLine(_ app: XCUIApplication, _ key: String) -> String {
-        el(app, "transfer-step-\(key)").label
+        let step = el(app, "transfer-step-\(key)")
+        if !step.exists { centre(app, step) }
+        return step.exists ? step.label : "absent"
     }
 
     /// Send now, a screenshot of each step while it runs (`shots`: the step keys to photograph), then the outcome.
@@ -116,7 +119,11 @@ extension UmbraWalletAppUITests {
         sendNow.tap()
         for key in shots {
             let step = el(app, "transfer-step-\(key)")
-            if poll(60, { step.exists && step.label.contains(": running") }) {
+            // Below the screen's foot at a large text size: the sheet is scrolled on until the step is drawn.
+            if poll(60, {
+                if !step.exists { app.swipeUp() }
+                return step.exists && step.label.contains(": running")
+            }) {
                 try shot("\(prefix)step-\(key)-running")
             } else {
                 record("send.txt", "\(prefix)\(key): not seen running (\(step.exists ? step.label : "absent"))")
@@ -241,6 +248,17 @@ extension UmbraWalletAppUITests {
         XCTAssertTrue(rows[0].contains("hash \(hash)"), rows.first ?? "")
         XCTAssertTrue(coinLine(again, 3).contains("spent") && !coinLine(again, 3).contains("unspent"))
         record("send.txt", "relaunch\t\(rows[0])")
+
+        // Full Sync drops what was synced on this device, the records with it; the fixture's chain is read again.
+        openStatus(again)
+        let full = again.buttons["sync-full"]
+        full.tap()
+        XCTAssertTrue(full.waitForNonExistence(timeout: 5), "the popover closed")
+        Thread.sleep(forTimeInterval: 2)
+        rows = transfersSent(again)
+        XCTAssertEqual(rows.count, 0, "Full Sync drops the records")
+        XCTAssertTrue(coinLine(again, 3).contains("unspent"), coinLine(again, 3))
+        record("send.txt", "full sync\tno transfer sent")
 
         // Logout deletes them with the rest; the fixture opened again holds none.
         logout(again)

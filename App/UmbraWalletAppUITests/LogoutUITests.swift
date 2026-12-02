@@ -96,6 +96,8 @@ extension UmbraWalletAppUITests {
         tab(app, "Config")
         let field = app.textFields["address-server"]
         bring(app, field)
+        // In the middle of the screen: at its top the field can be under the navigation bar, where a tap does not reach it.
+        centre(app, field)
         field.clearText()
         field.tap()
         field.typeText(second + "\n")

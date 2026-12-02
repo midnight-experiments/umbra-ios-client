@@ -224,8 +224,8 @@ struct SendSheet: View {
     // MARK: - the transfer under way, and its outcome
 
     /// The transfer under way: the amount, then what it stands at (Cancel while it runs, its outcome once ended), its
-    /// steps, what happened between them, the hash, and the rest of its figures. When it ends the sheet scrolls back to
-    /// its outcome.
+    /// steps, what happened between them, and the rest of its figures. When it ends the sheet scrolls back to its
+    /// outcome.
     private func sending(_ review: SendReview) -> some View {
         ScrollViewReader { proxy in
             sendingForm(review)
@@ -255,19 +255,22 @@ struct SendSheet: View {
                     }
                 }
             }
-            if let hash = transfer.hash {
-                Section {
-                    Pair(name: "Transaction hash", value: hash, mono: true, long: true)
-                        .accessibilityElement(children: .ignore)
-                        .accessibilityLabel(hash)
-                        .accessibilityIdentifier("transfer-hash")
-                }
-            }
             figures(review, withAmount: false)
         }
     }
 
-    /// Cancel while the transfer runs (not once it is submitted), or the outcome and the record once it ended.
+    /// The proved transaction's hash, once the proofs are made: what the node and Transfers sent name it by.
+    @ViewBuilder
+    private var hashRow: some View {
+        if let hash = transfer.hash {
+            Pair(name: "Transaction hash", value: hash, mono: true, long: true)
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(hash)
+                .accessibilityIdentifier("transfer-hash")
+        }
+    }
+
+    /// Cancel while the transfer runs (not once it is submitted), or the outcome, the hash and the record once it ended.
     @ViewBuilder
     private var status: some View {
         if transfer.running {
@@ -282,8 +285,10 @@ struct SendSheet: View {
                     .accessibilityIdentifier("transfer-cancel")
             }
             Text("The sheet stays open while the transfer runs.").font(.footnote).foregroundStyle(.secondary)
+            hashRow
         } else if let outcome = transfer.outcome {
             outcomeText(outcome)
+            hashRow
             if let record = transfer.record {
                 Text("Kept in Details, Transfers sent: \(record.status.rawValue)\(record.height.map { ", height \(int($0))" } ?? "").")
                     .font(.footnote).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)

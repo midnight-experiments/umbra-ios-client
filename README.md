@@ -449,6 +449,24 @@ chain's time; its sync reads no server and makes the height that holds each tran
 a new coin). `scripts/ui-test.sh` with `SEND=1` starts `scripts/stand-in-node.mjs` for it on 127.0.0.1 (that chain's
 genesis and root; it keeps what it is sent, and sends nothing anywhere). A real node is not reached by any test.
 
+```sh
+swift test --filter SentTransferTests      # the records, the marks, settling, Full Sync's drop, the expired verdicts
+SIMULATOR=<UDID> MATERIAL=<folder of the 12 files> SEND=1 OUT=<folder> scripts/ui-test.sh tests
+```
+
+Measured on 2026-12-01 (UTC), the "iPhone Air" simulator (iOS 26.3.1) on an Apple M4 Max shared with other runs:
+
+- `SentTransferTests` 8 of 8 on the Mac; the seven sending UI tests pass (their rows in "UI tests" below).
+- A transfer of 2 coins with change, 5 proofs: Build 54 ms, the root against the node 18 ms, Prove 4.00 s with 8 threads
+  (17 s with 1), the node's verdict 46 ms, Submit 197 ms to "finalized in block 1,001" (the stand-in's answers).
+- **Verified outside the app**: every transaction the stand-in received in these tests (for a verdict or a submission)
+  was accepted and applied by a native ledger verifier (`midnight-ledger-v9` 1.0.2 with `proof-verifying`) against the
+  made-up chain's state, and each of 64 copies with one byte changed refused; the hash the app showed equals
+  `@midnightntwrk/ledger-v9` 1.0.2's `transactionHash()` on the bytes the stand-in received.
+- **Not tested**: a real node (nothing was submitted to, or asked a verdict of, any node but the stand-in); a test
+  wallet's transfer; a phone; a transfer that never reaches a block until its `goodUntil` passes, in the app (the
+  library's settling of it is a Mac test); the review's estimate against a phone's proof times.
+
 ## The app: UmbraDB PIR Wallet
 
 `App/` is the iOS app over `UmbraWallet`: the web wallet's screens ([umbra-web-client](https://github.com/midnight-experiments/umbra-web-client),
@@ -593,7 +611,7 @@ types the stand-in's address in Config.
 | `testReceiveAndSendInTheTabBar` | the tab bar: Wallet, Details and Config with no wallet open; with the fixture wallet, Wallet, Receive, Send, Details and Config; each sheet opened on the first tap from each of the three screens, twice in a row, and after it closes the same screen shown and selected, Receive and Send never selected; Logout takes the two entries away |
 | `testTokenRows` | the fixture wallet: a token's balance and counts, its coins, a coin's position, path and spend height, the Dust chains |
 | `testSendForm` | the fixture wallet: each refusal of the form in the web wallet's words (no address, not an address, another kind of address, the wallet's own, a bad amount, more than can be sent, a coin waiting for a sync), Max, the review's coins and change, Send now disabled while the proving material is missing, and the review saying so |
-| `testSendAccepted` | with `SEND` and `MATERIAL`, the transfer fixture: the review's estimate ("not measured on this device yet") and the material missing, downloaded from the review; Send now: build, the root against the node, prove (5 proofs), the node's verdict and submit, each seen running and done; "Accepted: finalized in block 1,001" and the hash; the coins spent "sent, not seen yet"; the record in Details' Transfers sent; the fixture's sync: the coins spent, the change a new coin; the record and the coins over a new launch; none after Logout. The transaction the stand-in received is kept for a verifier outside the app |
+| `testSendAccepted` | with `SEND` and `MATERIAL`, the transfer fixture: the review's estimate ("not measured on this device yet") and the material missing, downloaded from the review; Send now: build, the root against the node, prove (5 proofs), the node's verdict and submit, each seen running and done; "Accepted: finalized in block 1,001" and the hash; the coins spent "sent, not seen yet"; the record in Details' Transfers sent; the fixture's sync: the coins spent, the change a new coin; the record and the coins over a new launch; none after Full Sync, nor after Logout. The transaction the stand-in received is kept for a verifier outside the app |
 | `testSendRefused` | the node takes the transaction, then reports it invalid: refused, no coin marked, the record refused with the reason; then refused by the node's verdict: nothing submitted, no record |
 | `testSendNodeDoesNotAnswer` | a node that answers nothing (the root's step fails after 5 s), a port where nothing listens (unreachable), a node that never answers the submission (no coin marked; the record "no answer") |
 | `testSendProofFails` | `-UmbraUITestProverRoom 400`: the room iOS reports below what a proof needs; the proof refused with the reason, nothing submitted, no coin marked, no record |
@@ -646,7 +664,8 @@ build), taken by `scripts/ui-test.sh tour` after Receive and Send moved into the
 and 36 again after Config's buttons changed (task 7.0.10); 09 to 12, 37 and 38 again after Details' sections started
 folded (task 7.0.11); 08 again, and 39 to 42 by the status's UI tests (39 and 40 the fixture wallet's, 41 and 42
 the public test phrase's through the stand-in), after the status's popover became a list (task 7.0.12); 43 by a UI
-test after the two sync reports were saved (task 7.0.13); 34
+test after the two sync reports were saved (task 7.0.13); 44 to 49 by the sending UI tests on "iPhone Air" (the transfer
+fixture's made-up chain and the stand-in node; project 00068, phase 5); 34
 and 35 are the public test phrase's first sync through the stand-in server, held and failed by UI tests (task 7.0.8).
 The others are by hand, Release build: wallet A of the plan's tests (its addresses, coins and balances are public chain
 data) against the local Preprod server; the new wallet's words are those of a wallet made for the screenshot and thrown
@@ -687,6 +706,10 @@ them.
 | The status's popover at the largest accessibility text size: each value under its name (the fixture's following) | The same, scrolled to its end: the three buttons a row wide | During a sync held by the stand-in: the step under way, both sync buttons disabled |
 | <img src="docs/app/42-status-problem.png" width="230" alt="The popover after a sync failed: the problem's message"> | <img src="docs/app/43-details-after-relaunch.png" width="230" alt="Details at a launch, its own sync held: the last full and incremental syncs read from the saved reports"> |  |
 | After a sync whose Dust requests were closed: the problem's message, on Config | Details at a launch while its own sync is held: the last full and incremental syncs from the saved reports, "Syncing…" under the second |  |
+| <img src="docs/app/44-send-review.png" width="230" alt="Send's review: the coins and change, the proofs it takes on this device, the proving material missing with its download"> | <img src="docs/app/45-send-proving.png" width="230" alt="Send now under way: Build and the root done, Prove running"> | <img src="docs/app/46-send-accepted.png" width="230" alt="Accepted: finalized in block 1,001; each step with its time; the hash"> |
+| Send's review on the transfer fixture: the coins and the change, the 5 proofs it takes on this device (not measured here yet), the proving material missing and its download | Send now under way: Build and the root against the node done, Prove running, Cancel | Accepted, finalized in block 1,001 (the stand-in node), each step with its time, the transaction's hash |
+| <img src="docs/app/47-wallet-sent-not-seen.png" width="230" alt="The Wallet screen: the two coins spent shown sent, not seen yet"> | <img src="docs/app/48-details-transfers-sent.png" width="230" alt="Details: Transfers sent, the record finalized at height 1,001"> | <img src="docs/app/49-send-cancelling.png" width="230" alt="Cancel during the proofs: the proof cannot be stopped, it is still ending"> |
+| The Wallet screen after it: the two coins spent "sent, not seen yet" until a sync sees them spent | Details' Transfers sent: the token and amount, the recipient, the fee, the height, the coins and the change, the hash | Cancel during the proofs: a proof cannot be stopped, so it is still ending; its result is discarded and nothing is submitted |
 
 ### What was measured
 

@@ -98,6 +98,8 @@ extension UmbraWalletAppUITests {
     /// bar and still count as hittable, and the tap would land on the bar.
     func setSwitch(_ app: XCUIApplication, _ id: String, _ on: Bool) {
         let s = app.switches[id]
+        // Found wherever Config was left scrolled (`centre` only scrolls down to find it), then centred.
+        bring(app, s)
         centre(app, s)
         XCTAssertTrue(s.waitForExistence(timeout: 5), id)
         if (s.value as? String == "1") != on {

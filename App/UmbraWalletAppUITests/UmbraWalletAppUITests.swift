@@ -514,6 +514,9 @@ final class UmbraWalletAppUITests: XCTestCase {
 
     func type(_ app: XCUIApplication, _ id: String, _ text: String) {
         let f = field(app, id)
+        // The field takes the keyboard's focus first: a tap at its end alone sometimes left it without (seen on the
+        // amount field, beside Max, while another field's keyboard was going).
+        f.tap()
         f.clearText()
         f.tap()
         f.typeText(text)

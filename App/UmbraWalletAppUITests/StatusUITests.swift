@@ -116,6 +116,8 @@ extension UmbraWalletAppUITests {
         tab(app, "Wallet")
         openStatus(app)
         app.buttons["status-details"].tap()
+        // Details keeps where it was scrolled (to the earlier syncs, above): its first header brought into view.
+        app.revealSection("last-full")
         XCTAssertTrue(app.sectionHeader("last-full").waitForExistence(timeout: 5))
         XCTAssertTrue(app.tabBars.buttons["Details"].isSelected)
         XCTAssertFalse(app.buttons["sync-incremental"].exists)

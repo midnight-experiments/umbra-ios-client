@@ -38,6 +38,8 @@ final class FixtureWallet: OpenWallet {
     private var measurements: [ScanMeasurement] = []
     /// Whether it shows the made-up following (`-UmbraUITestFixtureFollowing`).
     private let following = ProcessInfo.processInfo.arguments.contains("-UmbraUITestFixtureFollowing")
+    /// Whether the made-up following's coin is due for its private read (`-UmbraUITestFixtureReadDue`): a delay of 0.
+    private let readDue = ProcessInfo.processInfo.arguments.contains("-UmbraUITestFixtureReadDue")
 
     init(server: String, options: WalletOptions) throws {
         self.server = server
@@ -194,7 +196,7 @@ final class FixtureWallet: OpenWallet {
                           shieldedBlockTime: v.shieldedBlockTime, entries: v.entries + 3, coins: v.coins, balances: v.balances, pending: 1, dust: v.dust,
                           parameters: v.parameters, prover: v.prover, node: v.node, feeReady: v.feeReady, tables: v.tables, held: v.held, padding: v.padding,
                           following: FollowingStatus(connected: true, inStep: true, shieldedHeight: h + 2, dustHeight: h + 2, frames: 2, gaps: 0),
-                          socket: socket, readDelay: 5, readIn: 3)
+                          socket: socket, readDelay: readDue ? 0 : 5, readIn: readDue ? 0 : 3)
     }
 
     /// How long a sync takes: 0.3 s, or `-UmbraUITestFixtureSyncSeconds <s>`.

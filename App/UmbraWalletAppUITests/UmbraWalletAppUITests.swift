@@ -533,6 +533,25 @@ final class UmbraWalletAppUITests: XCTestCase {
         f.typeText(text)
     }
 
+    /// The banner of an incoming coin whose private read is due while following (a delay of 0, the fixture's made-up
+    /// following, which never reads): it says the wallet is reading and offers no button; once the wait has passed with
+    /// the coin still unread (3 s here, `-UmbraUITestShortReadWait`), it offers Sync now again.
+    func testPendingBannerWithAReadDue() {
+        let app = XCUIApplication()
+        app.launchArguments = ["-UmbraUITestReset", "-UmbraUITestFixture", "-UmbraUITestFixtureFollowing", "-UmbraUITestFixtureReadDue",
+                               "-UmbraUITestShortReadWait"]
+        app.launch()
+        let when = app.staticTexts["pending-when"]
+        XCTAssertTrue(when.waitForExistence(timeout: 20))
+        XCTAssertEqual(when.label, "Seen on the chain by this device's scan; reading its amount privately…")
+        XCTAssertEqual(app.staticTexts["pending-what"].label, "1 incoming coin")
+        XCTAssertFalse(app.buttons["pending-sync"].exists, "no button while the wallet reads")
+        let button = app.buttons["pending-sync"]
+        XCTAssertTrue(button.waitForExistence(timeout: 10), "Sync now once the wait has passed")
+        XCTAssertEqual(when.label, "Seen on the chain by this device's scan; its amount is not read yet. Sync now reads it.")
+        XCTAssertEqual(button.label, "Sync now")
+    }
+
     /// The banner of incoming coins while following with a delay of 5 blocks before a private read (the fixture's made-up
     /// following: the coin found 2 heights ago), and the status while following.
     func testPendingBannerWhileFollowing() {
@@ -543,6 +562,7 @@ final class UmbraWalletAppUITests: XCTestCase {
         XCTAssertTrue(when.waitForExistence(timeout: 20))
         XCTAssertEqual(when.label, "Seen on the chain by this device's scan; an update reads its amount privately in 3 blocks, or Sync now at once.")
         XCTAssertEqual(app.staticTexts["pending-what"].label, "1 incoming coin")
+        XCTAssertTrue(app.buttons["pending-sync"].exists, "Sync now while a delay is left")
         let status = app.buttons["sync-status"]
         XCTAssertTrue(status.label.hasPrefix("Height 3,652,802"), status.label)
         XCTAssertTrue(status.label.hasSuffix("following new heights"), status.label)

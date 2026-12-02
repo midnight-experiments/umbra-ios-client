@@ -45,7 +45,7 @@ struct WalletScreen: View {
     private func walletSections(_ s: WalletState) -> some View {
         let v = s.view
         let row = Color.white.opacity(0.1)
-        if let banner = PendingBanner(coins: v.pending, dust: v.dust?.pending ?? 0, readIn: v.readIn) {
+        if let banner = PendingBanner(coins: v.pending, dust: v.dust?.pending ?? 0, readIn: v.readIn, following: v.following != nil) {
             banner.listRowBackground(Color.white.opacity(0.16))
         }
         if !model.newWords.isEmpty {
@@ -370,28 +370,47 @@ private struct WordsWidth: PreferenceKey {
 
 /// The banner of incoming coins: the scan of a height's entries (a topic's message, or the files' tails) found an output
 /// of this wallet's, or a sync left one unread. Its record, the amount with it, comes with the private read of an update,
-/// after the delay set in Config (0: at once), or with a sync the user asks for (this banner's Sync now).
+/// after the delay set in Config, or with a sync the user asks for (this banner's Sync now).
+///
+/// With that read due (the delay passed, or a delay of 0) and the wallet following new heights, the wallet makes it on
+/// its own at once: the banner says it is reading and offers no button, for the moment the read takes. If the coin is
+/// still unread `Self.readWait` seconds later (a server that does not answer, a read that failed), the banner offers
+/// Sync now again.
 struct PendingBanner: View {
     @EnvironmentObject var model: AppModel
     let coins: Int
     let dust: Int
     /// Blocks left before the private read; nil when not known.
     let left: Int?
+    /// Whether the wallet follows new heights, and so makes the private read on its own when it is due.
+    let following: Bool
+    /// Whether a read that was due has not come within `Self.readWait` seconds of the banner showing it as under way.
+    @State private var late = false
+
+    /// How long the banner says the wallet is reading before it offers Sync now again, in seconds.
+    static let readWait: Double = ProcessInfo.processInfo.arguments.contains("-UmbraUITestShortReadWait") ? 3 : 20
 
     /// Nil when no coin is incoming.
-    init?(coins: Int, dust: Int, readIn: Int?) {
+    init?(coins: Int, dust: Int, readIn: Int?, following: Bool) {
         if coins + dust == 0 { return nil }
         self.coins = coins
         self.dust = dust
         left = readIn
+        self.following = following
     }
+
+    /// Whether the wallet is making the private read on its own now.
+    private var reading: Bool { left == 0 && following && !late }
 
     /// When its amount comes.
     private var when: String {
-        let its = coins + dust == 1 ? "its amount" : "their amounts"
+        let one = coins + dust == 1
+        let its = one ? "its amount" : "their amounts"
+        if reading { return "reading \(its) privately…" }
         guard let left else { return "Sync now reads \(its)." }
-        if left == 0 { return "the next update reads \(its) privately, or Sync now." }
-        return "an update reads \(its) privately in \(plural(left, "block")), or Sync now at once."
+        if left > 0 { return "an update reads \(its) privately in \(plural(left, "block")), or Sync now at once." }
+        if late { return "\(its) \(one ? "is" : "are") not read yet. Sync now reads \(one ? "it" : "them")." }
+        return "the next update reads \(its) privately, or Sync now."
     }
 
     var body: some View {
@@ -404,11 +423,21 @@ struct PendingBanner: View {
                 Text("Seen on the chain by this device's scan; \(when)")
                     .font(.footnote)
                     .accessibilityIdentifier("pending-when")
-                Button(model.running ? "Syncing…" : "Sync now") { Task { await model.sync() } }
-                    .buttonStyle(.borderedProminent).tint(.white).foregroundStyle(Brand.blue)
-                    .disabled(model.running)
+                if !reading {
+                    Button(model.running ? "Syncing…" : "Sync now") { Task { await model.sync() } }
+                        .buttonStyle(.borderedProminent).tint(.white).foregroundStyle(Brand.blue)
+                        .disabled(model.running)
+                        .accessibilityIdentifier("pending-sync")
+                }
             }
             .padding(.vertical, 4)
+            // A read that is due and under way: if the coin is still here after the wait, Sync now is offered again.
+            .task(id: "\(coins) \(dust) \(left == 0 && following)") {
+                late = false
+                guard left == 0, following else { return }
+                try? await Task.sleep(nanoseconds: UInt64(Self.readWait * 1_000_000_000))
+                if !Task.isCancelled { late = true }
+            }
         }
     }
 }

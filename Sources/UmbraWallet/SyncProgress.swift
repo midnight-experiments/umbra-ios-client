@@ -2,8 +2,9 @@
 // in their order (the meter's names, as `syncShielded`, `syncDust` and `Wallet.sync` start them), the share of them
 // finished, and the phase under way in words a person reads. A wallet with no Dust half (opened from a Zswap seed, or
 // with Dust off) runs no Dust phase, and none is counted. A phase that is not in the list keeps the place of the phase
-// it belongs to: the date map's is the files' (it is read before them), and the manifest read again after a long scan
-// is the manifest's; `notBehind` keeps the share from going back then, or when a sync starts again.
+// it belongs to: the manifest a first sync reads for its genesis and the date map take the files' (they are read
+// before them), the files brought to the manifest's counts take the manifest's, and the scan of what they brought is
+// the scan's again; `notBehind` keeps the share from going back then, or when a sync starts again.
 
 import Foundation
 
@@ -19,11 +20,11 @@ public struct SyncProgress: Equatable, Sendable {
     public var fraction: Double { total == 0 ? 0 : min(1, Double(done) / Double(total)) }
 
     public static let shieldedPhases = [
-        "shielded · manifest", "shielded · files", "shielded · scan", "shielded · masks", "shielded · read coins",
+        "shielded · files", "shielded · scan", "shielded · manifest", "shielded · masks", "shielded · read coins",
         "shielded · spends", "shielded · paths", "shielded · save",
     ]
     public static let dustPhases = [
-        "dust · manifest", "dust · files", "dust · scan", "dust · masks", "dust · read first coins", "dust · walk",
+        "dust · files", "dust · scan", "dust · manifest", "dust · masks", "dust · read first coins", "dust · walk",
         "dust · check chains", "dust · generation paths", "dust · save",
     ]
 
@@ -34,8 +35,12 @@ public struct SyncProgress: Equatable, Sendable {
 
     /// The phases that are not in the list, and the phase whose place each takes.
     static let places = [
+        "shielded · genesis": "shielded · files",
         "shielded · date map": "shielded · files",
+        "shielded · files to the manifest": "shielded · manifest",
+        "dust · genesis": "dust · files",
         "dust · date map": "dust · files",
+        "dust · files to the manifest": "dust · manifest",
     ]
 
     /// Before a sync's first phase.
@@ -85,7 +90,9 @@ public struct SyncProgress: Equatable, Sendable {
     /// A phase in the words a person reads; a phase not known here by its own name.
     public static func words(_ phase: String) -> String {
         switch phase {
+        case "shielded · genesis": return "Asking the server which chain it serves"
         case "shielded · manifest": return "Asking the server what it holds"
+        case "shielded · files to the manifest": return "Reading the files to the server's height"
         case "shielded · date map": return "Finding where the start date begins"
         case "shielded · files": return "Reading the commitments file"
         case "shielded · scan": return "Scanning for this wallet's coins"
@@ -94,7 +101,9 @@ public struct SyncProgress: Equatable, Sendable {
         case "shielded · spends": return "Finding the coins that were spent"
         case "shielded · paths": return "Reading the coins' paths in the tree"
         case "shielded · save": return "Saving the coins"
+        case "dust · genesis": return "Asking the server which chain and era its Dust is of"
         case "dust · manifest": return "Asking the server what it holds of the Dust"
+        case "dust · files to the manifest": return "Reading the Dust files to the server's height"
         case "dust · date map": return "Finding where the start date begins in the Dust"
         case "dust · files": return "Reading the Dust files"
         case "dust · scan": return "Finding this wallet's Dust"

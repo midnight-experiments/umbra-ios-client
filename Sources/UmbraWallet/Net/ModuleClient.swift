@@ -1,6 +1,6 @@
-// The wallet's requests to one sync module of an UmbraDB server: the manifest routes, the file routes by byte range with
-// `If-Match`, the masks route and the query route, with the refusals each gives; and the core's ledger parameters
-// route. Every request is counted by the meter. Ported from the web wallet's `src/net/http.ts`, over URLSession.
+// The wallet's requests to one sync module of an UmbraDB server: the manifest routes, the file routes by their tails
+// (`Range: bytes=<held>-`, no precondition) or by closed ranges (with `If-Match` where a file changes in place), the
+// masks route and the query route, with the refusals each gives; and the core's ledger parameters route. Every request is counted by the meter. Ported from the web wallet's `src/net/http.ts`, over URLSession.
 //
 // No request carries a key, a position or an index: a route names a module, a height, a name, a table and a block, and
 // a file read names a byte range that depends on the manifests alone.
@@ -191,8 +191,9 @@ public final class ModuleClient: @unchecked Sendable {
                                      what: "\(module.rawValue)'s manifest of \(height)"))
     }
 
-    /// Bytes [start, end) of `file/<name>` as the manifest whose `etag` is given describes it, in ranges of at most 8 MiB
-    /// that end on a multiple of `align`. Throws `MovedOn` on `412`.
+    /// Bytes [start, end) of `file/<name>`, in ranges of at most 8 MiB that end on a multiple of `align`: an append-only
+    /// file brought to a manifest's counts (no `etag`: its bytes never change), or `generation-paths` with the manifest's
+    /// `etag` in `If-Match`, whose `412` throws `MovedOn`.
     public func fileRange(_ name: String, start: Int, end: Int, etag: String?, align: Int = 1,
                           progress: ((Int, Int) -> Void)? = nil) async throws -> [UInt8] {
         if end <= start { return [] }
@@ -293,37 +294,6 @@ public final class ModuleClient: @unchecked Sendable {
                 throw failure(response, what)
             }
         }
-    }
-
-    /// `file/<name>` from byte `start` to its end, for a file whose length the manifest does not give (the Dust spend
-    /// file): ranges of the route's limit, each with the same `If-Match`, until one comes back short or past the end.
-    public func fileFrom(_ name: String, start: Int, etag: String) async throws -> [UInt8] {
-        var out: [UInt8] = []
-        var at = start
-        let path = ModuleRoutes.file(module, name: name)
-        while true {
-            let headers = ["Range": ModuleRoutes.range(at..<(at + fileReadLimit)), "If-Match": ModuleRoutes.ifMatch(etag)]
-            let (response, started) = try await send("GET", path, headers: headers)
-            if response.status == 416 {
-                count("GET", path, status: 416, up: 0, down: 0, started: started)
-                break
-            }
-            if response.status != 206 && response.status != 200 {
-                let error: Error = response.status == 412 ? MovedOn(file: "file/\(name)") : failure(response, "file/\(name)")
-                count("GET", path, status: response.status, up: 0, down: 0, started: started)
-                throw error
-            }
-            count("GET", path, status: response.status, up: 0, down: response.body.count, started: started)
-            out += response.body
-            if response.body.count < fileReadLimit { break }
-            at += fileReadLimit
-        }
-        return out
-    }
-
-    /// A whole file whose entries vary in size (the date map), as the manifest whose `etag` is given describes it.
-    public func fileWhole(_ name: String, etag: String) async throws -> [UInt8] {
-        try await bytes("GET", ModuleRoutes.file(module, name: name), headers: ["If-Match": ModuleRoutes.ifMatch(etag)], ok: [200], what: "file/\(name)")
     }
 
     /// One column block's masks at a height (no `If-Match`: the route has no `ETag`).

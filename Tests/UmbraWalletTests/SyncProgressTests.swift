@@ -1,6 +1,7 @@
-// The first sync's progress (`SyncProgress`) over recorded lists of phases: the phases of wallet A's first sync as
-// `umbra-sync` recorded them (plan 00067, task 7.0.6, `runs/7-0-6/umbra-sync-a-local.json`: names only, the order the
-// meter started them), and the same sync without its Dust half, as a wallet opened from a Zswap seed runs it. Needs no
+// The first sync's progress (`SyncProgress`) over recorded lists of phases: the phases of wallet A's first sync in the
+// order of plan 00072 (the files by their tails, the scan, then the manifest; names only, the order the meter started
+// them, the first sync's genesis manifest and the files brought to the manifest's counts left out as they keep another
+// phase's place), and the same sync without its Dust half, as a wallet opened from a Zswap seed runs it. Needs no
 // server.
 @testable import UmbraWallet
 import XCTest
@@ -8,8 +9,8 @@ import XCTest
 final class SyncProgressTests: XCTestCase {
     /// Wallet A's first sync, phase by phase.
     static let recorded = [
-        "shielded · manifest", "shielded · files", "shielded · scan", "shielded · masks", "shielded · read coins",
-        "shielded · spends", "shielded · paths", "shielded · save", "dust · manifest", "dust · files", "dust · scan",
+        "shielded · files", "shielded · scan", "shielded · manifest", "shielded · masks", "shielded · read coins",
+        "shielded · spends", "shielded · paths", "shielded · save", "dust · files", "dust · scan", "dust · manifest",
         "dust · masks", "dust · read first coins", "dust · walk", "dust · check chains", "dust · generation paths",
         "dust · save", "parameters",
     ]
@@ -70,42 +71,46 @@ final class SyncProgressTests: XCTestCase {
         XCTAssertEqual(SyncProgress.words("shielded · read coins"), "Reading the coins")
         XCTAssertEqual(SyncProgress.words("dust · files"), "Reading the Dust files")
         XCTAssertEqual(SyncProgress.words("history · masks"), "history · masks", "a phase not known here: its own name")
-        for name in Self.recorded + ["shielded · date map", "dust · date map"] {
+        for name in Self.recorded + ["shielded · date map", "dust · date map", "shielded · genesis", "dust · genesis", "shielded · files to the manifest",
+                                     "dust · files to the manifest"] {
             let words = SyncProgress.words(name)
             XCTAssertFalse(words.contains("·"), words)
             XCTAssertEqual(words.first?.isUppercase, true, words)
         }
     }
 
-    /// The date map, read before the files at a first sync with a start date, takes the files' place: not done yet.
-    func testTheDateMapTakesTheFilesPlace() {
-        var withMap = phases(Self.recorded, 1, ended: true)
+    /// The genesis manifest and the date map, read before the files at a first sync with a start date, take the files'
+    /// place: not done yet.
+    func testTheGenesisAndTheDateMapTakeTheFilesPlace() {
+        var withMap = [PhaseCost(phase: "shielded · genesis")]
+        XCTAssertEqual(SyncProgress(phases: withMap, dust: true).done, 0)
+        XCTAssertEqual(SyncProgress(phases: withMap, dust: true).step, "Asking the server which chain it serves")
+        withMap[0].ms = 3
         withMap.append(PhaseCost(phase: "shielded · date map"))
         let p = SyncProgress(phases: withMap, dust: true)
-        XCTAssertEqual(p.done, 1)
+        XCTAssertEqual(p.done, 0)
         XCTAssertEqual(p.step, "Finding where the start date begins")
         withMap[1].ms = 3
         withMap.append(PhaseCost(phase: "shielded · files"))
-        XCTAssertEqual(SyncProgress(phases: withMap, dust: true).done, 1)
+        XCTAssertEqual(SyncProgress(phases: withMap, dust: true).done, 0)
     }
 
-    /// After a long scan the manifest is read again (an earlier place): the share does not go back, and the words say
-    /// what runs.
+    /// After the manifest, the files brought to its counts and the scan of what they brought (earlier places): the share
+    /// does not go back, and the words say what runs.
     func testTheBarOnlyMovesForward() {
         var list = phases(Self.recorded, 3, ended: true)
-        let afterScan = SyncProgress(phases: list, dust: true)
-        XCTAssertEqual(afterScan.done, 3)
-        list.append(PhaseCost(phase: "shielded · manifest"))
-        let raw = SyncProgress(phases: list, dust: true)
-        XCTAssertEqual(raw.done, 0)
-        let shown = raw.notBehind(afterScan)
-        XCTAssertEqual(shown.done, 3)
-        XCTAssertEqual(shown.step, "Asking the server what it holds")
-        // A later place moves it on.
-        list[list.count - 1].ms = 2
-        list.append(PhaseCost(phase: "shielded · files"))
+        let afterManifest = SyncProgress(phases: list, dust: true)
+        XCTAssertEqual(afterManifest.done, 3)
+        list.append(PhaseCost(phase: "shielded · files to the manifest"))
+        XCTAssertEqual(SyncProgress(phases: list, dust: true).step, "Reading the files to the server's height")
         list[list.count - 1].ms = 2
         list.append(PhaseCost(phase: "shielded · scan"))
+        let raw = SyncProgress(phases: list, dust: true)
+        XCTAssertEqual(raw.done, 1)
+        let shown = raw.notBehind(afterManifest)
+        XCTAssertEqual(shown.done, 3)
+        XCTAssertEqual(shown.step, "Scanning for this wallet's coins")
+        // A later place moves it on.
         list[list.count - 1].ms = 2
         list.append(PhaseCost(phase: "shielded · masks"))
         XCTAssertEqual(SyncProgress(phases: list, dust: true).notBehind(shown).done, 3)

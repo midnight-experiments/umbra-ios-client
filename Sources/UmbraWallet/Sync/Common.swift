@@ -1,5 +1,5 @@
-// What both modules' syncs share: the options, the context, and the loops around a moving server (a file that moved on,
-// a refused height, a new chain or era). Ported from the web wallet's `src/sync/common.ts`.
+// What both modules' syncs share: the options, the context, and the loops around a moving server (a file read under a
+// manifest's etag that moved on, a refused height, a new chain or era). Ported from the web wallet's `src/sync/common.ts`.
 
 import Foundation
 import PsClient
@@ -63,8 +63,9 @@ public func checkGenesis(_ manifest: Manifest, expected: String?) throws {
     }
 }
 
-/// Runs `body` with the latest manifest until it completes without a file having moved on: a `412` reads the manifest
+/// Runs `body` with a manifest until it completes without a file having moved on: a `412` reads the latest manifest
 /// again and runs `body` again, which goes on from what the wallet holds. Returns the manifest `body` completed with.
+/// Only a read that still names the manifest's etag in If-Match needs it: `generation-paths`, changed in place.
 public func withCurrentManifest(_ client: ModuleClient, _ manifest: Manifest, _ body: (Manifest) async throws -> Void) async throws -> Manifest {
     var m = manifest
     var attempt = 0

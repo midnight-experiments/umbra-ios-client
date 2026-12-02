@@ -139,6 +139,12 @@ extension UmbraWalletAppUITests {
     func save(_ app: XCUIApplication, expect notice: String) {
         let button = app.buttons["save-config"]
         bring(app, button)
+        if notice == "Saved and synced." {
+            // With a wallet open, This wallet's rows follow the buttons, so the button can be brought to the middle of
+            // the screen: the notice's row, under Restore Default Settings, is drawn only in view; and `bring` can leave
+            // the button scrolled away (it swipes down once the button stops counting as hittable), where this finds it.
+            centre(app, button)
+        }
         let shown = app.staticTexts["config-notice"]
         button.tap()
         if notice == "Saved and synced." {

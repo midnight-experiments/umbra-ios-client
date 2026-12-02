@@ -1,5 +1,6 @@
-// What both modules' syncs share: the options, the context, and the loops around a moving server (a file read under a
-// manifest's etag that moved on, a refused height, a new chain or era). Ported from the web wallet's `src/sync/common.ts`.
+// What both modules' updates share: the options, the context, how an update runs (`UpdateHow`: one target height T for
+// every file), and the loops around a moving server (a target height no longer served, a height not reached yet, a new
+// chain or era). Ported from the web wallet's `src/sync/common.ts`.
 
 import Foundation
 import PsClient
@@ -23,16 +24,68 @@ public struct SyncOptions: Sendable {
     public var maxCalls: Int
     /// Whether a sync reads the shielded `paths` table: on the wallet's schedule (every sync), or never.
     public var readShieldedPaths: Bool
+    /// The first wait, in seconds, before a read as of a height the server has not reached (`409 height-ahead`) is asked
+    /// again; then 2, 4, 8 and 10 times it, with no bound (tests shorten it).
+    public var heightAheadSeconds: Double
 
     public init(expectedGenesis: String? = nil, startDate: Int? = nil, stepBackDays: Int = 0, padding: Padding = .pow2, maxCalls: Int = 1,
-                readShieldedPaths: Bool = true) {
+                readShieldedPaths: Bool = true, heightAheadSeconds: Double = 1) {
         self.expectedGenesis = expectedGenesis
         self.startDate = startDate
         self.stepBackDays = stepBackDays
         self.padding = padding
         self.maxCalls = maxCalls
         self.readShieldedPaths = readShieldedPaths
+        self.heightAheadSeconds = heightAheadSeconds
     }
+}
+
+/// How a module runs its part of an update (specification FR-012, FR-018, FR-020): every file of the module as of one
+/// target height T, then, for a private read, the manifest of T and the masks and calls at T.
+public struct UpdateHow: Sendable {
+    /// The target height T: every file is read as of it, and the manifest and the calls are T's.
+    public let target: Int
+    /// Whether the files' missing bytes are read as of T and scanned. A module whose files are at T already (a topic
+    /// message in step brought them) reads only the files a message does not carry, and only for a private read. A
+    /// module whose files are at another height reads them whatever this says.
+    public let tails: Bool
+    /// The private read: the manifest of T, each file held from byte 0 checked against it, the masks that changed and the
+    /// calls at T, padded as always (a sync's, on its user's request; an update's once what was found is due).
+    public let privateRead: Bool
+    /// Without a private read: whether a module that knows no chain yet reads the manifest of T, for the genesis and era
+    /// its files' etags need. Not when a private read follows at T (a sync), which reads it.
+    public let readsChain: Bool
+
+    public init(target: Int, tails: Bool, privateRead: Bool, readsChain: Bool = true) {
+        self.target = target
+        self.tails = tails
+        self.privateRead = privateRead
+        self.readsChain = readsChain
+    }
+}
+
+/// The target height T is no longer served as the update needs it: it left the server's window (`410 height-gone`), or a
+/// file's bytes of T are gone (`410 file-changed`: `spends` or `generation-paths` rewritten since). The update starts
+/// again at a newer T for both modules, every file read as of it.
+public struct TargetGone: Error, CustomStringConvertible, Sendable {
+    public let target: Int
+    /// The latest height the refusal named, when it named one.
+    public let latest: Int?
+    public let message: String
+    public var description: String { message }
+}
+
+/// Whether an error of a read as of `target` means T is no longer served (`TargetGone`): a `410` other than a new chain or
+/// era (`height-gone`, `file-changed`), or a file's bytes of T that changed between two answers (`412`).
+public func targetGone(_ error: Error, target: Int) -> TargetGone? {
+    if let gone = error as? TargetGone { return gone }
+    if let moved = error as? MovedOn {
+        return TargetGone(target: target, latest: nil, message: "\(moved.file): its bytes of height \(target) changed between two answers")
+    }
+    guard let refusal = error as? RouteAnswerError, case let .refusal(status, code, message, latest, _, _) = refusal else { return nil }
+    if code == "chain-changed" || code == "era-changed" || code == "height-ahead" || code == "not-ready" { return nil }
+    guard status == 410 || code == "height-gone" || code == "file-changed" else { return nil }
+    return TargetGone(target: target, latest: latest, message: "height \(target): \(status) \(code): \(message)")
 }
 
 /// What a module's sync is given.
@@ -63,51 +116,35 @@ public func checkGenesis(_ manifest: Manifest, expected: String?) throws {
     }
 }
 
-/// Runs `body` with a manifest until it completes without a file having moved on: a `412` reads the latest manifest
-/// again and runs `body` again, which goes on from what the wallet holds. Returns the manifest `body` completed with.
-/// Only a read that still names the manifest's etag in If-Match needs it: `generation-paths`, changed in place.
-public func withCurrentManifest(_ client: ModuleClient, _ manifest: Manifest, _ body: (Manifest) async throws -> Void) async throws -> Manifest {
-    var m = manifest
-    var attempt = 0
-    while true {
-        do {
-            try await body(m)
-            return m
-        } catch let error as MovedOn {
-            if attempt >= 8 { throw error }
-            attempt += 1
-            m = try await client.latestManifest()
-        }
-    }
-}
-
-/// Runs one sync of a module, again when the server refuses its height (`height-gone`, `height-ahead`), is not ready
-/// yet, or the chain or era changed (after `reset`). A refusal names nothing of the wallet: retrying shows the server
-/// only that a call was refused.
-public func withRestarts<T>(reset: (SyncRestart.Why) async throws -> Void, once: () async throws -> T, log: (String) -> Void) async throws -> T {
+/// Runs one update of a module at a target height, again when the server is not ready yet or refuses a height ahead
+/// (the masks or a call, at a server behind the one that answered the files), or the chain or era changed (after
+/// `reset`). A target height no longer served is thrown as `TargetGone`: the wallet takes a newer one for both modules.
+/// A refusal names nothing of the wallet: retrying shows the server only that a call was refused.
+public func withRestarts<T>(target: Int, reset: (SyncRestart.Why) async throws -> Void, once: () async throws -> T, log: (String) -> Void) async throws -> T {
     var attempt = 0
     while true {
         do {
             return try await once()
-        } catch let error as SyncRestart {
+        } catch {
+            if let gone = targetGone(error, target: target) { throw gone }
             if attempt >= 5 { throw error }
             attempt += 1
-            log("starting again: \(error.message)")
-            if error.why != .height { try await reset(error.why) }
-        } catch let error as RouteAnswerError {
-            if attempt >= 5 { throw error }
-            guard case let .refusal(_, code, _, _, _, retryAfter) = error else { throw error }
-            attempt += 1
+            if let restart = error as? SyncRestart {
+                log("starting again: \(restart.message)")
+                if restart.why != .height { try await reset(restart.why) }
+                continue
+            }
+            guard let refusal = error as? RouteAnswerError, case let .refusal(_, code, _, _, _, retryAfter) = refusal else { throw error }
             if code == "chain-changed" {
                 try await reset(.genesis)
             } else if code == "era-changed" {
                 try await reset(.era)
             } else if code == "not-ready" || code == "height-ahead" {
                 try await Task.sleep(nanoseconds: UInt64(Swift.min(10, retryAfter ?? 2) * 1_000_000_000))
-            } else if code != "height-gone" {
+            } else {
                 throw error
             }
-            log("the server answered \(code): reading the manifest again")
+            log("the server answered \(code): the module's update starts again at height \(target)")
         }
     }
 }

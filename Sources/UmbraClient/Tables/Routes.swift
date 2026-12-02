@@ -3,8 +3,10 @@
 // routes' inputs; the handlers are the server's) and the paths of the web wallet's `src/net/http.ts`.
 //
 // - `GET /<module>/manifest`, `GET /<module>/<height>/manifest[?genesis=…]`: the latest manifest, one of the window.
-// - `GET /<module>/file/<name>`, by `Range`: a public file, read by its tail (`bytes=<held>-`, no precondition), or by a
-//   closed range, with `If-Match` where its bytes may change between two reads (`common/public-files.md`).
+// - `GET /<module>/<height>/file/<name>`, by `Range`: a public file as it was published at a height of the window, read
+//   by its tail (`bytes=<held>-`, no precondition) or by a closed range (`common/public-files.md`, "Every file at one
+//   height"). `GET /<module>/file/<name>` is the file at the latest height: a wallet asks it only for the server's
+//   height, from a range no file reaches.
 // - `POST /<module>/<height>/query/<name>?genesis=…[&counts=…]`: one call, full or short; the answer is the call's
 //   answers, `application/octet-stream`.
 // - `GET /<module>/<height>/masks/<name>/<table>/<block>?genesis=…`: one column block's masks at that height.
@@ -20,7 +22,7 @@ public let fileReadBytes = 8 * 1024 * 1024
 
 /// The routes of one sync module, as paths after the server's address (no leading slash).
 public enum ModuleRoutes {
-    /// The latest manifest.
+    /// The latest manifest: never read by an update or a sync (their manifest is of the height their files are at).
     public static func latestManifest(_ module: SyncModule) -> String { "\(module.rawValue)/manifest" }
 
     /// The manifest of a height of the window; `genesis` when the wallet knows it.
@@ -28,8 +30,13 @@ public enum ModuleRoutes {
         "\(module.rawValue)/\(height)/manifest" + (genesis.map { "?genesis=\($0)" } ?? "")
     }
 
-    /// A public file, read by `Range`.
-    public static func file(_ module: SyncModule, name: String) -> String { "\(module.rawValue)/file/\(name)" }
+    /// A public file, read by `Range`: as of `height` when given, else at the latest height.
+    public static func file(_ module: SyncModule, name: String, height: Int? = nil) -> String {
+        height.map { "\(module.rawValue)/\($0)/file/\(name)" } ?? "\(module.rawValue)/file/\(name)"
+    }
+
+    /// A range no file reaches (2^50 bytes on): what the latest file route answers `416` to, with the server's height.
+    public static let beyondEveryFile = "bytes=\(1 << 50)-"
 
     /// One column block's masks at a height.
     public static func masks(_ module: SyncModule, height: Int, name: String, table: Int, block: Int, genesis: String) -> String {

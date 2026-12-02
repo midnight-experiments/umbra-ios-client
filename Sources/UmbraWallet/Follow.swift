@@ -3,21 +3,20 @@
 // syncs, and the socket's record. Ported from the class `Follow` of the web wallet's `src/wallet.ts` and its socket's
 // record (`SocketView`, the last 50 frames).
 //
-// Every incremental update runs the wallet's one path (`Wallet.update`, specification FR-012 and FR-013): the files'
-// missing bytes, the scan for the wallet's own entries, and the private read of what it found (the manifest, the masks
-// that changed, the calls: what a sync sends) once the wallet's delay (`Wallet.readDelay`, in blocks, 0 by default) has
-// passed since it was found. The bytes come three ways:
+// Every incremental update runs the wallet's one path (`Wallet.update`, specification FR-012, FR-013 and FR-018): every
+// file's missing bytes as of one target height T, the scan for the wallet's own entries, and the private read of what it
+// found (the manifest of T, the masks that changed, the calls at T: what a sync sends) once the wallet's delay
+// (`Wallet.readDelay`, in blocks, 0 by default) has passed since it was found. The bytes come three ways:
 //
 // - A topic message whose height follows the height the files are at (`Wallet.filesAt`): its bytes are appended to the
 //   files held (shielded: the commitments and nullifier files; Dust: the first-coins map, the change log's entries of
 //   the wallet's own records, the spend entries) and compared with the wallet's keys on the device: a new output of the
-//   wallet's is a candidate, shown as incoming; a spend of one of its coins shows at once. Nothing is sent, unless
-//   something found is due for its private read.
-// - A missed height (a message past the next one, an unreadable frame, the WebSocket connected again) with the socket
-//   up: the files by their tails, the scan, and one manifest a module out of step with the files brought to exactly its
-//   counts (no mask, no call, unless something found is due), again every 10 seconds until they are in step.
-// - The socket down: the files by their tails and the scan about every 10 seconds; files that gained entries are at no
-//   known height.
+//   wallet's is a candidate, shown as incoming; a spend of one of its coins shows at once. The files are then at the
+//   message's height. Nothing is sent, unless something found is due for its private read, at that height.
+// - A missed height with the socket up (a message past the next one, or one while out of step): an update at the
+//   height of the latest such message, a height the modules published. The WebSocket connected again, or an
+//   unreadable frame: an update at the server's height. Every file is then at that height, in step with the topic.
+// - The socket down: an update at the server's height about every 10 seconds.
 //
 // In step with the socket up and nothing due, the wallet sends nothing at all. A message at or below the files' height
 // is already held. The files a message grew are saved within 30 seconds, with the state. The delay is counted from the
@@ -218,6 +217,10 @@ public final class Follow {
     private var gaps = 0
     private var tailReads = 0
     private var steps = 0
+    /// The height of the latest message that showed a missed height, or came while the files were out of step, with the
+    /// socket up: the next update reads every file as of it (a height the modules published) and asks the server for
+    /// none. Nil after a reconnect or an unreadable frame: the update asks the server.
+    private var missedHeight: Int?
     private var url = ""
     private var state: SocketState = .connecting
     private var since = isoNow()
@@ -292,22 +295,29 @@ public final class Follow {
     }
 
     /// The follower's work, which the owner runs in its line of requests when told: an update (`Wallet.update`). In step
-    /// with the socket up, only the private read of what a message brought, when it is due (the files are current);
-    /// with the socket up and the files out of step, the files' tails, the scan and one manifest a module out of step;
-    /// with the socket down, the files' tails and the scan. Each with the private read when it is due. Nothing when a sync
-    /// ran since it was asked for (it schedules the work again).
+    /// with the socket up, only the private read of what a message brought, when it is due, at the height the messages
+    /// left the files at; with the socket up and the files out of step, every file as of the missed message's height
+    /// (the server's, after a reconnect), which puts them in step; with the socket down, every file as of the server's
+    /// height. Each with the private read when it is due. Nothing when a sync ran since it was asked for (it schedules
+    /// the work again).
     public func work() async {
         guard workAsked, !stopped else { return }
         workAsked = false
         holding = true
         if connected && inStep {
-            if wallet.privateReadDue() { await wallet.update(readFiles: false, getInStep: false) }
+            if wallet.privateReadDue() {
+                let at = [wallet.filesAt.shielded, wallet.filesAt.dust].compactMap { $0 }.max()
+                await wallet.update(readFiles: false, height: at)
+            }
         } else if connected {
             steps += 1
-            await wallet.update(readFiles: true, getInStep: true)
+            let at = missedHeight
+            missedHeight = nil
+            await wallet.update(readFiles: true, height: at)
         } else {
             tailReads += 1
-            await wallet.update(readFiles: true, getInStep: false)
+            missedHeight = nil
+            await wallet.update(readFiles: true, height: nil)
         }
         holding = false
         drain()
@@ -421,9 +431,11 @@ public final class Follow {
         let now = isoNow()
         switch Follow.read(raw, wallet: wallet) {
         case .unreadable:
-            // A frame the wallet cannot read is a gap: the files are out of step until a manifest puts them back.
+            // A frame the wallet cannot read is a gap of no known height: the files are out of step until an update at
+            // the server's height puts them back.
             gaps += 1
             wallet.filesAt = (nil, nil)
+            missedHeight = nil
             _ = record(SocketFrameView(at: now, type: "unreadable", bytes: raw.utf16.count, height: nil, messages: []), raw)
             schedule(soon: true)
             return false
@@ -432,9 +444,13 @@ public final class Follow {
                 connected = true
                 setState(.connected)
                 _ = record(SocketFrameView(at: now, type: type, bytes: raw.utf16.count, height: nil, messages: []), raw)
-                // The WebSocket connected again: a missed height, whatever the files held (nothing is replayed). The first
-                // subscription of files in step: the next message applies, and nothing is sent.
-                if subscriptions > 0 { wallet.filesAt = (nil, nil) }
+                // The WebSocket connected again: a missed height, whatever the files held (nothing is replayed); the update
+                // asks the server its height. The first subscription of files in step: the next message applies, and
+                // nothing is sent.
+                if subscriptions > 0 {
+                    wallet.filesAt = (nil, nil)
+                    missedHeight = nil
+                }
                 subscriptions += 1
                 schedule(soon: true)
                 return wallet.privateReadDue()
@@ -614,18 +630,29 @@ public final class Follow {
     }
 
     /// Where a message's height stands against the files': nil when it is the next one (it applies); already held; out
-    /// of step (no height known); or a gap, after which the files are out of step.
+    /// of step (no height known); or a gap, after which the files are out of step. A message not applied for either is
+    /// of a height the modules published: the update that puts the files back in step reads them as of the latest.
     private func place(_ shielded: Bool, _ height: Int) -> SocketOutcome? {
-        guard let held = shielded ? wallet.filesAt.shielded : wallet.filesAt.dust else { return .outOfStep }
+        guard let held = shielded ? wallet.filesAt.shielded : wallet.filesAt.dust else {
+            missed(height)
+            return .outOfStep
+        }
         if height <= held { return .alreadyHeld }
-        if height > held + 1 { return outOfStep(shielded) }
+        if height > held + 1 { return outOfStep(shielded, height: height) }
         return nil
     }
 
-    /// A gap: the module's files are out of step until a manifest puts them back.
-    private func outOfStep(_ shielded: Bool) -> SocketOutcome {
+    /// A message of `height` not applied while the socket is up: the next update's target, when it is the latest.
+    private func missed(_ height: Int?) {
+        guard connected, let height else { return }
+        missedHeight = Swift.max(missedHeight ?? height, height)
+    }
+
+    /// A gap: the module's files are out of step until an update puts them back, as of the latest missed height.
+    private func outOfStep(_ shielded: Bool, height: Int? = nil) -> SocketOutcome {
         gaps += 1
         if shielded { wallet.filesAt.shielded = nil } else { wallet.filesAt.dust = nil }
+        missed(height)
         return .gap
     }
 
@@ -660,10 +687,11 @@ public final class Follow {
                 }
             }
         } catch {
-            return outOfStep(true)
+            return outOfStep(true, height: value.height)
         }
         w.commitments += commitments
         w.nullifiers += nullifiers
+        w.state.filesHeight = value.height
         if !commitments.isEmpty && w.state.scanned == first {
             w.state.candidates += candidates
             w.state.scanned += commitments.count / commitmentEntryBytes
@@ -691,7 +719,7 @@ public final class Follow {
         for chunk in message.spendChunks {
             let skip = Swift.max(0, next - chunk.first)
             if skip >= chunk.count { continue }
-            if chunk.first + skip != next { return outOfStep(false) }
+            if chunk.first + skip != next { return outOfStep(false, height: value.height) }
             parts.append((chunk, skip))
             next += chunk.count - skip
         }
@@ -712,7 +740,7 @@ public final class Follow {
                 }
             }
         } catch {
-            return outOfStep(false)
+            return outOfStep(false, height: value.height)
         }
         if !map.isEmpty && w.state.scanned == w.mapHeld {
             w.state.candidates += candidates
@@ -741,6 +769,7 @@ public final class Follow {
                                 fees: Array(chunk.fees[skip...]))
             }
         }
+        w.state.filesHeight = value.height
         wallet.filesAt.dust = value.height
         return .applied
     }

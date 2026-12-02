@@ -6,11 +6,14 @@
 // (`<prefix>/reports.plist`, `SavedReports`) when a sync of that kind ends, and read when the wallet is opened, so the
 // screens show them at the next launch; a file of another format, or one that cannot be read, is taken as none.
 //
-// The shielded and the Dust syncs run at the same time (each reads its files' tails at the same time too). A half whose
-// sync fails is left as it was before it: what it holds in memory goes back to the state the sync started from, and its
-// storage goes back byte for byte (`SyncJournal`), so the reason is in the report and its next sync starts from the same
-// counts; the other half's result stands, its summary in the report. (The web wallet keeps in memory, unsaved, what a
-// failed sync had read.)
+// A sync and an incremental update run one path (`run`): every file of both halves read as of one target height T (the
+// height of a topic message, else the server's, asked first), the scans, then the private read at T (the manifest of T,
+// the masks, the calls) for a sync, or for an update once what was found is due; T is stored with the files. No update
+// reads the latest manifest. The shielded and the Dust halves run at the same time (each reads its files' tails at the
+// same time too). A half whose pass fails is left as it was before that pass: what it holds in memory goes back, and its
+// storage goes back byte for byte (`SyncJournal`), so the reason is in the report and its next update starts from the
+// same counts; the other half's result stands, its summary in the report. (The web wallet keeps in memory, unsaved, what
+// a failed sync had read.)
 
 import Foundation
 import PsClient
@@ -137,10 +140,10 @@ public final class Wallet {
     private var syncing: Task<SyncReport, Never>?
     /// The following of new heights, while it runs; its owner drives it (`Follow`).
     public private(set) var following: Follow?
-    /// The height the topic's files are at, per half, when known: after a sync or a step that left the files exactly at
-    /// a manifest's counts (`spends` at least them), and after each message applied; nil after a gap, an unreadable
-    /// frame, or tail reads that brought entries. A topic's message applies only when its height is the next one. Kept
-    /// here, not in the follower, so a new following (after the background, Stop and Resync) goes on from it.
+    /// The height the topic's files are at, per half, when the wallet is in step: after a sync or an update (the target
+    /// height every file was read as of), and after each message applied; nil after a gap, an unreadable frame, a
+    /// reconnect. A topic's message applies only when its height is the next one. Kept here, not in the follower, so a
+    /// new following (after the background, Stop and Resync) goes on from it.
     public internal(set) var filesAt: (shielded: Int?, dust: Int?) = (nil, nil)
     /// The last socket's record, kept after a stop.
     private var stoppedSocket: SocketView?
@@ -203,8 +206,9 @@ public final class Wallet {
     public var synced: Bool { shielded.state.manifest != nil }
 
     private func context(_ module: SyncModule, _ meter: Meter, _ log: LogLines) -> SyncContext {
-        SyncContext(client: ModuleClient(base: server, module: module, transport: transport, meter: meter), meter: meter, keys: keys,
-                    options: options, scanner: scanner, now: monotonicMilliseconds, log: { log.add($0) })
+        SyncContext(client: ModuleClient(base: server, module: module, transport: transport, meter: meter, heightAheadWait: options.heightAheadSeconds,
+                                         onWait: { log.add($0) }),
+                    meter: meter, keys: keys, options: options, scanner: scanner, now: monotonicMilliseconds, log: { log.add($0) })
     }
 
     /// One sync of both modules. A sync already running is joined, not doubled. `progress`, when given, is handed the
@@ -263,68 +267,181 @@ public final class Wallet {
             ticker?.cancel()
             progress?(meter.phases)
         }
-        let (shieldedSummary, dustSummary, errors) = await syncHalves(meter, log)
+        let done = await run(meter, log, sync: true, readFiles: true, height: nil)
         let report = SyncReport(startedAt: startedAt, wallMs: monotonicMilliseconds() - started, kind: kind, scanner: scanner.name, phases: meter.phases,
-                                totals: meter.totals(), requests: meter.requests, shielded: shieldedSummary, dust: dustSummary, log: log.all,
-                                error: errors.isEmpty ? nil : errors.joined(separator: "; "))
+                                totals: meter.totals(), requests: meter.requests, shielded: done.shielded, dust: done.dust, log: log.all,
+                                error: done.errors.isEmpty ? nil : done.errors.joined(separator: "; "))
         keep(report)
         return report
     }
 
-    /// Both halves' syncs at once on `meter`, then the ledger parameters: what a sync sends (the incremental path with
-    /// its private reads always). A half whose sync fails goes back to what it held, in memory and in storage; the
-    /// other's result stands. The files of a half that passed are at its manifest's height when they hold exactly its
-    /// counts. Returns the summaries and the errors.
-    private func syncHalves(_ meter: Meter, _ log: LogLines) async -> (ShieldedSummary?, DustSummary?, [String]) {
-        let shieldedBefore = shielded.snapshot()
-        let dustBefore = dust?.snapshot()
-        let recordBefore = stateFile.record
-        journal.begin()
-        // Both halves at once; each one's failure is its own.
-        async let shieldedRun = outcome { try await syncShielded(self.context(.shielded, meter, log), self.shielded) }
-        async let dustRun: Result<DustSummary, Error>? = dust == nil ? nil : outcome { try await syncDust(self.context(.dust, meter, log), self.dust!) }
-        let (s, d) = await (shieldedRun, dustRun)
+    /// The most times one sync or update moves to a newer target height, when the one it reads at is no longer served,
+    /// before it ends with that refusal as its error (the next update or sync takes a target of its own). The
+    /// specification sets no bound; the web wallet keeps the same one.
+    static let targetMoves = 5
+
+    /// The halves, as a run names them.
+    private enum Half: Hashable { case shielded, dust }
+
+    /// What one half did in a pass: passed, its target height gone, or failed.
+    private enum HalfResult<T> {
+        case passed(T)
+        case gone(TargetGone)
+        case failed(Error)
+    }
+
+    /// What a run did: each half's summary of its private read, the entries the files gained, whether a private read
+    /// ran, and the errors.
+    private struct RunOutcome {
+        var shielded: ShieldedSummary?
+        var dust: DustSummary?
+        var gained = (shielded: 0, dust: 0)
+        var privateRead = false
         var errors: [String] = []
-        var shieldedSummary: ShieldedSummary?
-        var dustSummary: DustSummary?
-        var undo: [() throws -> Void] = []
-        // A half that failed went back to what it held before, at the height it was at.
-        switch s {
-        case let .success(summary):
-            shieldedSummary = summary
-            filesAt.shielded = shielded.filesHeight
-            see(summary.height)
-        case let .failure(error):
-            errors.append("shielded sync: \(describeError(error))")
-            shielded.restore(shieldedBefore)
-            undo.append { try self.journal.rollback(prefix: self.shielded.prefix + "/") }
-            undo.append { try self.stateFile.update { $0.shielded = recordBefore.shielded } }
+    }
+
+    /// The target height T of a sync or an update that no topic message gave one: the server's height now (the
+    /// `X-Umbra-Height` of a first answer, `ModuleClient.serverHeight`), never below a height the wallet saw or holds
+    /// its files at (a server behind that is answered `409 height-ahead` and waited for).
+    private func targetHeight(_ meter: Meter) async throws -> Int {
+        try await meter.phase("height") { note in
+            let served = try await ModuleClient(base: server, module: .shielded, transport: transport, meter: meter).serverHeight("commitments")
+            let target = Swift.max(served, heightSeen ?? 0, shielded.filesHeight ?? 0, dust?.filesHeight ?? 0)
+            note("the server at \(served): every file is read as of height \(target)")
+            return target
         }
-        if let d, let dust, let dustBefore {
+    }
+
+    /// The one path of a sync and an update (specification FR-012, FR-013, FR-018, FR-020), for both halves at the same
+    /// time: every file of both read as of one target height T (`height`, a topic message's, else the server's), then,
+    /// for a sync or once what was found is due after the wallet's delay, the private read at T: the manifest of T, the
+    /// masks that changed and the calls, padded as always. When T is no longer served (it left the window, or a file's
+    /// bytes of T are gone), both halves read every file again as of a newer T, at most `targetMoves` times; a half's
+    /// private read is made once a run. A half that fails goes back to what it held before the pass that failed, in
+    /// memory and in storage; the other's result stands. `readFiles` false: a topic message in step brought the files
+    /// to `height` (a half at another height reads its own).
+    private func run(_ meter: Meter, _ log: LogLines, sync: Bool, readFiles: Bool, height given: Int?) async -> RunOutcome {
+        var out = RunOutcome()
+        let label = { (half: Half) in sync ? (half == .shielded ? "shielded sync" : "Dust sync") : (half == .shielded ? "shielded" : "Dust") }
+        var target: Int
+        do {
+            if let given { target = given } else { target = try await targetHeight(meter) }
+        } catch {
+            out.errors.append("the server's height: \(describeError(error))")
+            return out
+        }
+        var alive: Set<Half> = dust == nil ? [.shielded] : [.shielded, .dust]
+        var privateDone: Set<Half> = []
+        var atTarget: Set<Half> = []
+        var mismatched: Set<Half> = []
+        var tails = readFiles
+        var moves = 0
+        // The entries each half scanned and the candidates it found in the run, its passes added up: its summary's.
+        var scanned = (shielded: 0, dust: 0)
+        var found = (shielded: 0, dust: 0)
+        func fail(_ half: Half, _ error: Error) {
+            alive.remove(half)
+            out.errors.append("\(label(half)): \(describeError(error))")
+            if error is ManifestMismatch { mismatched.insert(half) }
+        }
+        /// A newer T after a refusal: the latest height a refusal named, else the server's now; returns false when the
+        /// run moved as often as it may (each half whose target was gone then fails with it).
+        func move(_ gone: [Half: TargetGone]) async -> Bool {
+            guard moves < Wallet.targetMoves else {
+                for (half, refusal) in gone { fail(half, WalletError("\(refusal.message); the target height moved \(moves) times")) }
+                return false
+            }
+            moves += 1
+            let latest = gone.values.compactMap(\.latest).max() ?? 0
+            do {
+                target = Swift.max(target + 1, latest > 0 ? latest : try await targetHeight(meter))
+            } catch {
+                for half in gone.keys { fail(half, error) }
+                return false
+            }
+            tails = true
+            log.add("\(gone.values.map(\.message).joined(separator: "; ")): every file read again as of height \(target)")
+            return true
+        }
+        while !alive.isEmpty {
+            // (1) and (2): every file's missing bytes as of T, the scans, the spends and changes they show.
+            atTarget = []
+            let how = UpdateHow(target: target, tails: tails, privateRead: false, readsChain: !sync)
+            let (s, d) = await pass(meter, log, shielded: alive.contains(.shielded), dust: alive.contains(.dust), how: how)
+            var gone: [Half: TargetGone] = [:]
+            switch s {
+            case let .passed(r)?:
+                out.gained.shielded += r.gained
+                scanned.shielded += r.scanned
+                found.shielded += r.found
+                atTarget.insert(.shielded)
+            case let .gone(g)?: gone[.shielded] = g
+            case let .failed(e)?: fail(.shielded, e)
+            case nil: break
+            }
             switch d {
-            case let .success(summary):
-                dustSummary = summary
-                filesAt.dust = dust.filesHeight
-                see(summary.height)
-            case let .failure(error):
-                errors.append("Dust sync: \(describeError(error))")
-                dust.restore(dustBefore)
-                undo.append { try self.journal.rollback(prefix: dust.prefix + "/") }
-                undo.append { try self.stateFile.update { $0.dust = recordBefore.dust } }
+            case let .passed(r)?:
+                out.gained.dust += r.gained
+                found.dust += r.found
+                atTarget.insert(.dust)
+            case let .gone(g)?: gone[.dust] = g
+            case let .failed(e)?: fail(.dust, e)
+            case nil: break
             }
-        }
-        if !errors.isEmpty && shieldedSummary == nil && (dust == nil || dustSummary == nil) {
-            // Nothing passed: storage goes back whole.
-            do { try journal.rollback() } catch { errors.append("and storage could not be put back: \(describeError(error))") }
-            stateFile.restore(recordBefore)
-        } else {
-            for step in undo {
-                do { try step() } catch { errors.append("and storage could not be put back: \(describeError(error))") }
+            see(target)
+            if !gone.isEmpty {
+                if await move(gone) { continue }
+                break
             }
-            journal.commit()
+            noteChainsToCheck()
+            // (3) and (4): the private read at T, for a sync, or once what was found is due; each half's once a run.
+            let due = sync || privateReadDue()
+            let wants = due ? alive.subtracting(privateDone) : []
+            if wants.isEmpty { break }
+            if !sync && !out.privateRead {
+                log.add("found at height \(pendingSince.map(String.init) ?? "-"), the delay of \(readDelay) block\(readDelay == 1 ? "" : "s") passed: "
+                    + "read privately, as a sync")
+            }
+            out.privateRead = true
+            let read = UpdateHow(target: target, tails: false, privateRead: true)
+            let (ps, pd) = await pass(meter, log, shielded: wants.contains(.shielded), dust: wants.contains(.dust), how: read)
+            switch ps {
+            case let .passed(r)?:
+                privateDone.insert(.shielded)
+                scanned.shielded += r.scanned
+                found.shielded += r.found
+                out.shielded = r.summary.map { $0.over(entries: scanned.shielded, candidates: found.shielded) }
+            case let .gone(g)?: gone[.shielded] = g
+            case let .failed(e)?: fail(.shielded, e)
+            case nil: break
+            }
+            switch pd {
+            case let .passed(r)?:
+                privateDone.insert(.dust)
+                found.dust += r.found
+                out.dust = r.summary.map { $0.over(candidates: found.dust) }
+            case let .gone(g)?: gone[.dust] = g
+            case let .failed(e)?: fail(.dust, e)
+            case nil: break
+            }
+            if !gone.isEmpty, await move(gone) { continue }
+            break
         }
-        // The ledger parameters, read at each sync that passed in part: how long a path stays valid, and the fee prices.
-        if errors.isEmpty || shieldedSummary != nil || dustSummary != nil {
+        // The files of each half whose last pass read them as of T are at T: the topic's next message is T + 1. A half
+        // whose topic bytes did not hash to the manifest of T is at no known height: the next update reads its tails.
+        if atTarget.contains(.shielded) { filesAt.shielded = target }
+        if atTarget.contains(.dust) { filesAt.dust = target }
+        if mismatched.contains(.shielded) {
+            filesAt.shielded = nil
+            shielded.state.filesHeight = nil
+        }
+        if mismatched.contains(.dust) {
+            filesAt.dust = nil
+            dust?.state.filesHeight = nil
+        }
+        // The ledger parameters, read with every private read that passed in part: how long a path stays valid, and the
+        // fee prices.
+        if !privateDone.isEmpty {
             await meter.phase("parameters") { note in
                 do {
                     let read = try await ModuleClient(base: server, module: .shielded, transport: transport, meter: meter).parameters()
@@ -336,7 +453,63 @@ public final class Wallet {
             }
         }
         see(meter.serverHeight)
-        return (shieldedSummary, dustSummary, errors)
+        return out
+    }
+
+    /// One pass of both halves at once on `meter` (`UpdateHow`): what each did. A half that failed, or whose target
+    /// height is gone, goes back to what it held before the pass, in memory and in storage (`SyncJournal`); the other's
+    /// result stands. Both failing: storage goes back whole.
+    private func pass(_ meter: Meter, _ log: LogLines, shielded runShielded: Bool, dust runDust: Bool, how: UpdateHow)
+        async -> (HalfResult<ModuleUpdate<ShieldedSummary>>?, HalfResult<ModuleUpdate<DustSummary>>?) {
+        let shieldedBefore = shielded.snapshot()
+        let dustBefore = dust?.snapshot()
+        let recordBefore = stateFile.record
+        let shieldedContext = context(.shielded, meter, log)
+        let dustContext = context(.dust, meter, log)
+        let dustHalf = runDust ? dust : nil
+        journal.begin()
+        async let shieldedRun: Result<ModuleUpdate<ShieldedSummary>, Error>? = runShielded ? outcome { try await updateShielded(shieldedContext, self.shielded, how) } : nil
+        async let dustRun: Result<ModuleUpdate<DustSummary>, Error>? = dustHalf == nil ? nil : outcome { try await updateDust(dustContext, dustHalf!, how) }
+        let (s, d) = await (shieldedRun, dustRun)
+        var undo: [() throws -> Void] = []
+        var passed = false
+        var shieldedResult: HalfResult<ModuleUpdate<ShieldedSummary>>?
+        switch s {
+        case let .success(value)?:
+            shieldedResult = .passed(value)
+            passed = true
+        case let .failure(error)?:
+            shieldedResult = (error as? TargetGone).map { .gone($0) } ?? .failed(error)
+            shielded.restore(shieldedBefore)
+            undo.append { try self.journal.rollback(prefix: self.shielded.prefix + "/") }
+            undo.append { try self.stateFile.update { $0.shielded = recordBefore.shielded } }
+        case nil: break
+        }
+        var dustResult: HalfResult<ModuleUpdate<DustSummary>>?
+        if let dust, let dustBefore {
+            switch d {
+            case let .success(value)?:
+                dustResult = .passed(value)
+                passed = true
+            case let .failure(error)?:
+                dustResult = (error as? TargetGone).map { .gone($0) } ?? .failed(error)
+                dust.restore(dustBefore)
+                undo.append { try self.journal.rollback(prefix: dust.prefix + "/") }
+                undo.append { try self.stateFile.update { $0.dust = recordBefore.dust } }
+            case nil: break
+            }
+        }
+        if !passed {
+            // Nothing passed: storage goes back whole.
+            do { try journal.rollback() } catch { log.add("storage could not be put back: \(describeError(error))") }
+            stateFile.restore(recordBefore)
+        } else {
+            for step in undo {
+                do { try step() } catch { log.add("storage could not be put back: \(describeError(error))") }
+            }
+            journal.commit()
+        }
+        return (shieldedResult, dustResult)
     }
 
     /// Keeps a report, and only the last 60: a wallet that syncs at every height makes one every few seconds. A sync's
@@ -411,115 +584,30 @@ public final class Wallet {
         return Swift.max(0, since + readDelay - now)
     }
 
-    /// One incremental update (specification FR-012): (1) both halves' files by their tails, at the same time, unless
-    /// `readFiles` is false (a topic message in step brought them); (2) the scans, the spends the new nullifier entries
-    /// show, the change log's entries of the Night records, and whether a Dust chain waits for a check: what is found
-    /// shows as incoming; then, once something waits and the wallet's delay has passed since it was found
-    /// (`privateReadDue`), (3) and (4) as a sync: the manifest, the files to its counts, the masks that changed and the
-    /// calls, padded as always (the sync reads the tails again first: nothing new, or a block's worth); or, when nothing
-    /// is due and `getInStep` (the WebSocket is up and a height was missed), (3) alone: one manifest a half out of step
-    /// and the files brought to exactly its counts, no mask, no call. Its report is of kind `update`, kept with the
-    /// reports and as `lastUpdate`, never as a sync's. A half whose work fails goes back to what it held; a new chain or
-    /// ledger era found there drops the half (its next sync starts from nothing). Returns the entries each half's files
-    /// gained in step 1, and whether the private read ran.
+    /// One incremental update (specification FR-012, FR-013): the one path of a sync (`run`), its private read made only
+    /// once what was found is due after the wallet's delay (`privateReadDue`), at the target height `height` (a topic
+    /// message's: the next one in step, or the one that showed a missed height) or, with none, the server's height.
+    /// `readFiles` false: a topic message in step brought the files to `height` (the files it does not carry are read as
+    /// of it for the private read). Its report is of kind `update`, kept with the reports and as `lastUpdate`, never as a
+    /// sync's. Returns the entries each half's files gained, and whether the private read ran.
     @discardableResult
-    public func update(readFiles: Bool, getInStep: Bool) async -> (shielded: Int, dust: Int, privateRead: Bool) {
+    public func update(readFiles: Bool, height: Int? = nil) async -> (shielded: Int, dust: Int, privateRead: Bool) {
         let meter = Meter()
         let log = LogLines()
         let startedAt = isoNow()
         let started = monotonicMilliseconds()
-        var errors: [String] = []
-        var gained = (shielded: 0, dust: 0)
-        if readFiles {
-            let (s, d, e) = await halves(meter, log, shielded: { try await watchShielded($0, self.shielded) }, dust: { try await watchDust($0, $1) })
-            errors += e
-            gained = (s ?? 0, d ?? 0)
-            // Files that gained entries are at no known height.
-            if gained.shielded > 0 { filesAt.shielded = nil }
-            if gained.dust > 0 { filesAt.dust = nil }
-            see(meter.serverHeight)
-        }
-        noteChainsToCheck()
-        var privateRead = false
-        if privateReadDue() {
-            privateRead = true
-            log.add("found at height \(pendingSince.map(String.init) ?? "-"), the delay of \(readDelay) block\(readDelay == 1 ? "" : "s") passed: "
-                + "read privately, as a sync")
-            let (_, _, e) = await syncHalves(meter, log)
-            errors += e
-        } else if getInStep {
-            let stepShieldedHalf = filesAt.shielded == nil, stepDustHalf = dust != nil && filesAt.dust == nil
-            let (s, d, e) = await halves(meter, log, shielded: stepShieldedHalf ? { try await stepShielded($0, self.shielded) } : nil,
-                                         dust: stepDustHalf ? { try await stepDust($0, $1) } : nil)
-            errors += e
-            if stepShieldedHalf, let s { filesAt.shielded = s }
-            if stepDustHalf, let d { filesAt.dust = d }
-            see(meter.serverHeight)
-        }
+        let done = await run(meter, log, sync: false, readFiles: readFiles, height: height)
         let report = SyncReport(startedAt: startedAt, wallMs: monotonicMilliseconds() - started, kind: "update", scanner: scanner.name, phases: meter.phases,
                                 totals: meter.totals(), requests: meter.requests, shielded: nil, dust: nil, log: log.all,
-                                error: errors.isEmpty ? nil : errors.joined(separator: "; "))
+                                error: done.errors.isEmpty ? nil : done.errors.joined(separator: "; "))
         keep(report, sync: false)
         lastUpdate = report
-        return (gained.shielded, gained.dust, privateRead)
+        return (done.gained.shielded, done.gained.dust, done.privateRead)
     }
 
     /// Notes the height since which a Dust chain waits for a check, when one does and none was noted (no request).
     func noteChainsToCheck() {
         if let d = dust, d.toCheckSince == nil, (try? d.chainsToCheck(keys: keys)) == true { d.toCheckSince = heightSeen ?? 0 }
-    }
-
-    /// Work of both halves at the same time on `meter`, beside the syncs (an update's steps 1 and 2, or its step 3
-    /// alone), the files and the state saved after it. A half whose work fails goes back to what it held before, in memory
-    /// (nothing of it was saved); a new chain or ledger era found there drops what the half holds. Returns each half's
-    /// result (nil for a half not run or failed) and the errors.
-    func halves<S, D>(_ meter: Meter, _ log: LogLines, shielded runShielded: ((SyncContext) async throws -> S)?,
-                      dust runDust: ((SyncContext, DustWallet) async throws -> D)?) async -> (S?, D?, [String]) {
-        let shieldedBefore = shielded.snapshot()
-        let dustBefore = dust?.snapshot()
-        let shieldedContext = context(.shielded, meter, log)
-        let dustContext = context(.dust, meter, log)
-        let dustHalf = runDust == nil ? nil : dust
-        async let shieldedRun: Result<S, Error>? = runShielded == nil ? nil : outcome { try await runShielded!(shieldedContext) }
-        async let dustRun: Result<D, Error>? = dustHalf == nil ? nil : outcome { try await runDust!(dustContext, dustHalf!) }
-        let (s, d) = await (shieldedRun, dustRun)
-        var errors: [String] = []
-        var results: (S?, D?) = (nil, nil)
-        switch s {
-        case let .success(value)?: results.0 = value
-        case let .failure(error)?:
-            if let restart = error as? SyncRestart {
-                log.add("mod-shielded: \(restart.message): what it held is dropped, and its next sync starts from nothing")
-                filesAt.shielded = nil
-                do { try shielded.forget() } catch { errors.append("shielded: \(describeError(error))") }
-            } else {
-                shielded.restore(shieldedBefore)
-                errors.append("shielded: \(describeError(error))")
-            }
-        case nil: break
-        }
-        if let dust {
-            switch d {
-            case let .success(value)?: results.1 = value
-            case let .failure(error)?:
-                if let restart = error as? SyncRestart {
-                    log.add("mod-dust: \(restart.message): what it held is dropped, and its next sync starts from nothing")
-                    filesAt.dust = nil
-                    do { try dust.forget() } catch { errors.append("Dust: \(describeError(error))") }
-                } else {
-                    if let dustBefore { dust.restore(dustBefore) }
-                    errors.append("Dust: \(describeError(error))")
-                }
-            case nil: break
-            }
-        }
-        do {
-            try shielded.saveFiles()
-            try dust?.saveFiles()
-        } catch {
-            errors.append("not saved: \(describeError(error))")
-        }
-        return (results.0, results.1, errors)
     }
 
     /// Saves the files the topic's messages grew and the state, between syncs.

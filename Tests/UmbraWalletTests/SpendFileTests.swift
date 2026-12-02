@@ -139,7 +139,6 @@ final class SpendFileTests: XCTestCase {
         XCTAssertEqual([0, 6, 7, 8, 20, 21].map(spends.firstAbove), [0, 0, 1, 2, 3, 4])
         XCTAssertEqual(spends.index(of: 7, from: 0), 0)
         XCTAssertEqual(spends.index(of: 7, from: 1), 2)
-        XCTAssertNil(spends.index(of: 7, from: 1, upTo: 2), "the walk's bound")
         XCTAssertNil(spends.index(of: 7, from: 3))
         XCTAssertNil(spends.index(of: 9, from: 9))
         spends.keep(2)

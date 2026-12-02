@@ -1,12 +1,11 @@
 // How far a first sync has come, for a screen that has nothing else to show while it runs: the phases a first sync runs
-// (the meter's names, as `syncShielded`, `syncDust` and `Wallet.sync` start them), the share of them finished, and the
-// phases under way in words a person reads. The shielded and the Dust syncs run at the same time, so their phases
-// interleave: the share counts the phases of the list that have ended, each name once (the scan of what the files
-// brought to the manifest's counts is the scan again; a sync that starts again repeats its phases), and the words name
-// every phase under way, the shielded half's first. A wallet with no Dust half (opened from a Zswap seed, or with Dust
-// off) runs no Dust phase, and none is counted. A phase that is not in the list (the manifest a first sync reads for
-// its genesis, the date map, the files brought to the manifest's counts) is named while it runs and counts nothing;
-// `notBehind` keeps the share from going back.
+// (the meter's names, as `updateShielded`, `updateDust` and `Wallet.sync` start them), the share of them finished, and
+// the phases under way in words a person reads. The shielded and the Dust halves run at the same time, so their phases
+// interleave: the share counts the phases of the list that have ended, each name once (a sync that starts again, or
+// reads its files again at a newer height, repeats its phases), and the words name every phase under way, the shielded
+// half's first. A wallet with no Dust half (opened from a Zswap seed, or with Dust off) runs no Dust phase, and none is
+// counted. A phase that is not in the list (the server's height, the date map, the Dust's generation roots) is named
+// while it runs and counts nothing; `notBehind` keeps the share from going back.
 
 import Foundation
 
@@ -22,8 +21,8 @@ public struct SyncProgress: Equatable, Sendable {
     public var fraction: Double { total == 0 ? 0 : min(1, Double(done) / Double(total)) }
 
     public static let shieldedPhases = [
-        "shielded · files", "shielded · scan", "shielded · manifest", "shielded · masks", "shielded · read coins",
-        "shielded · spends", "shielded · paths", "shielded · save",
+        "shielded · files", "shielded · scan", "shielded · spends", "shielded · manifest", "shielded · masks",
+        "shielded · read coins", "shielded · paths", "shielded · save",
     ]
     public static let dustPhases = [
         "dust · files", "dust · scan", "dust · manifest", "dust · masks", "dust · read first coins", "dust · walk",
@@ -71,9 +70,8 @@ public struct SyncProgress: Equatable, Sendable {
     /// A phase in the words a person reads; a phase not known here by its own name.
     public static func words(_ phase: String) -> String {
         switch phase {
-        case "shielded · genesis": return "Asking the server which chain it serves"
+        case "height": return "Asking the server its height"
         case "shielded · manifest": return "Asking the server what it holds"
-        case "shielded · files to the manifest": return "Reading the files to the server's height"
         case "shielded · date map": return "Finding where the start date begins"
         case "shielded · files": return "Reading the commitments file"
         case "shielded · scan": return "Scanning for this wallet's coins"
@@ -82,9 +80,8 @@ public struct SyncProgress: Equatable, Sendable {
         case "shielded · spends": return "Finding the coins that were spent"
         case "shielded · paths": return "Reading the coins' paths in the tree"
         case "shielded · save": return "Saving the coins"
-        case "dust · genesis": return "Asking the server which chain and era its Dust is of"
         case "dust · manifest": return "Asking the server what it holds of the Dust"
-        case "dust · files to the manifest": return "Reading the Dust files to the server's height"
+        case "dust · generation roots": return "Reading the Dust's generation roots"
         case "dust · date map": return "Finding where the start date begins in the Dust"
         case "dust · files": return "Reading the Dust files"
         case "dust · scan": return "Finding this wallet's Dust"

@@ -1,27 +1,27 @@
-// Shielded sync against `mod-shielded`, as the client documents give it (UmbraDB `ee3a27cb`). Ported from the web
-// wallet's `src/sync/shielded.ts`, in the order of `docs/private-sync/common/public-files.md`:
+// The shielded half's part of an update against `mod-shielded` at one target height T, as the client documents give it
+// (UmbraDB `96998ed9`, `docs/private-sync/common/public-files.md`, "Every file at one height"). Ported from the web
+// wallet's `src/sync/shielded.ts`:
 //
-// 1. a wallet that holds no genesis: the latest manifest first (the files' etags are of a chain), and at a first sync
-//    with a start date the date map, read whole and checked, for where each file starts;
-// 2. `file/commitments`, `file/nullifiers` and the group roots `file/paths` by their tails (`Range: bytes=<held>-`, no
-//    manifest, no precondition), a copy held from byte 0 checked against the ETag of the answer that reached its end
-//    (`FileCheck.swift`);
-// 3. the scan of the new commitment entries on the device: every match is a candidate;
-// 4. the sync's own manifest, and the files brought to its counts by closed ranges (no If-Match: an append-only file's
-//    bytes never change), the new entries scanned; a manifest behind the files limits the calls and paths to its counts;
-// 5. the masks of every block served of `commitments` and `paths` at the manifest's height (a returning wallet: the
-//    blocks `changesSince` lists);
-// 6. the candidates' read records in a padded call to `commitments`, each settled by decrypting the coin and
-//    recomputing its commitment;
-// 7. the spends: every coin's nullifier compared with the nullifier file, with no request;
-// 8. on the wallet's schedule (every sync, whatever it found): one padded call to `paths` for the groups of the coins it
-//    holds no record of a full group for; each path checked against the manifest's root. A coin whose group was read
-//    full has its path assembled again at every later height from public data, with no call.
+// 1. `file/commitments`, `file/nullifiers` and the group roots `file/paths`, each's missing bytes as of T
+//    (`GET /mod-shielded/<T>/file/<name>`, `Range: bytes=<held>-`, no precondition), at the same time; each copy held
+//    from byte 0 checked against T's `ETag` of the answer that reached its end (`FileCheck.swift`); at a first sync with
+//    a start date, the date map first, read whole as of T, for where each file starts;
+// 2. the scan of the new commitment entries on the device (every match a candidate, found at T), and every coin's
+//    nullifier compared with the new nullifier entries, with no request;
+// 3. for a private read (a sync, or what was found due after the wallet's delay), or a wallet that knows no chain yet:
+//    the manifest of T (`GET /mod-shielded/<T>/manifest`), each file's count its count and each file held from byte 0
+//    checked against its etag (a first sync's files, and the bytes the topic's messages appended, are checked here);
+// 4. for a private read: the masks that changed at T, the candidates' records in a padded call to `commitments` at T
+//    (each settled by decrypting the coin and recomputing its commitment), and one padded call to `paths` for the groups
+//    of the coins it holds no record of a full group for, each path checked against T's root. A coin whose group was
+//    read full has its path assembled again at every later height from public data, with no call.
 //
-// Where a coin was spent (`nullifiers`' table) is read on demand, after the sync (`readSpendPlaces`). One rule differs
-// from the web wallet at `912f19c`, which follows UmbraDB `ea2d629b`: as UmbraDB's documents at `a7bcd41e` say, a coin
-// whose nullifier matched an entry is shown unspent only after two clean reads of the table at different heights, not
-// after one.
+// A module whose files a topic message brought to T skips 1 and 2, and reads as of T, for a private read, the group
+// roots, which a message does not carry. No update reads the latest manifest. Where a coin was spent (`nullifiers`'
+// table) is read on demand, after the sync (`readSpendPlaces`), with the latest manifest. One rule differs from the web
+// wallet at `912f19c`, which follows UmbraDB `ea2d629b`: as UmbraDB's documents at `a7bcd41e` say, a coin whose
+// nullifier matched an entry is shown unspent only after two clean reads of the table at different heights, not after
+// one.
 
 import Foundation
 import PsClient
@@ -82,8 +82,16 @@ public struct GroupRecord: Codable, Hashable, Sendable {
 /// What the shielded half holds besides its files.
 public struct ShieldedState: Sendable {
     public var genesis = ""
-    /// The manifest of the last sync: the wallet's copy.
+    /// The manifest of the last private read, whose masks the wallet holds: the wallet's copy.
     public var manifest: Manifest?
+    /// The height every file is at: the target height of the last update, or of the last topic message applied.
+    public var filesHeight: Int?
+    /// The height the files were last read as of, every one of them, the group roots included (a topic message does not
+    /// carry them). In memory only.
+    public var readAt: Int?
+    /// The date map a first sync read before it knew its chain, kept to be checked against its answer's `ETag` once the
+    /// manifest of T gave the genesis. In memory only.
+    public var uncheckedDateMap: FileTail?
     /// The first entry held of `commitments` and of `nullifiers`: 0, or the date's pointer.
     public var start: (commitments: Int, nullifiers: Int) = (0, 0)
     /// Entries of `commitments` scanned, from the file's start.
@@ -102,6 +110,8 @@ public struct ShieldedStored: Codable, Sendable {
     var candidates: [ShieldedCandidate]
     var coins: [WalletCoin]
     var groups: [Int: GroupRecord]
+    /// The height the files are at.
+    var filesHeight: Int?
 }
 
 /// What a sync did, for the report.
@@ -118,6 +128,14 @@ public struct ShieldedSummary: Equatable, Sendable, Codable {
     public let first: Bool
 }
 
+
+extension ShieldedSummary {
+    /// The same summary with the entries scanned and the candidates found over a whole sync or update, its passes added.
+    func over(entries: Int, candidates: Int) -> ShieldedSummary {
+        ShieldedSummary(height: height, blockTime: blockTime, entries: self.entries, nullifiers: nullifiers, newEntries: entries, newCandidates: candidates,
+                        settled: settled, dropped: dropped, pending: pending, first: first)
+    }
+}
 
 /// The wallet's shielded half: what it holds, kept in storage between sessions.
 public final class ShieldedWallet {
@@ -155,14 +173,8 @@ public final class ShieldedWallet {
     public var nullifiersHeld: Int { state.start.nullifiers + nullifiers.count / nullifierEntryBytes }
     public var rootsHeld: Int { roots.count / nodeBytes }
 
-    /// The last sync's manifest's height when the files hold exactly its counts (unless that manifest was behind the
-    /// files), else nil: the height the topic's next message must follow.
-    public var filesHeight: Int? { state.manifest.flatMap(exactlyAt) }
-
-    /// A manifest's height when the files hold exactly its counts, else nil.
-    public func exactlyAt(_ m: Manifest) -> Int? {
-        commitmentsHeld == m.names["commitments"]?.entries && nullifiersHeld == m.names["nullifiers"]?.entries ? m.height : nil
-    }
+    /// The height every file is at (`ShieldedState.filesHeight`).
+    public var filesHeight: Int? { state.filesHeight }
 
     public var tree: TreeId { TreeId.zswapCommitments(genesis: state.genesis) }
 
@@ -212,6 +224,7 @@ public final class ShieldedWallet {
         guard let stored = stateFile.record.shielded else { return }
         state.genesis = stored.genesis
         state.manifest = try stored.manifest.map { try parseManifest(.shielded, $0) }
+        state.filesHeight = stored.filesHeight
         state.start = (stored.start[0], stored.start[1])
         state.scanned = stored.scanned
         state.candidates = stored.candidates
@@ -237,10 +250,11 @@ public final class ShieldedWallet {
         try writeState()
     }
 
-    /// Between syncs: writes the files the topic's messages or the tail reads grew, then the state (the entries
-    /// scanned, the candidates, the coins' spent entries go with them). Nothing before the first sync.
+    /// Between private reads: writes the files the topic's messages or the tail reads grew, then the state (the height
+    /// the files are at, the entries scanned, the candidates, the coins' spent entries go with them). Nothing before the
+    /// wallet knows its chain.
     func saveFiles() throws {
-        guard state.manifest != nil else { return }
+        guard !state.genesis.isEmpty else { return }
         try writeFiles()
         try writeState()
     }
@@ -255,7 +269,7 @@ public final class ShieldedWallet {
     private func writeState() throws {
         let stored = ShieldedStored(genesis: state.genesis, manifest: try state.manifest.map { try writeManifest($0) },
                                     start: [state.start.commitments, state.start.nullifiers], scanned: state.scanned,
-                                    candidates: state.candidates, coins: state.coins, groups: groups)
+                                    candidates: state.candidates, coins: state.coins, groups: groups, filesHeight: state.filesHeight)
         try stateFile.update { $0.shielded = stored }
     }
 
@@ -307,70 +321,133 @@ func addDecimal(_ a: String, _ b: String) -> String {
     return String(decoding: out.reversed(), as: UTF8.self)
 }
 
-/// One sync of the wallet's shielded half.
-public func syncShielded(_ ctx: SyncContext, _ wallet: ShieldedWallet) async throws -> ShieldedSummary {
-    try await withRestarts(reset: { _ in wallet.reset() }, once: { try await syncOnce(ctx, wallet) }, log: ctx.log)
+/// What a module's part of an update did.
+public struct ModuleUpdate<Summary: Sendable>: Sendable {
+    /// What it did at the manifest of T: nil when it made no private read.
+    public let summary: Summary?
+    /// The entries its files gained.
+    public let gained: Int
+    /// The entries it scanned (the commitments, the first-coins map), and the candidates it found.
+    public let scanned: Int
+    public let found: Int
 }
 
-private func syncOnce(_ ctx: SyncContext, _ wallet: ShieldedWallet) async throws -> ShieldedSummary {
-    let (client, meter, keys, options) = (ctx.client, ctx.meter, ctx.keys, ctx.options)
+/// A copy that the bytes a topic message brought left unlike the file of T: the manifest of T names another etag. The
+/// module's files are then at no known height, and the next update reads their tails, whose check reads it whole again.
+public struct ManifestMismatch: Error, CustomStringConvertible, Sendable {
+    public let message: String
+    public var description: String { message }
+}
+
+/// Whether an answer was `404`: a name the manifest of the height does not hold.
+func isNotFound(_ error: Error) -> Bool {
+    if case let .refusal(status, _, _, _, _, _)? = error as? RouteAnswerError { return status == 404 }
+    if case let .server(status, _, _)? = error as? RouteAnswerError { return status == 404 }
+    return false
+}
+
+/// The shielded half's part of an update at the target height T (`UpdateHow`), again from nothing after a new chain.
+public func updateShielded(_ ctx: SyncContext, _ wallet: ShieldedWallet, _ how: UpdateHow) async throws -> ModuleUpdate<ShieldedSummary> {
+    try await withRestarts(target: how.target, reset: { _ in wallet.reset() }, once: { try await shieldedOnce(ctx, wallet, how) }, log: ctx.log)
+}
+
+private func shieldedOnce(_ ctx: SyncContext, _ wallet: ShieldedWallet, _ how: UpdateHow) async throws -> ModuleUpdate<ShieldedSummary> {
+    let (client, meter, options) = (ctx.client, ctx.meter, ctx.options)
+    let target = how.target
     let copy = wallet.state.manifest
     let first = copy == nil
+    let heldBefore = (wallet.commitmentsHeld, wallet.nullifiersHeld)
+    let scannedBefore = wallet.state.scanned
+    var found = 0
 
-    // A wallet that holds no genesis reads the manifest first: a file's etag is of a chain. At a first sync with a
-    // start date, the date map, read whole and checked, gives where each file starts.
-    var opening: Manifest?
-    if wallet.state.genesis.isEmpty {
-        let m = try await meter.phase("shielded · genesis") { note in
-            let manifest = try await client.latestManifest()
-            try checkGenesis(manifest, expected: options.expectedGenesis)
-            note("height \(manifest.height): the chain the files are checked against")
-            return manifest
-        }
-        try servesShielded(m)
-        wallet.state.genesis = m.genesis
-        opening = m
-        if first, let date = options.startDate, m.names["date-map"] != nil, wallet.commitments.isEmpty, wallet.nullifiers.isEmpty {
-            try await meter.phase("shielded · date map") { note in
-                let read = try await client.fileTail("date-map", from: 0)
-                guard let etag = read.etag, try fileEtag(wallet.context("date-map"), bytes: read.bytes) == etag else {
-                    throw WalletError("file/date-map does not hash to its ETag")
+    // (1) Every file's missing bytes as of T, at the same time, and (2) the scan of them and the spends the new nullifier
+    // entries show. A module whose files are at T already (a topic message in step brought them) skips both.
+    let readsFiles = how.tails || wallet.state.filesHeight != target
+    if readsFiles {
+        // A wallet with a start date, at its first sync: the date map, read whole as of T, gives where each file starts;
+        // it is checked once the manifest of T gave the genesis. A server with no date map: the files from entry 0.
+        if first, wallet.state.genesis.isEmpty, let date = options.startDate, wallet.commitments.isEmpty, wallet.nullifiers.isEmpty {
+            wallet.state.uncheckedDateMap = try await meter.phase("shielded · date map") { note in
+                let read: FileTail
+                do {
+                    read = try await client.fileTail("date-map", from: 0, height: target)
+                } catch where isNotFound(error) {
+                    note("not served: the files are read from their first entry")
+                    return nil
                 }
                 let map = try decodeDateMap(read.bytes)
                 let (commitments, nullifiers) = try startPointer(map, date: date, stepBackDays: options.stepBackDays)
                 wallet.state.start = (commitments, nullifiers)
                 wallet.state.scanned = commitments
-                note("\(map.pointers.count) days; start at commitments \(commitments), nullifiers \(nullifiers); etag checked")
+                note("as of height \(target): \(map.pointers.count) days; start at commitments \(commitments), nullifiers \(nullifiers); "
+                     + "checked against the manifest of \(target)")
+                return read
             }
         }
+        let nullifiersFrom = wallet.nullifiersHeld
+        let replaced = try await shieldedFiles(ctx, wallet, target: target, readsPaths: copy == nil || copy?.names["paths"] != nil)
+        wallet.state.readAt = target
+        found = try await scanNew(ctx, wallet, foundAt: target)
+        try await meter.phase("shielded · spends") { note in
+            // A nullifier file read whole again: every coin is compared with all of it.
+            let from = replaced.nullifiers ? wallet.state.start.nullifiers : nullifiersFrom
+            note(try spendsSince(ctx, wallet, from: from))
+        }
+    }
+    wallet.state.filesHeight = target
+    let gained = wallet.commitmentsHeld - heldBefore.0 + wallet.nullifiersHeld - heldBefore.1
+    let scanned = wallet.state.scanned - scannedBefore
+
+    // No private read: no manifest, no masks, no call. A wallet with no genesis yet reads the manifest of T all the
+    // same, unless a private read follows: its files' etags need it.
+    if !how.privateRead && (!wallet.state.genesis.isEmpty || !how.readsChain) {
+        try wallet.saveFiles()
+        return ModuleUpdate(summary: nil, gained: gained, scanned: scanned, found: found)
     }
 
-    // The public files by their tails, each on its own, with no manifest; each held from byte 0 checked against the ETag
-    // of the answer that reached its end.
-    let nullifiersBefore = wallet.nullifiersHeld
-    let scannedBefore = wallet.state.scanned
-    try await shieldedFiles(ctx, wallet, readsPaths: (opening ?? copy)?.names["paths"] != nil)
+    // A private read that fails goes back to the files at T, for the update to go on from there.
+    let atT = wallet.snapshot()
+    do {
+        return try await shieldedPrivate(ctx, wallet, how, copy: copy, gained: gained, scanned: scanned, found: found)
+    } catch {
+        wallet.restore(atT)
+        throw error
+    }
+}
 
-    // The scan of the new entries, on the device.
-    var found = try await scanNew(ctx, wallet)
-
-    // The sync's manifest, after the files: its calls are at its height. The files are brought to its counts by closed
-    // ranges (an append-only file's bytes never change: no If-Match); a manifest behind the files limits this sync's
-    // calls and paths to its counts, and nothing held is dropped.
+/// (3) The manifest of T, each file held from byte 0 checked against it; (4) for a private read, the masks that changed
+/// and the calls at T. A module whose files a topic message brought to T reads first, as of T, the group roots, which
+/// a message does not carry.
+private func shieldedPrivate(_ ctx: SyncContext, _ wallet: ShieldedWallet, _ how: UpdateHow, copy: Manifest?, gained: Int, scanned: Int,
+                             found: Int) async throws -> ModuleUpdate<ShieldedSummary> {
+    let (client, meter, keys, options) = (ctx.client, ctx.meter, ctx.keys, ctx.options)
+    let target = how.target
+    let first = copy == nil
+    if wallet.state.readAt != target, copy?.names["paths"] != nil {
+        try await meter.phase("shielded · files") { note in
+            let before = wallet.rootsHeld
+            let read = try await readTail(client, "paths", held: wallet.roots, align: nodeBytes, context: wallet.context("paths"), hash: wallet.rootsHash,
+                                          height: target, identity: { try await shieldedIdentity(client, wallet, height: target) })
+            apply(read, to: &wallet.roots, &wallet.rootsHash)
+            wallet.state.readAt = target
+            note("as of height \(target), what a topic message does not carry: group roots \(before) → \(wallet.rootsHeld); \(checkWords([read]))")
+        }
+    }
     let manifest = try await meter.phase("shielded · manifest") { note in
-        let m = try await client.latestManifest()
+        let m = try await client.manifestAt(target, genesis: wallet.state.genesis.isEmpty ? nil : wallet.state.genesis)
         try checkGenesis(m, expected: options.expectedGenesis)
-        note("height \(m.height)")
+        if !wallet.state.genesis.isEmpty && m.genesis != wallet.state.genesis { throw SyncRestart(why: .genesis, message: "the server's genesis is not the copy's") }
+        try servesShielded(m)
+        if m.height != target { throw WalletError("the manifest of height \(target) is of height \(m.height)") }
+        wallet.state.genesis = m.genesis
+        note("height \(m.height); the files against its etags: \(try checkShieldedFiles(wallet, m))")
         return m
     }
-    if manifest.genesis != wallet.state.genesis { throw SyncRestart(why: .genesis, message: "the server's genesis is not the copy's") }
-    try servesShielded(manifest)
-    let broughtCommitments = try await meter.phase("shielded · files to the manifest") { note in
-        let brought = try await bringToManifest(client, wallet, manifest)
-        note(brought.note)
-        return brought.commitments
+    guard how.privateRead else {
+        try wallet.saveFiles()
+        return ModuleUpdate(summary: nil, gained: gained, scanned: scanned, found: found)
     }
-    if broughtCommitments > 0 { found += try await scanNew(ctx, wallet) }
+
     // The masks of the names whose masks a wallet keeps current at a sync: `commitments` and `paths`.
     try await meter.phase("shielded · masks") { note in
         let parts = try masksToRead(copy, manifest, wallet)
@@ -378,15 +455,13 @@ private func syncOnce(_ ctx: SyncContext, _ wallet: ShieldedWallet) async throws
         note("\(parts.count) block\(parts.count == 1 ? "" : "s") at height \(manifest.height)")
     }
 
-    // The candidates' records, in the sync's call to `commitments`.
+    // The candidates' records, in the call to `commitments` at T; a coin settled here is compared with the whole
+    // nullifier file.
     var settled = 0
     var dropped = 0
-    var newCoins = Set<Int>()
     try await meter.phase("shielded · read coins") { note in
-        // Candidates past the manifest's entries wait for a later sync: its call is at the manifest's height.
-        let entries = manifest.names["commitments"]!.entries!
         let pending = wallet.state.candidates
-        let read = try await readRecords(client, manifest, masks: wallet.masks, name: "commitments", keys: pending.map(\.position).filter { $0 < entries },
+        let read = try await readRecords(client, manifest, masks: wallet.masks, name: "commitments", keys: pending.map(\.position),
                                          recordBytes: readRecordBytes, options: ReadOptions(padding: options.padding, maxCalls: options.maxCalls))
         var left: [ShieldedCandidate] = []
         var coins: [WalletCoin] = []
@@ -403,44 +478,23 @@ private func syncOnce(_ ctx: SyncContext, _ wallet: ShieldedWallet) async throws
             case let .success(result):
                 let c = result.coin
                 let nullifier = try RustLibrary.coinNullifier(nonce: c.nonce, type: c.type, value: c.value.description, keys: keys)
-                coins.append(WalletCoin(position: candidate.position, commitment: Bytes.hex(result.commitment), nonce: Bytes.hex(c.nonce),
-                                        type: Bytes.hex(c.type), value: c.value.description, nullifier: Bytes.hex(nullifier),
-                                        foundAt: manifest.height, spentEntries: [], spend: nil, cleanReads: [], pathHeight: nil, sentIn: nil))
-                newCoins.insert(candidate.position)
+                var coin = WalletCoin(position: candidate.position, commitment: Bytes.hex(result.commitment), nonce: Bytes.hex(c.nonce),
+                                      type: Bytes.hex(c.type), value: c.value.description, nullifier: Bytes.hex(nullifier),
+                                      foundAt: manifest.height, spentEntries: [], spend: nil, cleanReads: [], pathHeight: nil, sentIn: nil)
+                coin.spentEntries = try nullifierMatches(wallet.nullifiers, nullifier: nullifier, first: wallet.state.start.nullifiers)
+                coins.append(coin)
                 settled += 1
             }
         }
         wallet.state.candidates = left
         wallet.state.coins += coins
         wallet.state.coins.sort { $0.position < $1.position }
-        note("\(describeCalls(calls: read.calls, requests: read.requests)), \(read.rows) of its rows the wallet's: \(settled) coin\(settled == 1 ? "" : "s") settled, "
-             + "\(left.count) left for the next sync")
+        let spent = coins.filter { !$0.spentEntries.isEmpty }.count
+        note("\(describeCalls(calls: read.calls, requests: read.requests)), \(read.rows) of its rows the wallet's: \(settled) coin\(settled == 1 ? "" : "s") settled"
+             + (spent > 0 ? " (\(spent) spent already)" : "") + ", \(left.count) left for the next sync")
     }
 
-    // The spends, from the nullifier file alone.
-    try await meter.phase("shielded · spends") { note in
-        var spent = 0
-        let newRange = Array(wallet.nullifiers[((nullifiersBefore - wallet.state.start.nullifiers) * nullifierEntryBytes)...])
-        for i in wallet.state.coins.indices {
-            var coin = wallet.state.coins[i]
-            let nullifier = try Bytes.fromHex(coin.nullifier, length: 32)
-            // A coin settled at this sync is compared with the whole file held; the others with the entries read since.
-            let matches = newCoins.contains(coin.position)
-                ? try nullifierMatches(wallet.nullifiers, nullifier: nullifier, first: wallet.state.start.nullifiers)
-                : try nullifierMatches(newRange, nullifier: nullifier, first: nullifiersBefore)
-            let added = matches.filter { !coin.spentEntries.contains($0) }
-            if added.isEmpty { continue }
-            if coin.spentEntries.isEmpty { spent += 1 }
-            coin.spentEntries += added
-            // A new matching entry puts the question of where it was spent again.
-            if coin.spend == SpendPlace.notSpent { coin.spend = nil }
-            coin.cleanReads = []
-            wallet.state.coins[i] = coin
-        }
-        note("\(wallet.nullifiersHeld - nullifiersBefore) new entries; \(spent) coin\(spent == 1 ? "" : "s") newly spent")
-    }
-
-    // The paths: one padded call on the wallet's schedule, then every held path assembled against this height's root.
+    // The paths: one padded call on the wallet's schedule, then every held path assembled against T's root.
     if let pathsEntry = manifest.names["paths"], manifest.servesTable("paths") {
         try await meter.phase("shielded · paths") { note in
             let hash = RustTreeHash()
@@ -505,85 +559,92 @@ private func syncOnce(_ ctx: SyncContext, _ wallet: ShieldedWallet) async throws
         }
     }
 
+    // The manifest whose masks the wallet holds: the copy a later sync's `changesSince` starts from.
     wallet.state.manifest = manifest
     try await meter.phase("shielded · save") { _ in try wallet.save() }
-    return ShieldedSummary(height: manifest.height, blockTime: manifest.blockTime, entries: manifest.names["commitments"]!.entries!,
-                           nullifiers: manifest.names["nullifiers"]!.entries!, newEntries: wallet.state.scanned - scannedBefore,
-                           newCandidates: found, settled: settled, dropped: dropped, pending: wallet.state.candidates.count, first: first)
+    return ModuleUpdate(summary: ShieldedSummary(height: manifest.height, blockTime: manifest.blockTime, entries: manifest.names["commitments"]!.entries!,
+                                                 nullifiers: manifest.names["nullifiers"]!.entries!, newEntries: scanned,
+                                                 newCandidates: found, settled: settled, dropped: dropped, pending: wallet.state.candidates.count, first: first),
+                        gained: gained, scanned: scanned, found: found)
+}
+
+/// The files as of T against the manifest of T: each count exactly the manifest's (the files are at its height), and each
+/// file held from byte 0 hashed to its etag (a first sync's, read before the genesis was known, and the bytes topic
+/// messages appended, checked here first), the date map of a first sync against its own answer's. Returns the names
+/// checked; throws `ManifestMismatch` for a file that differs.
+func checkShieldedFiles(_ wallet: ShieldedWallet, _ m: Manifest) throws -> String {
+    let counts = (m.names["commitments"]!.entries!, m.names["nullifiers"]!.entries!, m.names["paths"] == nil ? wallet.rootsHeld : try m.groupsOf("paths").fullGroups)
+    if wallet.commitmentsHeld != counts.0 || wallet.nullifiersHeld != counts.1 || wallet.rootsHeld != counts.2 {
+        throw ManifestMismatch(message: "the files held as of height \(m.height) (commitments \(wallet.commitmentsHeld), nullifiers \(wallet.nullifiersHeld), "
+                                   + "group roots \(wallet.rootsHeld)) are not its manifest's counts (\(counts.0), \(counts.1), \(counts.2))")
+    }
+    var checked: [String] = []
+    do {
+        if wallet.state.start.commitments == 0 { checked.append(try checkAgainstManifest("commitments", wallet.commitments, wallet.context("commitments"), &wallet.commitmentsHash, m)) }
+        if wallet.state.start.nullifiers == 0 { checked.append(try checkAgainstManifest("nullifiers", wallet.nullifiers, wallet.context("nullifiers"), &wallet.nullifiersHash, m)) }
+        if m.names["paths"] != nil { checked.append(try checkAgainstManifest("paths", wallet.roots, wallet.context("paths"), &wallet.rootsHash, m)) }
+    } catch let error as WalletError {
+        throw ManifestMismatch(message: error.message)
+    }
+    if let dateMap = wallet.state.uncheckedDateMap {
+        guard let etag = dateMap.etag, try fileEtag(wallet.context("date-map"), bytes: dateMap.bytes) == etag else {
+            throw WalletError("file/date-map does not hash to its ETag")
+        }
+        wallet.state.uncheckedDateMap = nil
+        checked.append("date-map")
+    }
+    return checked.isEmpty ? "none (held from a date)" : checked.joined(separator: ", ")
 }
 
 /// The phase `shielded · files`: `file/commitments`, `file/nullifiers` and, when `readsPaths`, the group roots
-/// `file/paths` by their tails, at the same time (with no manifest to pin them, each file is read on its own), each held
-/// from byte 0 checked against the ETag of the answer that reached its end. Nothing of the wallet changes until all three
-/// are in. A sync's first reads, and the topic's tail reads.
-func shieldedFiles(_ ctx: SyncContext, _ wallet: ShieldedWallet, readsPaths: Bool) async throws {
+/// `file/paths`, each's missing bytes as of T, at the same time (with no manifest to pin them, each file is read on its
+/// own); each held from byte 0 checked against T's `ETag` of the answer that reached its end, once the wallet knows its
+/// chain. A server that serves no `paths` (`404`) is read without it. Nothing of the wallet changes until all three are
+/// in. Returns which files were read whole again in place of the copy.
+func shieldedFiles(_ ctx: SyncContext, _ wallet: ShieldedWallet, target: Int, readsPaths: Bool) async throws -> (commitments: Bool, nullifiers: Bool) {
     let client = ctx.client
-    let identity: () async throws -> Void = { try await shieldedIdentity(client, wallet) }
-    try await ctx.meter.phase("shielded · files") { note in
+    let identity: () async throws -> Void = { try await shieldedIdentity(client, wallet, height: target) }
+    return try await ctx.meter.phase("shielded · files") { note in
         let heldBefore = (wallet.commitmentsHeld, wallet.nullifiersHeld, wallet.rootsHeld)
         let start = wallet.state.start
         let (commitments, nullifiers, roots) = (wallet.commitments, wallet.nullifiers, wallet.roots)
         let (commitmentsHash, nullifiersHash, rootsHash) = (wallet.commitmentsHash, wallet.nullifiersHash, wallet.rootsHash)
-        let contexts = (start.commitments == 0 ? wallet.context("commitments") : nil, start.nullifiers == 0 ? wallet.context("nullifiers") : nil,
-                        wallet.context("paths"))
+        let known = !wallet.state.genesis.isEmpty
+        let unchecked = known ? "held from a date" : "checked against the manifest, the chain not known yet"
+        let contexts = (known && start.commitments == 0 ? wallet.context("commitments") : nil, known && start.nullifiers == 0 ? wallet.context("nullifiers") : nil,
+                        known ? wallet.context("paths") : nil)
         async let commitmentsRead = readTail(client, "commitments", held: commitments, heldFrom: start.commitments * commitmentEntryBytes,
-                                             align: commitmentEntryBytes, context: contexts.0, hash: commitmentsHash, identity: identity)
+                                             align: commitmentEntryBytes, context: contexts.0, hash: commitmentsHash, height: target, unchecked: unchecked,
+                                             identity: identity)
         async let nullifiersRead = readTail(client, "nullifiers", held: nullifiers, heldFrom: start.nullifiers * nullifierEntryBytes,
-                                            align: nullifierEntryBytes, context: contexts.1, hash: nullifiersHash, identity: identity)
-        async let rootsRead = readTailIf(readsPaths, client, "paths", held: roots, align: nodeBytes, context: contexts.2, hash: rootsHash,
-                                         identity: identity)
+                                            align: nullifierEntryBytes, context: contexts.1, hash: nullifiersHash, height: target, unchecked: unchecked,
+                                            identity: identity)
+        async let rootsRead = optionalRead {
+            try await readTailIf(readsPaths, client, "paths", held: roots, align: nodeBytes, context: contexts.2, hash: rootsHash, height: target,
+                                 unchecked: unchecked, identity: identity)
+        }
         let (c, n, p) = try await (commitmentsRead, nullifiersRead, rootsRead)
         apply(c, to: &wallet.commitments, &wallet.commitmentsHash)
         apply(n, to: &wallet.nullifiers, &wallet.nullifiersHash)
         if let p { apply(p, to: &wallet.roots, &wallet.rootsHash) }
-        note("commitments \(heldBefore.0) → \(wallet.commitmentsHeld), nullifiers \(heldBefore.1) → \(wallet.nullifiersHeld), "
+        // A commitments file read whole again is scanned again from its start.
+        if c.kind == .replace { wallet.state.scanned = wallet.state.start.commitments }
+        note("as of height \(target): commitments \(heldBefore.0) → \(wallet.commitmentsHeld), nullifiers \(heldBefore.1) → \(wallet.nullifiersHeld), "
              + "group roots \(heldBefore.2) → \(wallet.rootsHeld); \(checkWords([c, n] + (p.map { [$0] } ?? [])))")
+        return (c.kind == .replace, n.kind == .replace)
     }
 }
 
-/// The topic's tail reads of `mod-shielded`, with no manifest, mask or call: the files by their tails, the scan of the
-/// new commitment entries (a match shows as incoming until a sync settles it), and every coin's nullifier compared with
-/// the new nullifier entries (a spend shows at once, as from a topic's message). A wallet with nothing synced reads
-/// nothing. Returns the entries the commitment and nullifier files gained.
-public func watchShielded(_ ctx: SyncContext, _ wallet: ShieldedWallet) async throws -> Int {
-    guard let held = wallet.state.manifest, !wallet.state.genesis.isEmpty else { return 0 }
-    let before = (wallet.commitmentsHeld, wallet.nullifiersHeld)
-    try await shieldedFiles(ctx, wallet, readsPaths: held.names["paths"] != nil)
-    _ = try await scanNew(ctx, wallet)
-    try spendsSince(ctx, wallet, from: before.1)
-    return wallet.commitmentsHeld - before.0 + wallet.nullifiersHeld - before.1
-}
-
-/// Puts the files of `mod-shielded` in step with the topic (the socket is up, the files at no known height): one
-/// manifest, the files brought to exactly its counts by closed ranges (no If-Match), the scan of the new entries and the
-/// spends they show; no mask, no call. Returns the manifest's height when the files then hold exactly its counts, else
-/// nil (files past a manifest behind them: tried again later). A wallet with nothing synced reads nothing.
-public func stepShielded(_ ctx: SyncContext, _ wallet: ShieldedWallet) async throws -> Int? {
-    guard wallet.state.manifest != nil, !wallet.state.genesis.isEmpty else { return nil }
-    let manifest = try await ctx.meter.phase("shielded · manifest") { note in
-        let m = try await ctx.client.latestManifest()
-        try checkGenesis(m, expected: ctx.options.expectedGenesis)
-        note("height \(m.height), to put the files in step with the topic")
-        return m
-    }
-    if manifest.genesis != wallet.state.genesis { throw SyncRestart(why: .genesis, message: "the server's genesis is not the copy's") }
-    try servesShielded(manifest)
-    let nullifiersBefore = wallet.nullifiersHeld
-    let brought = try await ctx.meter.phase("shielded · files to the manifest") { note in
-        let brought = try await bringToManifest(ctx.client, wallet, manifest)
-        note(brought.note)
-        return brought.commitments
-    }
-    if brought > 0 { _ = try await scanNew(ctx, wallet) }
-    try spendsSince(ctx, wallet, from: nullifiersBefore)
-    return wallet.exactlyAt(manifest)
+/// A read of a file a server may not serve: nil for a `404`.
+func optionalRead<T>(_ body: () async throws -> T?) async throws -> T? {
+    do { return try await body() } catch where isNotFound(error) { return nil }
 }
 
 /// Compares every coin's nullifier with the nullifier entries from entry `from` on, with no request: a match makes the
-/// coin spent at once (the tail reads and the step between syncs; a sync compares the entries it read itself). In a
-/// phase of its own when there are new entries.
-func spendsSince(_ ctx: SyncContext, _ wallet: ShieldedWallet, from: Int) throws {
-    guard wallet.nullifiersHeld > from else { return }
+/// coin spent at once (an update's new entries; a coin settled by a call is compared with the whole file then).
+/// Returns the note.
+func spendsSince(_ ctx: SyncContext, _ wallet: ShieldedWallet, from: Int) throws -> String {
+    guard wallet.nullifiersHeld > from else { return "no new entries" }
     let range = Array(wallet.nullifiers[((from - wallet.state.start.nullifiers) * nullifierEntryBytes)...])
     var spent = 0
     for i in wallet.state.coins.indices {
@@ -592,44 +653,18 @@ func spendsSince(_ ctx: SyncContext, _ wallet: ShieldedWallet, from: Int) throws
         if matches.isEmpty { continue }
         if wallet.state.coins[i].spentEntries.isEmpty { spent += 1 }
         wallet.state.coins[i].spentEntries += matches
-        // A new matching entry puts the question of where it was spent again, as at a sync.
+        // A new matching entry puts the question of where it was spent again.
         if wallet.state.coins[i].spend == SpendPlace.notSpent { wallet.state.coins[i].spend = nil }
         wallet.state.coins[i].cleanReads = []
     }
+    let note = "\(wallet.nullifiersHeld - from) new entries; \(spent) coin\(spent == 1 ? "" : "s") newly spent"
     ctx.log("shielded spends: \(wallet.nullifiersHeld - from) new nullifier entries, \(spent) coin\(spent == 1 ? "" : "s") newly spent")
+    return note
 }
 
-/// Brings the files to a manifest's counts by closed ranges, with no If-Match (an append-only file's bytes never
-/// change): what a manifest ahead of the files names. A manifest behind the files reads nothing and drops nothing; its
-/// counts limit the calls and paths of the sync. Returns the commitment entries read, and the note.
-func bringToManifest(_ client: ModuleClient, _ wallet: ShieldedWallet, _ manifest: Manifest) async throws -> (commitments: Int, note: String) {
-    let before = (wallet.commitmentsHeld, wallet.nullifiersHeld, wallet.rootsHeld)
-    let c = manifest.names["commitments"]!.entries!
-    if wallet.commitmentsHeld < c {
-        wallet.commitments += try await client.fileRange("commitments", start: wallet.commitmentsHeld * commitmentEntryBytes, end: c * commitmentEntryBytes,
-                                                         etag: nil, align: commitmentEntryBytes)
-    }
-    let n = manifest.names["nullifiers"]!.entries!
-    if wallet.nullifiersHeld < n {
-        wallet.nullifiers += try await client.fileRange("nullifiers", start: wallet.nullifiersHeld * nullifierEntryBytes, end: n * nullifierEntryBytes,
-                                                        etag: nil, align: nullifierEntryBytes)
-    }
-    var full = wallet.rootsHeld
-    if manifest.names["paths"] != nil {
-        full = try manifest.groupsOf("paths").fullGroups
-        if wallet.rootsHeld < full {
-            wallet.roots += try await client.fileRange("paths", start: wallet.rootsHeld * nodeBytes, end: full * nodeBytes, etag: nil, align: nodeBytes)
-        }
-    }
-    let behind = before.0 > c || before.1 > n || before.2 > full
-    let note = "the files at the manifest's counts: commitments \(before.0) → \(wallet.commitmentsHeld) of \(c), nullifiers \(before.1) → "
-        + "\(wallet.nullifiersHeld) of \(n), group roots \(before.2) → \(wallet.rootsHeld) of \(full)"
-        + (behind ? "; the manifest is behind the files: this sync's calls and paths stop at its counts" : "")
-    return (wallet.commitmentsHeld - before.0, note)
-}
-
-/// The scan of the commitment entries not scanned yet, on the device: every match is a candidate. Returns how many.
-func scanNew(_ ctx: SyncContext, _ wallet: ShieldedWallet) async throws -> Int {
+/// The scan of the commitment entries not scanned yet, on the device: every match is a candidate, found at `foundAt`
+/// (the height its bytes are of). Returns how many.
+func scanNew(_ ctx: SyncContext, _ wallet: ShieldedWallet, foundAt: Int?) async throws -> Int {
     let keys = ctx.keys
     return try await ctx.meter.phase("shielded · scan") { note in
         let from = (wallet.state.scanned - wallet.state.start.commitments) * commitmentEntryBytes
@@ -643,14 +678,15 @@ func scanNew(_ ctx: SyncContext, _ wallet: ShieldedWallet) async throws -> Int {
             // a point the ledger accepts: in the prime-order subgroup, not the identity.
             if try RustLibrary.scan(Data(entry), keys).count != 1 { continue }
             if try RustLibrary.pads(Array(entry[0..<commitmentPointBytes]), keys) == nil { continue }
-            candidates.append(ShieldedCandidate(position: wallet.state.scanned + hit, entry: Data(entry), tries: 0, foundHeight: ctx.meter.serverHeight))
+            candidates.append(ShieldedCandidate(position: wallet.state.scanned + hit, entry: Data(entry), tries: 0, foundHeight: foundAt))
         }
         let count = entries.count / commitmentEntryBytes
         wallet.state.scanned += count
         let known = Set(wallet.state.candidates.map(\.position) + wallet.state.coins.map(\.position))
-        wallet.state.candidates += candidates.filter { !known.contains($0.position) }
+        let added = candidates.filter { !known.contains($0.position) }
+        wallet.state.candidates += added
         note("\(count) entries by \(ctx.scanner.name): \(candidates.count) candidate\(candidates.count == 1 ? "" : "s")")
-        return candidates.count
+        return added.count
     }
 }
 
@@ -672,25 +708,20 @@ func checkWords(_ reads: [TailRead], more: [(checked: Bool, word: String)] = [])
     return "etag checked: " + (checked.isEmpty ? "none" : checked.joined(separator: ", ")) + (other.isEmpty ? "" : "; " + other.joined(separator: "; "))
 }
 
-/// Throws unless a `mod-shielded` manifest serves the two files a sync needs.
+/// Throws unless a `mod-shielded` manifest serves the two files an update needs.
 private func servesShielded(_ m: Manifest) throws {
     for name in ["commitments", "nullifiers"] where m.names[name] == nil {
         throw WalletError("the server's mod-shielded serves no \(name): nothing to sync")
     }
 }
 
-/// Throws `SyncRestart` when the latest `mod-shielded` manifest is of another chain than the wallet's: what a file that
-/// does not hash to its `ETag`, or is shorter than held, is first asked.
-func shieldedIdentity(_ client: ModuleClient, _ wallet: ShieldedWallet) async throws {
-    let latest = try await client.latestManifest()
-    if latest.genesis != wallet.state.genesis { throw SyncRestart(why: .genesis, message: "the server's genesis is not the copy's") }
-}
-
-/// Checks a copy held from byte 0 against a manifest's `etag`, with its running hash.
-func etagCheck(_ name: String, _ bytes: [UInt8], _ context: FileEtagContext, _ hash: inout RunningHash, _ etag: String) throws -> String {
-    let computed = try fileEtag(context, contentHash: hash.digest(bytes))
-    if computed != etag { throw WalletError("file/\(name) as read does not hash to the manifest's etag (\(computed) against \(etag))") }
-    return name
+/// Throws `SyncRestart` when the `mod-shielded` manifest of the target height is of another chain than the wallet's:
+/// what a file that does not hash to its `ETag`, or is shorter than held, is first asked. Nothing before the wallet knows
+/// its chain.
+func shieldedIdentity(_ client: ModuleClient, _ wallet: ShieldedWallet, height: Int) async throws {
+    guard !wallet.state.genesis.isEmpty else { return }
+    let m = try await client.manifestAt(height)
+    if m.genesis != wallet.state.genesis { throw SyncRestart(why: .genesis, message: "the server's genesis is not the copy's") }
 }
 
 /// The masks a sync downloads: every block served at a first sync; after it, the blocks `changesSince` lists.

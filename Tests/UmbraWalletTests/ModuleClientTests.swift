@@ -338,6 +338,102 @@ final class ModuleClientTests: XCTestCase {
         XCTAssertEqual(again.record.shielded?.groups[0]?.full, true)
     }
 
+    /// A refusal of a sync module's route, as the server writes it.
+    private func refusal(_ status: Int, _ code: String, latest: Int, height: Int) -> HTTPResponse {
+        let body = #"{"code":"\#(code)","message":"refused","latest":\#(latest),"manifest":"/mod-shielded/\#(latest)/manifest"}"#
+        return HTTPResponse(status: status, headers: ["content-type": "application/json", "retry-after": "2", "x-umbra-height": String(height)], body: Data(body.utf8))
+    }
+
+    /// A file read as of a height: `GET /<module>/<height>/file/<name>`; `409 height-ahead` is asked again after 1, 2, 4,
+    /// 8, then 10 times the first wait, each refusal counted, until served; a `410` is thrown as the refusal.
+    func testAFileAsOfAHeightAskedAgainWhileAheadAndRefusedWhenGone() async throws {
+        let server = TailServer(file: bytes(36 * 10), limit: 1 << 20)
+        var started: [Double] = []
+        let transport = StandInTransport { request, n in
+            started.append(monotonicMilliseconds())
+            if request.url.path == "/mod-shielded/9/file/commitments" { return self.refusal(410, "height-gone", latest: 12, height: 12) }
+            XCTAssertEqual(request.url.path, "/mod-shielded/7/file/commitments")
+            return n <= 6 ? self.refusal(409, "height-ahead", latest: 6, height: 7) : server.answer(request)
+        }
+        let meter = Meter()
+        let lines = LogLines()
+        let client = ModuleClient(base: "http://stand-in", module: .shielded, transport: transport, meter: meter, heightAheadWait: 0.01,
+                                  onWait: { lines.add($0) })
+        let tail = try await client.fileTail("commitments", from: 72, align: 36, height: 7)
+        XCTAssertEqual(tail.bytes, Array(server.file[72...]))
+        XCTAssertEqual(transport.sent.count, 7)
+        XCTAssertTrue(transport.sent.allSatisfy { $0.headers["Range"] == "bytes=72-" && $0.headers["If-Match"] == nil })
+        XCTAssertEqual(meter.requests.map(\.status), [409, 409, 409, 409, 409, 409, 206], "each refusal counted")
+        XCTAssertEqual(meter.requests.first?.path, "mod-shielded/7/file/commitments")
+        let waits = lines.all
+        XCTAssertEqual(waits.count, 6)
+        XCTAssertTrue(waits[0].contains("file/commitments of height 7: 409 height-ahead, the module at 6"), waits[0])
+        // The waits: 1, 2, 4, 8, 10, 10 times the first (10 ms), at least.
+        let gaps = zip(started.dropFirst(), started).map { $0 - $1 }
+        for (gap, least) in zip(gaps, [10.0, 20, 40, 80, 100, 100]) { XCTAssertGreaterThanOrEqual(gap, least * 0.9, "\(gaps)") }
+        do {
+            _ = try await client.fileTail("commitments", from: 0, height: 9)
+            XCTFail("a height gone")
+        } catch let error as RouteAnswerError {
+            XCTAssertEqual(error.refusalCode, .heightGone)
+            let gone = try XCTUnwrap(targetGone(error, target: 9))
+            XCTAssertEqual(gone.latest, 12)
+        }
+        // Which refusals mean the target height is gone: not a height ahead nor a new chain; a file rewritten since, and a
+        // 412 of a read as of a height, are.
+        XCTAssertNil(targetGone(RouteAnswerError.refusal(status: 409, code: "height-ahead", message: "", latest: 5, manifest: nil, retryAfterSeconds: nil), target: 6))
+        XCTAssertNotNil(targetGone(RouteAnswerError.refusal(status: 410, code: "file-changed", message: "", latest: 8, manifest: nil, retryAfterSeconds: nil), target: 6))
+        XCTAssertNil(targetGone(RouteAnswerError.refusal(status: 410, code: "chain-changed", message: "", latest: 8, manifest: nil, retryAfterSeconds: nil), target: 6))
+        XCTAssertNotNil(targetGone(MovedOn(file: "file/spends of height 6"), target: 6))
+    }
+
+    /// The manifest of a height, asked again while ahead; a closed range as of a height with its If-Match.
+    func testTheManifestAndAClosedRangeAsOfAHeight() async throws {
+        let manifest = try vectorData("manifest/shielded-mainnet.json")
+        let height = try XCTUnwrap(try JSON.value(String(decoding: manifest, as: UTF8.self))["height"]?.int)
+        let server = TailServer(file: bytes(32 * 4), limit: 1 << 20)
+        let transport = StandInTransport { request, n in
+            if request.url.path.hasSuffix("/manifest") {
+                return n == 1 ? self.refusal(409, "height-ahead", latest: height - 1, height: height) : HTTPResponse(status: 200, headers: ["x-umbra-height": String(height)], body: manifest)
+            }
+            return server.answer(request)
+        }
+        let meter = Meter()
+        let client = ModuleClient(base: "http://stand-in", module: .shielded, transport: transport, meter: meter, heightAheadWait: 0.01)
+        let m = try await client.manifestAt(height)
+        XCTAssertEqual(m.height, height)
+        XCTAssertEqual(transport.sent.map(\.url.path), ["/mod-shielded/\(height)/manifest", "/mod-shielded/\(height)/manifest"])
+        server.etagOf = { _ in "ab" }
+        let read = try await client.fileRange("paths", start: 32, end: 96, etag: "ab", align: 32, height: height)
+        XCTAssertEqual(read, Array(server.file[32..<96]))
+        XCTAssertEqual(transport.sent.last?.url.path, "/mod-shielded/\(height)/file/paths")
+        XCTAssertEqual(transport.sent.last?.headers["If-Match"], "\"ab\"")
+    }
+
+    /// The server's height: the latest route's `416` to a range no file reaches, its `X-Umbra-Height`; none is an error.
+    func testTheServersHeight() async throws {
+        var named: String? = "3668201"
+        let transport = StandInTransport { request, _ in
+            XCTAssertEqual(request.url.path, "/mod-shielded/file/commitments")
+            XCTAssertEqual(request.headers["Range"], "bytes=1125899906842624-")
+            return HTTPResponse(status: 416, headers: ["content-range": "bytes */2700036"].merging(named.map { ["x-umbra-height": $0] } ?? [:]) { a, _ in a },
+                                body: Data(#"{"error":{"code":"range-not-satisfiable","message":"no byte"}}"#.utf8))
+        }
+        let meter = Meter()
+        let client = ModuleClient(base: "http://stand-in", module: .shielded, transport: transport, meter: meter)
+        let height = try await client.serverHeight("commitments")
+        XCTAssertEqual(height, 3_668_201)
+        XCTAssertEqual(meter.requests.map(\.status), [416])
+        XCTAssertEqual(meter.requests.first?.bytesDown, 0)
+        named = nil
+        do {
+            _ = try await client.serverHeight("commitments")
+            XCTFail("no height")
+        } catch let error as RouteAnswerError {
+            XCTAssertEqual(error, .server(status: 416, code: "no-height", message: "mod-shielded/file/commitments: the answer names no X-Umbra-Height"))
+        }
+    }
+
     func testTheGenesisInARouteIsWrittenAsAnEllipsis() {
         XCTAssertEqual(redactGenesis("mod-shielded/3/masks/paths/0/1?genesis=df831b09"), "mod-shielded/3/masks/paths/0/1?genesis=…")
         XCTAssertEqual(redactGenesis("mod-shielded/3/query/paths?genesis=00ff&counts=2"), "mod-shielded/3/query/paths?genesis=…&counts=2")

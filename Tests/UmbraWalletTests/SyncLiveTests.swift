@@ -3,8 +3,10 @@
 //
 // - A test wallet's first and second syncs, its words taken from the environment (`PSS_MNEMONIC_A` or `PSS_MNEMONIC_B`,
 //   put there by `with-mnemonic.sh`; never printed): both pass, every request is counted to its own half's phase while
-//   the halves run at the same time, the second sync reads the files by their tails, and the reading is printed
-//   (`SYNC-LIVE`: the coins, the balances, the Dust; per sync and per module the requests, bytes and time).
+//   the halves run at the same time, each sync asks the server's height first and reads every file, the manifest and
+//   the calls as of that one height, no request goes to the latest manifest, the second sync reads the files by their
+//   tails, and the reading is printed (`SYNC-LIVE`: the coins, the balances, the Dust; per sync and per module the
+//   requests, bytes and time).
 // - A sync whose Dust half fails (the public BIP-39 test phrase; every `mod-dust` request fails in the transport): the
 //   shielded half's result stands, the Dust half is as before, the report names the Dust failure.
 
@@ -53,18 +55,37 @@ final class SyncLiveTests: XCTestCase {
                 if request.phase.hasPrefix("shielded · ") { XCTAssertTrue(request.path.hasPrefix("mod-shielded/"), "\(request.phase): \(request.path)") }
                 if request.phase.hasPrefix("dust · ") { XCTAssertTrue(request.path.hasPrefix("mod-dust/"), "\(request.phase): \(request.path)") }
             }
+            // One height for every file, the manifests and the calls: the target the server's height gave.
+            XCTAssertEqual(report.requests.first?.phase, "height")
+            XCTAssertEqual(report.requests.first?.path, "mod-shielded/file/commitments")
+            let target = try XCTUnwrap(report.shielded?.height)
+            XCTAssertEqual(report.dust?.height, target)
+            Self.assertOneHeight(report, target)
             if round == "second" {
-                XCTAssertFalse(report.phases.contains { $0.phase.hasSuffix("· genesis") }, "the genesis is held")
                 let files = report.requests.filter { $0.phase == "shielded · files" }
-                XCTAssertEqual(files.map(\.path).sorted(), ["mod-shielded/file/commitments", "mod-shielded/file/nullifiers", "mod-shielded/file/paths"])
+                XCTAssertEqual(files.map(\.path).sorted(), ["mod-shielded/\(target)/file/commitments", "mod-shielded/\(target)/file/nullifiers",
+                                                            "mod-shielded/\(target)/file/paths"])
             }
             print("SYNC-LIVE wallet \(who) \(round) sync: \(Int(report.wallMs ?? 0)) ms, \(report.totals.requests) requests (\(report.totals.calls) calls), "
                   + "\(report.totals.bytesUp) B up, \(report.totals.bytesDown) B down; \(Self.costs(report))")
+            for request in report.requests {
+                print("SYNC-LIVE request \(round) \(request.phase) | \(request.method) \(request.path) \(request.status) \(request.bytesDown) B")
+            }
         }
         let view = try wallet.view()
         let balances = view.balances.map { "\($0.type.prefix(8))… \($0.value)" }.joined(separator: ", ")
         print("SYNC-LIVE wallet \(who) at \(view.shieldedHeight ?? 0): \(view.coins.count) coins (\(view.coins.filter(\.spent).count) spent), \(view.pending) pending; "
               + "\(balances); Dust \(view.dust?.chains.count ?? 0) chains, \(view.dust?.balance ?? "-") specks at \(view.dust?.at ?? "-")")
+    }
+
+    /// Every request of a report but the server's height names `height`, and none is the latest manifest.
+    static func assertOneHeight(_ report: SyncReport, _ height: Int, file: StaticString = #filePath, line: UInt = #line) {
+        for request in report.requests where request.phase != "height" && request.phase != "parameters" {
+            XCTAssertTrue(request.path.hasPrefix("mod-shielded/\(height)/") || request.path.hasPrefix("mod-dust/\(height)/"),
+                          "\(request.phase): \(request.path) is not of height \(height)", file: file, line: line)
+        }
+        XCTAssertFalse(report.requests.contains { $0.path == "mod-shielded/manifest" || $0.path == "mod-dust/manifest" }, "the latest manifest read",
+                       file: file, line: line)
     }
 
     /// A transport that fails every request to `mod-dust`, and passes the others to URLSession.
@@ -96,7 +117,7 @@ final class SyncLiveTests: XCTestCase {
         let next = await again.sync()
         XCTAssertNil(next.error)
         XCTAssertNotNil(next.dust)
-        XCTAssertFalse(next.phases.contains { $0.phase == "shielded · genesis" })
+        Self.assertOneHeight(next, try XCTUnwrap(next.shielded?.height))
         print("SYNC-LIVE one half failing: \(report.error ?? "")")
     }
 }

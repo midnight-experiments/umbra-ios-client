@@ -1,26 +1,28 @@
-// Dust sync against `mod-dust`, as the client documents give it (UmbraDB `ee3a27cb`). Ported from the web wallet's
-// `src/sync/dust.ts`, in the order of `docs/private-sync/common/public-files.md`:
+// The Dust half's part of an update against `mod-dust` at one target height T, as the client documents give it (UmbraDB
+// `96998ed9`, `docs/private-sync/common/public-files.md`, "Every file at one height"). Ported from the web wallet's
+// `src/sync/dust.ts`:
 //
-// 1. a wallet that holds no genesis: the latest manifest first (the files' etags are of a chain and a ledger era), and
-//    at a first sync with a start date the date map, read whole and checked;
-// 2. the public files by their tails, with no manifest: the first-coins map, its change log (a returning wallet), the
-//    spend file from the chunk holding its next entry with the index `spends-chunks`, the commitment tree's group
-//    roots; each copy held from byte 0 checked against the ETag of the answer that reached its end (`FileCheck.swift`);
-// 3. the map scanned with the wallet's Dust public key: every match is a candidate;
-// 4. the sync's own manifest, its genesis and ledger era checked (a new era drops everything held); the files brought
-//    to its counts, `generation-paths` read with its etag in If-Match; the change log applied up to its count; a
-//    manifest behind the files limits the calls, the walk and the paths to its counts;
-// 5. the masks of every block served of `paths`, `first-coins` and `generation-paths` (a returning wallet: the blocks
-//    `changesSince` lists);
-// 6. one padded call to `first-coins` for the candidates' records;
-// 7. the walk, with no call: from each chain's coin through the spend file, every entry whose 4 bytes are the coin's
-//    nullifier's opening a branch, every coin reached kept;
-// 8. one padded call to `paths` for the groups of every coin kept: a coin passes when its slot holds the commitment the
-//    wallet computed; each chain ends at the last coin that passed, whose path is checked against the manifest's root;
-// 9. one padded call to `generation-paths` for the groups of the chains' generation records, each slot checked against
-//    the leaf the wallet hashes from its own record and key, each path against the manifest's root.
+// 1. the public files, each's missing bytes as of T (`GET /mod-dust/<T>/file/<name>`), at the same time: the first-coins
+//    map, its change log (a returning wallet), the spend file from the chunk holding its next entry with the index
+//    `spends-chunks`, the commitment tree's group roots; each copy held from byte 0 checked against T's `ETag` of the
+//    answer that reached its end (`FileCheck.swift`); at a first sync with a start date, the date map first;
+// 2. the map scanned with the wallet's Dust public key (every match a candidate, found at T), and the change log's
+//    entries of the wallet's own Night records applied;
+// 3. for a private read (a sync, or what was found due after the wallet's delay), or a wallet that knows no chain yet:
+//    the manifest of T, its genesis and ledger era checked (a new era drops everything held), each file's count its
+//    count and each file held from byte 0 checked against its etag;
+// 4. for a private read: `generation-paths` as of T, with its etag in If-Match; the masks that changed at T; one padded
+//    call to `first-coins` for the candidates' records; the walk, with no call: from each chain's coin through the spend
+//    entries, every entry whose 4 bytes are the coin's nullifier's opening a branch, every coin reached kept; one padded
+//    call to `paths` for the groups of every coin kept (a coin passes when its slot holds the commitment the wallet
+//    computed; each chain ends at the last coin that passed, whose path is checked against T's root); one padded call
+//    to `generation-paths` for the groups of the chains' generation records, each slot checked against the leaf the
+//    wallet hashes from its own record and key, each path against T's root.
 //
-// The three calls are sent at every sync, whatever the wallet found, so their number and time say nothing of it.
+// The three calls are sent at every private read, whatever the wallet found, so their number and time say nothing of
+// it. A module whose files a topic message brought to T skips 1 and 2, and reads as of T, for a private read, the group
+// roots and the spend file's bytes, which a message does not carry (its spend entries are held in memory only). No
+// update reads the latest manifest.
 //
 // The walk runs on an explicit stack rather than by recursion (a chain of fees can be thousands of coins long, deeper
 // than a thread's stack), in the same order: a coin's branches in the order of their spend entries, each walked to its
@@ -93,8 +95,16 @@ public struct DustCandidate: Codable, Hashable, Sendable {
 public struct DustState: Sendable {
     public var genesis = ""
     public var eraFirstHeight = -1
-    /// The manifest of the last sync: the wallet's copy.
+    /// The manifest of the last private read, whose masks the wallet holds: the wallet's copy.
     public var manifest: Manifest?
+    /// The height every file is at: the target height of the last update, or of the last topic message applied.
+    public var filesHeight: Int?
+    /// The height the files were last read as of, every one of them, the group roots and the spend file's bytes included
+    /// (a topic message does not carry them). In memory only.
+    public var readAt: Int?
+    /// The date map a first sync read before it knew its chain, kept to be checked against its answer's `ETag` once the
+    /// manifest of T gave the genesis and era. In memory only.
+    public var uncheckedDateMap: FileTail?
     /// The first entry held of `spends` (a multiple of 4,096) and of `first-coins`.
     public var start: (spends: Int, firstCoins: Int) = (0, 0)
     /// Entries of the map scanned, from the file's start.
@@ -122,6 +132,8 @@ public struct DustStored: Codable, Sendable {
     var chains: [DustChain]
     /// The byte of `file/spends` its stored bytes begin at: the start of the chunk holding entry `start[0]`.
     var spendsFileStart: Int?
+    /// The height the files are at.
+    var filesHeight: Int?
 }
 
 /// The spend file's entries held, one column a value, from entry `first`: decoded from the file's bytes the wallet
@@ -187,9 +199,9 @@ public struct SpendColumns: Hashable, Sendable {
         return low
     }
 
-    /// The first entry at or after `from`, and below `upTo` (all entries by default), whose prefix is `word`, or nil.
-    func index(of word: UInt32, from: Int, upTo: Int? = nil) -> Int? {
-        let end = Swift.min(prefixes.count, upTo ?? prefixes.count)
+    /// The first entry at or after `from` whose prefix is `word`, or nil.
+    func index(of word: UInt32, from: Int) -> Int? {
+        let end = prefixes.count
         if from >= end { return nil }
         return prefixes.withUnsafeBufferPointer { p in
             var i = Swift.max(0, from)
@@ -215,6 +227,14 @@ public struct DustSummary: Equatable, Sendable, Codable {
     public let moved: Int
     public let pending: Int
     public let first: Bool
+}
+
+extension DustSummary {
+    /// The same summary with the candidates found over a whole sync or update, its passes added.
+    func over(candidates: Int) -> DustSummary {
+        DustSummary(height: height, blockTime: blockTime, eraFirstHeight: eraFirstHeight, firstCoins: firstCoins, spends: spends, leaves: leaves,
+                    newCandidates: candidates, newChains: newChains, moved: moved, pending: pending, first: first)
+    }
 }
 
 /// The wallet's Dust half: what it holds, kept in storage between sessions.
@@ -271,17 +291,8 @@ public final class DustWallet {
     /// Entries of the file's bytes held: where the next read of the file goes on from.
     public var spendsFileHeld: Int { state.start.spends + spendsFileEntries }
 
-    /// The last sync's manifest's height when the files hold exactly its counts (unless that manifest was behind the
-    /// files), else nil: the height the topic's next message must follow.
-    public var filesHeight: Int? { state.manifest.flatMap(exactlyAt) }
-
-    /// A manifest's height when the files hold exactly its counts (`spends` at least them: a message's spend entries
-    /// name their place, so those held are skipped), else nil.
-    public func exactlyAt(_ m: Manifest) -> Int? {
-        guard mapHeld == m.names["first-coins"]?.entries, let spends = m.names["spends"]?.entries, spendsHeld >= spends,
-              state.changesHeld.map({ $0 == m.names["first-coins-changes"]?.entries }) ?? true else { return nil }
-        return m.height
-    }
+    /// The height every file is at (`DustState.filesHeight`).
+    public var filesHeight: Int? { state.filesHeight }
 
     /// Puts the bytes of `file/spends` read from the start of chunk `k` (`from`, a byte of the file) in place of what the
     /// copy holds from there, and the entries they hold in place of those in memory from chunk `k`'s first entry. The
@@ -368,6 +379,7 @@ public final class DustWallet {
         state.genesis = stored.genesis
         state.eraFirstHeight = stored.eraFirstHeight
         state.manifest = try stored.manifest.map { try parseManifest(.dust, $0) }
+        state.filesHeight = stored.filesHeight
         state.start = (stored.start[0], stored.start[1])
         state.scanned = stored.scanned
         state.changesHeld = stored.changesHeld
@@ -401,11 +413,12 @@ public final class DustWallet {
         try writeState()
     }
 
-    /// Between syncs: writes the files the topic's messages or the tail reads grew (the spend file changes only by a read
-    /// of it: the entries a message brings stay in memory), then the state (the entries scanned, the candidates, the
-    /// change log's count and the Night records it changed go with them). Nothing before the first sync.
+    /// Between private reads: writes the files the topic's messages or the tail reads grew (the spend file changes only by
+    /// a read of it: the entries a message brings stay in memory), then the state (the height the files are at, the
+    /// entries scanned, the candidates, the change log's count and the Night records it changed go with them). Nothing
+    /// before the wallet knows its chain.
     func saveFiles() throws {
-        guard state.manifest != nil else { return }
+        guard !state.genesis.isEmpty else { return }
         try writeFiles(generationRoots: false)
         try writeState()
     }
@@ -427,7 +440,7 @@ public final class DustWallet {
         let stored = DustStored(format: DustStored.currentFormat, genesis: state.genesis, eraFirstHeight: state.eraFirstHeight,
                                 manifest: try state.manifest.map { try writeManifest($0) }, start: [state.start.spends, state.start.firstCoins],
                                 scanned: state.scanned, changesHeld: state.changesHeld, candidates: state.candidates, chains: state.chains,
-                                spendsFileStart: spendsFileStart)
+                                spendsFileStart: spendsFileStart, filesHeight: state.filesHeight)
         try stateFile.update { $0.dust = stored }
     }
 
@@ -589,11 +602,10 @@ final class Reached {
 /// A walk deeper than any real chain of fees is a loop of chance matches: it stops there.
 let walkDepthLimit = 100_000
 
-/// The walk of one chain from `start` through the spend entries held (the first `upTo` of them when given): every entry
-/// after a coin's position whose 4 bytes are the coin's nullifier's opens a branch. No request is made. `searched` is told of each search: the coin, its
-/// word, and the first entry looked at.
-func walk(_ spends: SpendColumns, from start: DustCoin, _ derive: DustDerivation, upTo: Int? = nil,
-          searched: ((DustCoin, UInt32, Int) -> Void)? = nil) throws -> Reached {
+/// The walk of one chain from `start` through the spend entries held: every entry after a coin's position whose 4 bytes
+/// are the coin's nullifier's opens a branch. No request is made. `searched` is told of each search: the coin, its word,
+/// and the first entry looked at.
+func walk(_ spends: SpendColumns, from start: DustCoin, _ derive: DustDerivation, searched: ((DustCoin, UInt32, Int) -> Void)? = nil) throws -> Reached {
     struct Frame {
         let coin: DustCoin
         let depth: Int
@@ -610,7 +622,7 @@ func walk(_ spends: SpendColumns, from start: DustCoin, _ derive: DustDerivation
     var stack = [try frame(start, 0)]
     while true {
         let top = stack.count - 1
-        if let i = spends.index(of: stack[top].word, from: stack[top].from, upTo: upTo) {
+        if let i = spends.index(of: stack[top].word, from: stack[top].from) {
             stack[top].from = i + 1
             let successor = try derive.successor(stack[top].coin, declaredTime: spends.declaredTimes[i], fee: spends.fees[i], position: spends.positions[i])
             stack.append(try frame(successor, stack[top].depth + 1))
@@ -680,41 +692,42 @@ func chainEnd(_ root: Reached, leaves: Int) -> (at: Reached, status: DustChainSt
 
 // MARK: - The sync
 
-/// One sync of the wallet's Dust half.
-public func syncDust(_ ctx: SyncContext, _ wallet: DustWallet) async throws -> DustSummary {
+/// The Dust half's part of an update at the target height T (`UpdateHow`), again from nothing after a new chain or
+/// ledger era.
+public func updateDust(_ ctx: SyncContext, _ wallet: DustWallet, _ how: UpdateHow) async throws -> ModuleUpdate<DustSummary> {
     guard ctx.keys.hasDust(), ctx.keys.dustPublicKey() != nil else {
         throw WalletError("this wallet has no Dust key (it was opened from a Zswap seed)")
     }
-    return try await withRestarts(reset: { _ in wallet.reset() }, once: { try await dustSyncOnce(ctx, wallet) }, log: ctx.log)
+    return try await withRestarts(target: how.target, reset: { _ in wallet.reset() }, once: { try await dustOnce(ctx, wallet, how) }, log: ctx.log)
 }
 
 private func plural(_ n: Int, _ word: String) -> String { "\(n) \(word)\(n == 1 ? "" : "s")" }
 
-private func dustSyncOnce(_ ctx: SyncContext, _ wallet: DustWallet) async throws -> DustSummary {
+private func dustOnce(_ ctx: SyncContext, _ wallet: DustWallet, _ how: UpdateHow) async throws -> ModuleUpdate<DustSummary> {
     let (client, meter, keys, options) = (ctx.client, ctx.meter, ctx.keys, ctx.options)
     let owner = [UInt8](keys.dustPublicKey()!)
+    let target = how.target
     let copy = wallet.state.manifest
     let first = copy == nil
-    let identity: () async throws -> Void = { try await dustIdentity(client, wallet) }
+    let before = (wallet.mapHeld, wallet.spendsHeld, wallet.state.changesHeld ?? 0)
+    var newCandidates = 0
+    let scannedBefore = wallet.state.scanned
 
-    // A wallet that holds no genesis reads the manifest first: a file's etag is of a chain and a ledger era. At a first
-    // sync with a start date, the date map, read whole and checked, gives where each file starts.
-    if wallet.state.genesis.isEmpty {
-        let m = try await meter.phase("dust · genesis") { note in
-            let manifest = try await client.latestManifest()
-            try checkGenesis(manifest, expected: options.expectedGenesis)
-            note("height \(manifest.height), era from \(manifest.eraFirstHeight.map(String.init) ?? "undefined"): the chain and era the files are checked against")
-            return manifest
-        }
-        guard let era = m.eraFirstHeight else { throw WalletError("the mod-dust manifest names no ledger era") }
-        try servesDust(m)
-        wallet.state.genesis = m.genesis
-        wallet.state.eraFirstHeight = era
-        if first, let date = options.startDate, m.names["date-map"] != nil, wallet.map.isEmpty, wallet.spends.count == 0 {
-            try await meter.phase("dust · date map") { note in
-                let read = try await client.fileTail("date-map", from: 0)
-                guard let etag = read.etag, try fileEtag(wallet.context("date-map"), bytes: read.bytes) == etag else {
-                    throw WalletError("file/date-map does not hash to its ETag")
+    // (1) Every file's missing bytes as of T, at the same time (`spends` after its entry of `spends-chunks`), and (2) the
+    // scan of the map's new entries and the change log's entries of the wallet's own Night records, on the device. A
+    // module whose files are at T already (a topic message in step brought them) skips both.
+    let readsFiles = how.tails || wallet.state.filesHeight != target
+    if readsFiles {
+        // A wallet with a start date, at its first sync: the date map, read whole as of T, gives where each file starts;
+        // it is checked once the manifest of T gave the genesis and era. A server with no date map: from entry 0.
+        if first, wallet.state.genesis.isEmpty, let date = options.startDate, wallet.map.isEmpty, wallet.spends.count == 0 {
+            wallet.state.uncheckedDateMap = try await meter.phase("dust · date map") { note in
+                let read: FileTail
+                do {
+                    read = try await client.fileTail("date-map", from: 0, height: target)
+                } catch where isNotFound(error) {
+                    note("not served: the files are read from their first entry")
+                    return nil
                 }
                 let map = try decodeDateMap(read.bytes)
                 let (spends, firstCoins) = try startPointer(map, date: date, stepBackDays: options.stepBackDays)
@@ -723,71 +736,93 @@ private func dustSyncOnce(_ ctx: SyncContext, _ wallet: DustWallet) async throws
                 wallet.state.start = (chunkStart, firstCoins)
                 wallet.state.scanned = firstCoins
                 wallet.spends.first = chunkStart
-                note("\(map.pointers.count) days; start at spends \(spends) (chunk from \(chunkStart)), first coins \(firstCoins); etag checked")
+                note("as of height \(target): \(map.pointers.count) days; start at spends \(spends) (chunk from \(chunkStart)), first coins \(firstCoins); "
+                     + "checked against the manifest of \(target)")
+                return read
             }
         }
+        let changes = try await dustFiles(ctx, wallet, target: target)
+        wallet.state.readAt = target
+        newCandidates = try await scanMap(ctx, wallet, owner: owner, foundAt: target)
+        try applyChanges(ctx, wallet, changes)
+    }
+    wallet.state.filesHeight = target
+    let gained = wallet.mapHeld - before.0 + Swift.max(0, wallet.spendsHeld - before.1) + (wallet.state.changesHeld ?? 0) - before.2
+    let scanned = wallet.state.scanned - scannedBefore
+
+    // No private read: no manifest, no masks, no call. A wallet with no genesis yet reads the manifest of T all the
+    // same, unless a private read follows: its files' etags need the genesis and era.
+    if !how.privateRead && (!wallet.state.genesis.isEmpty || !how.readsChain) {
+        try wallet.saveFiles()
+        return ModuleUpdate(summary: nil, gained: gained, scanned: scanned, found: newCandidates)
     }
 
-    // The public files by their tails, each on its own, with no manifest; each held from byte 0 checked against the ETag
-    // of the answer that reached its end. The change log is not kept: a wallet that holds a count of it reads it from
-    // there. `generation-paths`, changed in place, is read after the manifest.
-    var changeRange = try await dustFiles(ctx, wallet)
+    // A private read that fails goes back to the files at T, for the update to go on from there.
+    let atT = wallet.snapshot()
+    do {
+        return try await dustPrivate(ctx, wallet, how, copy: copy, gained: gained, scanned: scanned, newCandidates: newCandidates)
+    } catch {
+        wallet.restore(atT)
+        throw error
+    }
+}
 
-    // The map's new entries against the wallet's key.
-    var newCandidates = try await scanMap(ctx, wallet, owner: owner)
-
-    // The sync's manifest, after the files: its calls are at its height. The files are brought to its counts (closed
-    // ranges of the append-only files, with no If-Match; the spend file by its tail again); `generation-paths` is read
-    // with the manifest's etag in If-Match, and a 412 there reads the manifest again. A manifest behind the files limits
-    // this sync's calls, walk and paths to its counts, and nothing held is dropped.
-    let opened = try await meter.phase("dust · manifest") { note in
-        let m = try await client.latestManifest()
+/// (3) The manifest of T, its genesis and ledger era checked (a new era drops everything held), each file's count its
+/// count and each file held from byte 0 checked against its etag; (4) for a private read: `generation-paths` as of T,
+/// the masks that changed, one padded call to `first-coins`, the walk (no request), one padded call to `paths` and one
+/// to `generation-paths`, all at T. A module whose files a topic message brought to T reads first, as of T, the group
+/// roots and the spend file's bytes, which a message does not carry (its spend entries are held in memory only).
+private func dustPrivate(_ ctx: SyncContext, _ wallet: DustWallet, _ how: UpdateHow, copy: Manifest?, gained: Int, scanned: Int,
+                         newCandidates: Int) async throws -> ModuleUpdate<DustSummary> {
+    let (client, meter, keys, options) = (ctx.client, ctx.meter, ctx.keys, ctx.options)
+    let owner = [UInt8](keys.dustPublicKey()!)
+    let target = how.target
+    let first = copy == nil
+    let identity: () async throws -> Void = { try await dustIdentity(client, wallet, height: target) }
+    if wallet.state.readAt != target {
+        try await meter.phase("dust · files") { note in
+            let before = (wallet.spendsFileHeld, wallet.rootsHeld)
+            async let rootsRead = readTail(client, "paths", held: wallet.roots, align: nodeBytes, context: wallet.context("paths"), hash: wallet.rootsHash,
+                                           height: target, identity: identity)
+            async let spendsRead = readSpends(client, wallet, height: target, identity: identity)
+            let (roots, spends) = try await (rootsRead, spendsRead)
+            apply(roots, to: &wallet.roots, &wallet.rootsHash)
+            if let spends { try wallet.apply(spends) }
+            wallet.state.readAt = target
+            let spendsCheck = spends.map { (checked: $0.checked, word: $0.word) } ?? (checked: false, word: "spends: nothing new")
+            note("as of height \(target), what a topic message does not carry: spends \(before.0) → \(wallet.spendsFileHeld) (the file's bytes), "
+                 + "group roots \(before.1) → \(wallet.rootsHeld); \(checkWords([roots], more: [spendsCheck]))")
+        }
+    }
+    let manifest = try await meter.phase("dust · manifest") { note in
+        let m = try await client.manifestAt(target, genesis: wallet.state.genesis.isEmpty ? nil : wallet.state.genesis)
         try checkGenesis(m, expected: options.expectedGenesis)
-        note("height \(m.height), era from \(m.eraFirstHeight.map(String.init) ?? "undefined")")
+        guard let era = m.eraFirstHeight else { throw WalletError("the mod-dust manifest names no ledger era") }
+        if !wallet.state.genesis.isEmpty {
+            if m.genesis != wallet.state.genesis { throw SyncRestart(why: .genesis, message: "the server's genesis is not the copy's") }
+            if era != wallet.state.eraFirstHeight { throw SyncRestart(why: .era, message: "a new ledger era starts at \(era)") }
+        }
+        try servesDust(m)
+        if m.height != target { throw WalletError("the manifest of height \(target) is of height \(m.height)") }
+        wallet.state.genesis = m.genesis
+        wallet.state.eraFirstHeight = era
+        note("height \(m.height), era from \(era); the files against its etags: \(try checkDustFiles(wallet, m))")
         return m
     }
-    func identical(_ m: Manifest) throws {
-        guard let era = m.eraFirstHeight else { throw WalletError("the mod-dust manifest names no ledger era") }
-        if m.genesis != wallet.state.genesis { throw SyncRestart(why: .genesis, message: "the server's genesis is not the copy's") }
-        if era != wallet.state.eraFirstHeight { throw SyncRestart(why: .era, message: "a new ledger era starts at \(era)") }
-        try servesDust(m)
+    guard how.privateRead else {
+        try wallet.saveFiles()
+        return ModuleUpdate(summary: nil, gained: gained, scanned: scanned, found: newCandidates)
     }
-    try identical(opened)
-    let mapAtManifest = try await meter.phase("dust · files to the manifest") { note in
-        let before = (wallet.mapHeld, wallet.spendsFileHeld, wallet.rootsHeld)
-        let done = try await withCurrentManifest(client, opened) { now in
-            try identical(now)
-            try await bringDustFiles(client, wallet, now, changes: &changeRange, spendsFromFile: true, identity: identity)
-            try await readGenerationRoots(client, wallet, copy, now)
-        }
-        // The generation tree's roots, read under the manifest's etag, hash to it.
-        var generation = RunningHash()
-        let checked = try etagCheck("generation-paths", wallet.generationRoots, wallet.context("generation-paths"), &generation,
-                                    done.names["generation-paths"]!.etag)
-        let fc = done.names["first-coins"]!.entries!
-        let fullAtManifest = try done.groupsOf("paths").fullGroups
-        let behind = before.0 > fc || before.1 > done.names["spends"]!.entries! || before.2 > fullAtManifest
-        note("the files at the manifest's counts: first coins \(before.0) → \(wallet.mapHeld) of \(fc), spends \(before.1) → \(wallet.spendsFileHeld), "
-             + "group roots \(before.2) → \(wallet.rootsHeld) and \(wallet.generationRoots.count / nodeBytes); etag checked: \(checked)"
-             + (behind ? "; the manifest is behind the files: this sync's calls, walk and paths stop at its counts" : ""))
-        return done
-    }
-    let manifest = mapAtManifest
-    if wallet.mapHeld > wallet.state.scanned { newCandidates += try await scanMap(ctx, wallet, owner: owner) }
-    let parameters = try dustParameters(manifest)
 
-    // The change log's entries of the wallet's own records, up to the manifest's count: the generation paths of this
-    // sync are of its height.
-    if let held = wallet.state.changesHeld {
-        let usable = Swift.max(0, Swift.min(changeRange.count / firstCoinChangeBytes, manifest.names["first-coins-changes"]!.entries! - held))
-        let mine = try firstCoinChangesOf(Array(changeRange.prefix(usable * firstCoinChangeBytes)), indexes: Set(wallet.state.chains.map(\.index)))
-        for change in mine {
-            let i = wallet.state.chains.firstIndex { $0.index == change.index }!
-            wallet.state.chains[i].record = Data(try withSpentTime([UInt8](wallet.state.chains[i].record), spentTime: change.spentTime))
-        }
-        wallet.state.changesHeld = held + usable
-        ctx.log("dust change log: \(usable) entries applied, \(plural(mine.count, "change")) to the wallet's Night records")
+    // The generation tree's roots as of T, read with the manifest's etag in If-Match: they change in place, and once T's
+    // are gone the server refuses them (`410 file-changed`): the update takes a newer T.
+    try await meter.phase("dust · generation roots") { note in
+        try await readGenerationRoots(client, wallet, copy, manifest, target: target)
+        var generation = RunningHash()
+        let checked = try checkAgainstManifest("generation-paths", wallet.generationRoots, wallet.context("generation-paths"), &generation, manifest)
+        note("as of height \(target): \(wallet.generationRoots.count / nodeBytes) roots; etag checked: \(checked)")
     }
+    let parameters = try dustParameters(manifest)
 
     try await meter.phase("dust · masks") { note in
         let parts = try masksToRead(copy, manifest, wallet)
@@ -795,11 +830,9 @@ private func dustSyncOnce(_ ctx: SyncContext, _ wallet: DustWallet) async throws
         note("\(plural(parts.count, "block")) at height \(manifest.height)")
     }
 
-    // The candidates' first-coin records, in the sync's call to `first-coins`.
+    // The candidates' first-coin records, in the call to `first-coins` at T.
     let candidateRecords = try await meter.phase("dust · read first coins") { note in
-        // Candidates past the manifest's map wait for a later sync: its call is at the manifest's height.
-        let size = manifest.names["first-coins"]!.entries!
-        let read = try await readRecords(client, manifest, masks: wallet.masks, name: "first-coins", keys: wallet.state.candidates.map(\.index).filter { $0 < size },
+        let read = try await readRecords(client, manifest, masks: wallet.masks, name: "first-coins", keys: wallet.state.candidates.map(\.index),
                                          recordBytes: firstCoinRecordBytes, options: ReadOptions(padding: options.padding, maxCalls: options.maxCalls))
         // Records read by PIR at this height are current: the change log counts from this manifest on.
         if wallet.state.changesHeld == nil { wallet.state.changesHeld = manifest.names["first-coins-changes"]!.entries! }
@@ -807,7 +840,8 @@ private func dustSyncOnce(_ ctx: SyncContext, _ wallet: DustWallet) async throws
         return read.records
     }
 
-    // The walk: every chain from the coin its last sync ended at; every candidate from its first coin.
+    // The walk: every chain from the coin its last sync ended at; every candidate from its first coin; through every
+    // spend entry held, all of T's.
     let leaves = manifest.names["paths"]!.leaves!
     struct Walked {
         /// Index in `state.chains`, or nil for a candidate.
@@ -818,13 +852,11 @@ private func dustSyncOnce(_ ctx: SyncContext, _ wallet: DustWallet) async throws
         let root: Reached
     }
     var walked: [Walked] = []
-    // The walk takes the spend entries up to the manifest's count: its calls and paths are of that height.
-    let usable = manifest.names["spends"]!.entries! - wallet.spends.first
     try await meter.phase("dust · walk") { note in
         for (i, chain) in wallet.state.chains.enumerated() {
             let derive = LedgerDerivation(owner: owner, keys: keys, generation: try generationInfo(owner: owner, record: [UInt8](chain.record)),
                                           parameters: parameters)
-            walked.append(Walked(chain: i, candidate: nil, record: [UInt8](chain.record), root: try walk(wallet.spends, from: chain.last, derive, upTo: usable)))
+            walked.append(Walked(chain: i, candidate: nil, record: [UInt8](chain.record), root: try walk(wallet.spends, from: chain.last, derive)))
         }
         for (i, candidate) in wallet.state.candidates.enumerated() {
             guard let record = candidateRecords[candidate.index] else { continue }
@@ -838,12 +870,11 @@ private func dustSyncOnce(_ ctx: SyncContext, _ wallet: DustWallet) async throws
                 wallet.state.candidates[i].tries += 1
                 continue
             }
-            walked.append(Walked(chain: nil, candidate: i, record: record, root: try walk(wallet.spends, from: start, derive, upTo: usable)))
+            walked.append(Walked(chain: nil, candidate: i, record: record, root: try walk(wallet.spends, from: start, derive)))
         }
         let reached = walked.reduce(0) { $0 + $1.root.inOrder.count }
-        note("\(plural(walked.count, "chain")) through \(Swift.min(usable, wallet.spends.count)) spend entries: \(plural(reached, "coin")) reached, no request")
+        note("\(plural(walked.count, "chain")) through \(wallet.spends.count) spend entries: \(plural(reached, "coin")) reached, no request")
     }
-
     // One padded call to `paths` settles every coin the walk reached.
     let hash = RustTreeHash()
     var moved = 0
@@ -968,55 +999,83 @@ private func dustSyncOnce(_ ctx: SyncContext, _ wallet: DustWallet) async throws
     wallet.state.manifest = manifest
     wallet.toCheckSince = nil
     try await meter.phase("dust · save") { _ in try wallet.save() }
-    return DustSummary(height: manifest.height, blockTime: manifest.blockTime, eraFirstHeight: wallet.state.eraFirstHeight, firstCoins: manifest.names["first-coins"]!.entries!,
-                       spends: manifest.names["spends"]!.entries!, leaves: leaves, newCandidates: newCandidates, newChains: newChains, moved: moved,
-                       pending: wallet.state.candidates.count, first: first)
+    return ModuleUpdate(summary: DustSummary(height: manifest.height, blockTime: manifest.blockTime, eraFirstHeight: wallet.state.eraFirstHeight,
+                                             firstCoins: manifest.names["first-coins"]!.entries!, spends: manifest.names["spends"]!.entries!, leaves: leaves,
+                                             newCandidates: newCandidates, newChains: newChains, moved: moved, pending: wallet.state.candidates.count, first: first),
+                        gained: gained, scanned: scanned, found: newCandidates)
 }
 
-/// The phase `dust · files`: the first-coins map, the change log from the count held (not kept, so not checked; returned),
-/// `spends` through its entry of `spends-chunks`, and the commitment tree's group roots `file/paths`, by their tails and
-/// at the same time (with no manifest to pin them, each file is read on its own); each held from byte 0 checked against
-/// the ETag of the answer that reached its end. Nothing of the wallet changes until all four are in. `generation-paths`,
-/// changed in place, is read after a manifest. A sync's first reads, and the topic's tail reads.
-func dustFiles(_ ctx: SyncContext, _ wallet: DustWallet) async throws -> [UInt8] {
+/// The files as of T against the manifest of T: each count exactly the manifest's (the files are at its height: the
+/// map, the spend file's bytes and the entries in memory, the commitment tree's full groups, the change log applied),
+/// and each file held from byte 0 hashed to its etag (a first sync's, read before the genesis and era were known, and
+/// the map's bytes topic messages appended, checked here first), the date map of a first sync against its own answer's.
+/// Returns the names checked; throws `ManifestMismatch` for a file that differs.
+func checkDustFiles(_ wallet: DustWallet, _ m: Manifest) throws -> String {
+    let fc = m.names["first-coins"]!.entries!, spends = m.names["spends"]!.entries!, full = try m.groupsOf("paths").fullGroups
+    let changes = m.names["first-coins-changes"]!.entries!
+    if wallet.mapHeld != fc || wallet.spendsFileHeld != spends || wallet.spendsHeld != spends || wallet.rootsHeld != full
+        || wallet.state.changesHeld.map({ $0 != changes }) == true {
+        throw ManifestMismatch(message: "the Dust files held as of height \(m.height) (first coins \(wallet.mapHeld), spends \(wallet.spendsFileHeld) in the file "
+                                   + "and \(wallet.spendsHeld) in memory, group roots \(wallet.rootsHeld), change log \(wallet.state.changesHeld.map(String.init) ?? "not read")) "
+                                   + "are not its manifest's counts (\(fc), \(spends), \(full), \(changes))")
+    }
+    var checked: [String] = []
+    do {
+        if wallet.state.start.firstCoins == 0 { checked.append(try checkAgainstManifest("first-coins", wallet.map, wallet.context("first-coins"), &wallet.mapHash, m)) }
+        checked.append(try checkAgainstManifest("paths", wallet.roots, wallet.context("paths"), &wallet.rootsHash, m))
+        if wallet.state.start.spends == 0 {
+            var whole = RunningHash()
+            checked.append(try checkAgainstManifest("spends", wallet.spendsFile, wallet.context("spends"), &whole, m))
+        }
+    } catch let error as WalletError {
+        throw ManifestMismatch(message: error.message)
+    }
+    if let dateMap = wallet.state.uncheckedDateMap {
+        guard let etag = dateMap.etag, try fileEtag(wallet.context("date-map"), bytes: dateMap.bytes) == etag else {
+            throw WalletError("file/date-map does not hash to its ETag")
+        }
+        wallet.state.uncheckedDateMap = nil
+        checked.append("date-map")
+    }
+    return checked.joined(separator: ", ")
+}
+
+/// The phase `dust · files`: the first-coins map, the change log from the count held (not kept, so not checked;
+/// returned), `spends` through its entry of `spends-chunks`, and the commitment tree's group roots `file/paths`, each's
+/// missing bytes as of T, at the same time (with no manifest to pin them, each file is read on its own); each held from
+/// byte 0 checked against T's `ETag` of the answer that reached its end, once the wallet knows its chain and era. Nothing
+/// of the wallet changes until all four are in. `generation-paths`, changed in place, is a private read's.
+func dustFiles(_ ctx: SyncContext, _ wallet: DustWallet, target: Int) async throws -> [UInt8] {
     let client = ctx.client
-    let identity: () async throws -> Void = { try await dustIdentity(client, wallet) }
+    let identity: () async throws -> Void = { try await dustIdentity(client, wallet, height: target) }
     return try await ctx.meter.phase("dust · files") { note in
         let before = (wallet.mapHeld, wallet.spendsFileHeld, wallet.rootsHeld)
         let start = wallet.state.start
         let (heldMap, heldRoots, mapHash, rootsHash) = (wallet.map, wallet.roots, wallet.mapHash, wallet.rootsHash)
-        let contexts = (start.firstCoins == 0 ? wallet.context("first-coins") : nil, wallet.context("paths"))
+        let known = !wallet.state.genesis.isEmpty
+        let unchecked = known ? "held from a date" : "checked against the manifest, the chain not known yet"
+        let contexts = (known && start.firstCoins == 0 ? wallet.context("first-coins") : nil, known ? wallet.context("paths") : nil)
         async let mapRead = readTail(client, "first-coins", held: heldMap, heldFrom: start.firstCoins * firstCoinMapEntryBytes, align: firstCoinMapEntryBytes,
-                                     context: contexts.0, hash: mapHash, identity: identity)
-        async let changesRead = readChangeLog(client, from: wallet.state.changesHeld, identity: identity)
-        async let spendsRead = readSpends(client, wallet, identity: identity)
-        async let rootsRead = readTail(client, "paths", held: heldRoots, align: nodeBytes, context: contexts.1, hash: rootsHash, identity: identity)
+                                     context: contexts.0, hash: mapHash, height: target, unchecked: unchecked, identity: identity)
+        async let changesRead = readChangeLog(client, from: wallet.state.changesHeld, height: target, identity: identity)
+        async let spendsRead = readSpends(client, wallet, height: target, identity: identity)
+        async let rootsRead = readTail(client, "paths", held: heldRoots, align: nodeBytes, context: contexts.1, hash: rootsHash, height: target,
+                                       unchecked: unchecked, identity: identity)
         let (map, changes, spends, roots) = try await (mapRead, changesRead, spendsRead, rootsRead)
         apply(map, to: &wallet.map, &wallet.mapHash)
         if let spends { try wallet.apply(spends) }
         apply(roots, to: &wallet.roots, &wallet.rootsHash)
+        // A map read whole again is scanned again from its start.
+        if map.kind == .replace { wallet.state.scanned = wallet.state.start.firstCoins }
         let spendsCheck = spends.map { (checked: $0.checked, word: $0.word) } ?? (checked: false, word: "spends: nothing new")
-        note("first coins \(before.0) → \(wallet.mapHeld), spends \(before.1) → \(wallet.spendsFileHeld), change log +\(changes.count / firstCoinChangeBytes), "
-             + "group roots \(before.2) → \(wallet.rootsHeld); \(checkWords([map, roots], more: [spendsCheck]))")
+        note("as of height \(target): first coins \(before.0) → \(wallet.mapHeld), spends \(before.1) → \(wallet.spendsFileHeld), "
+             + "change log +\(changes.count / firstCoinChangeBytes), group roots \(before.2) → \(wallet.rootsHeld); \(checkWords([map, roots], more: [spendsCheck]))")
         return changes
     }
 }
 
-/// The topic's tail reads of `mod-dust`, with no manifest, mask or call: the files by their tails, the scan of the map's
-/// new entries (a match shows as incoming until a sync settles it), and the change log's entries of the wallet's own
-/// Night records applied. A wallet with nothing synced reads nothing. Returns the entries the map, the spend entries and
-/// the change log gained.
-public func watchDust(_ ctx: SyncContext, _ wallet: DustWallet) async throws -> Int {
-    guard wallet.state.manifest != nil, !wallet.state.genesis.isEmpty, let key = ctx.keys.dustPublicKey() else { return 0 }
-    let before = (wallet.mapHeld, wallet.spendsHeld, wallet.state.changesHeld ?? 0)
-    let changes = try await dustFiles(ctx, wallet)
-    _ = try await scanMap(ctx, wallet, owner: [UInt8](key))
-    try applyChanges(ctx, wallet, changes)
-    return wallet.mapHeld - before.0 + Swift.max(0, wallet.spendsHeld - before.1) + (wallet.state.changesHeld ?? 0) - before.2
-}
-
-/// Applies change log entries read from the count held on (all of them: between syncs no manifest limits them) to the
-/// wallet's own Night records, and moves the count on. Nothing for a wallet that holds no count yet.
+/// Applies change log entries read from the count held on (all of them, to the target height) to the wallet's own Night
+/// records, and moves the count on. Nothing for a wallet that holds no count yet.
 func applyChanges(_ ctx: SyncContext, _ wallet: DustWallet, _ changes: [UInt8]) throws {
     guard let held = wallet.state.changesHeld, !changes.isEmpty else { return }
     let mine = try firstCoinChangesOf(changes, indexes: Set(wallet.state.chains.map(\.index)))
@@ -1028,73 +1087,15 @@ func applyChanges(_ ctx: SyncContext, _ wallet: DustWallet, _ changes: [UInt8]) 
     ctx.log("dust change log: \(changes.count / firstCoinChangeBytes) entries applied, \(plural(mine.count, "change")) to the wallet's Night records")
 }
 
-/// Brings the Dust files to a manifest's counts: the map and the commitment tree's group roots by closed ranges with no
-/// If-Match (append-only), the change log from the count held and what `changes` holds of it to the manifest's count
-/// (appended to `changes`), and `spends` by its tail when the wallet holds fewer entries than the manifest names (of the
-/// file's bytes when `spendsFromFile`, a sync's; with the messages' entries for a step). `generation-paths`, changed in
-/// place, is a sync's own read. A manifest behind the files reads nothing and drops nothing.
-func bringDustFiles(_ client: ModuleClient, _ wallet: DustWallet, _ m: Manifest, changes: inout [UInt8], spendsFromFile: Bool,
-                    identity: () async throws -> Void) async throws {
-    let fc = m.names["first-coins"]!.entries!
-    if wallet.mapHeld < fc {
-        wallet.map += try await client.fileRange("first-coins", start: wallet.mapHeld * firstCoinMapEntryBytes, end: fc * firstCoinMapEntryBytes,
-                                                 etag: nil, align: firstCoinMapEntryBytes)
-    }
-    let count = m.names["first-coins-changes"]!.entries!
-    if let held = wallet.state.changesHeld, count > held + changes.count / firstCoinChangeBytes {
-        changes += try await client.fileRange("first-coins-changes", start: held * firstCoinChangeBytes + changes.count,
-                                              end: count * firstCoinChangeBytes, etag: nil, align: firstCoinChangeBytes)
-    }
-    let spends = m.names["spends"]!.entries!
-    let held = { spendsFromFile ? wallet.spendsFileHeld : wallet.spendsHeld }
-    if held() < spends, let read = try await readSpends(client, wallet, identity: identity) { try wallet.apply(read) }
-    if held() < spends {
-        throw WalletError("file/spends gave \(wallet.spendsFileHeld) entries where the manifest names \(spends)")
-    }
-    let full = try m.groupsOf("paths").fullGroups
-    if wallet.rootsHeld < full {
-        wallet.roots += try await client.fileRange("paths", start: wallet.roots.count, end: full * nodeBytes, etag: nil, align: nodeBytes)
-    }
-}
-
-/// Puts the files of `mod-dust` in step with the topic (the socket is up, the files at no known height): one manifest,
-/// the files brought to exactly its counts (`bringDustFiles`), the scan of the map's new entries and the change log's
-/// entries applied; no mask, no call. Returns the manifest's height when the files then hold exactly its counts, else nil
-/// (files past a manifest behind them: tried again later). A wallet with nothing synced reads nothing.
-public func stepDust(_ ctx: SyncContext, _ wallet: DustWallet) async throws -> Int? {
-    guard wallet.state.manifest != nil, !wallet.state.genesis.isEmpty, let key = ctx.keys.dustPublicKey() else { return nil }
-    let client = ctx.client
-    let manifest = try await ctx.meter.phase("dust · manifest") { note in
-        let m = try await client.latestManifest()
-        try checkGenesis(m, expected: ctx.options.expectedGenesis)
-        note("height \(m.height), era from \(m.eraFirstHeight.map(String.init) ?? "undefined"), to put the files in step with the topic")
-        return m
-    }
-    guard let era = manifest.eraFirstHeight else { throw WalletError("the mod-dust manifest names no ledger era") }
-    if manifest.genesis != wallet.state.genesis { throw SyncRestart(why: .genesis, message: "the server's genesis is not the copy's") }
-    if era != wallet.state.eraFirstHeight { throw SyncRestart(why: .era, message: "a new ledger era starts at \(era)") }
-    try servesDust(manifest)
-    var changes: [UInt8] = []
-    try await ctx.meter.phase("dust · files to the manifest") { note in
-        let before = (wallet.mapHeld, wallet.spendsHeld, wallet.rootsHeld)
-        try await bringDustFiles(client, wallet, manifest, changes: &changes, spendsFromFile: false,
-                                 identity: { try await dustIdentity(client, wallet) })
-        note("the files at the manifest's counts: first coins \(before.0) → \(wallet.mapHeld), spends \(before.1) → \(wallet.spendsHeld), change log "
-             + "+\(changes.count / firstCoinChangeBytes), group roots \(before.2) → \(wallet.rootsHeld)")
-    }
-    if wallet.mapHeld > wallet.state.scanned { _ = try await scanMap(ctx, wallet, owner: [UInt8](key)) }
-    try applyChanges(ctx, wallet, changes)
-    return wallet.exactlyAt(manifest)
-}
-
-/// The first-coins map's entries not scanned yet, against the wallet's key: every match not known is a candidate.
-func scanMap(_ ctx: SyncContext, _ wallet: DustWallet, owner: [UInt8]) async throws -> Int {
+/// The first-coins map's entries not scanned yet, against the wallet's key: every match not known is a candidate, found
+/// at `foundAt` (the height its bytes are of).
+func scanMap(_ ctx: SyncContext, _ wallet: DustWallet, owner: [UInt8], foundAt: Int?) async throws -> Int {
     try await ctx.meter.phase("dust · scan") { note in
         let from = (wallet.state.scanned - wallet.state.start.firstCoins) * firstCoinMapEntryBytes
         let matches = try firstCoinMatches(Array(wallet.map[from...]), keys: [owner], first: wallet.state.scanned)
         let known = Set(wallet.state.candidates.map(\.index) + wallet.state.chains.map(\.index))
         let added = matches.filter { !known.contains($0.index) }
-        wallet.state.candidates += added.map { DustCandidate(index: $0.index, tries: 0, foundHeight: ctx.meter.serverHeight) }
+        wallet.state.candidates += added.map { DustCandidate(index: $0.index, tries: 0, foundHeight: foundAt) }
         let scanned = wallet.mapHeld - wallet.state.scanned
         wallet.state.scanned = wallet.mapHeld
         note("\(scanned) map entries: \(plural(added.count, "candidate"))")
@@ -1102,19 +1103,19 @@ func scanMap(_ ctx: SyncContext, _ wallet: DustWallet, owner: [UInt8]) async thr
     }
 }
 
-/// The change log's tail from entry `from` (a wallet that holds a count of it; none else reads it). Not kept, so not
-/// checked; a log shorter than the count asks `identity`, then reads nothing.
-private func readChangeLog(_ client: ModuleClient, from: Int?, identity: () async throws -> Void) async throws -> [UInt8] {
+/// The change log's tail from entry `from`, as of `height` (a wallet that holds a count of it; none else reads it). Not
+/// kept, so not checked; a log shorter than the count asks `identity`, then reads nothing.
+private func readChangeLog(_ client: ModuleClient, from: Int?, height: Int, identity: () async throws -> Void) async throws -> [UInt8] {
     guard let from else { return [] }
     do {
-        return try await client.fileTail("first-coins-changes", from: from * firstCoinChangeBytes, align: firstCoinChangeBytes).bytes
+        return try await client.fileTail("first-coins-changes", from: from * firstCoinChangeBytes, align: firstCoinChangeBytes, height: height).bytes
     } catch is FileShorterThanHeld {
         try await identity()
         return []
     }
 }
 
-/// Throws unless a `mod-dust` manifest serves the files a Dust sync needs.
+/// Throws unless a `mod-dust` manifest serves the files a Dust update needs.
 private func servesDust(_ m: Manifest) throws {
     for name in ["spends", "paths", "first-coins", "first-coins-changes", "generation-paths"] where m.names[name] == nil {
         throw WalletError("the server's mod-dust serves no \(name): Dust cannot be synced from it")
@@ -1143,30 +1144,36 @@ extension DustWallet {
     }
 }
 
-/// Throws `SyncRestart` when the latest `mod-dust` manifest is of another chain or ledger era than the wallet's: what a
-/// file that does not hash to its `ETag`, or is shorter than held, is first asked.
-func dustIdentity(_ client: ModuleClient, _ wallet: DustWallet) async throws {
-    let latest = try await client.latestManifest()
-    if latest.genesis != wallet.state.genesis { throw SyncRestart(why: .genesis, message: "the server's genesis is not the copy's") }
-    if latest.eraFirstHeight != wallet.state.eraFirstHeight {
-        throw SyncRestart(why: .era, message: "a new ledger era starts at \(latest.eraFirstHeight.map(String.init) ?? "undefined")")
+/// Throws `SyncRestart` when the `mod-dust` manifest of the target height is of another chain or ledger era than the
+/// wallet's: what a file that does not hash to its `ETag`, or is shorter than held, is first asked. Nothing before the
+/// wallet knows its chain.
+func dustIdentity(_ client: ModuleClient, _ wallet: DustWallet, height: Int) async throws {
+    guard !wallet.state.genesis.isEmpty else { return }
+    let m = try await client.manifestAt(height)
+    if m.genesis != wallet.state.genesis { throw SyncRestart(why: .genesis, message: "the server's genesis is not the copy's") }
+    if m.eraFirstHeight != wallet.state.eraFirstHeight {
+        throw SyncRestart(why: .era, message: "a new ledger era starts at \(m.eraFirstHeight.map(String.init) ?? "undefined")")
     }
 }
 
-/// Reads `file/spends` from the start of the chunk holding the next entry of the copy's bytes (`dust/spend-file.md`): the
-/// index `spends-chunks` from that chunk's entry by tail, then the spend file from where the index says the chunk starts
-/// to its end, by tail, every range after the first naming the first answer's `ETag` (a block rewrites the chunk still
-/// filling). A `412` reads again from the same chunk. A copy held from the file's first entry is checked: its full
+/// Reads `file/spends` as of `height` (the latest state when nil) from the start of the chunk holding the next entry of
+/// the copy's bytes (`dust/spend-file.md`): the index `spends-chunks` from that chunk's entry by tail, then the spend
+/// file from where the index says the chunk starts to its end, by tail, every range after the first naming the first
+/// answer's `ETag`. As of a height the bytes are that height's, or refused `410 file-changed` (a block rewrote the chunk
+/// still filling): a `412` there is the same, the update's target height is gone. On the latest route a `412` reads
+/// again from the same chunk. A copy held from the file's first entry, of a chain the wallet knows, is checked: its full
 /// chunks' running hash and the bytes read give the file's `etag`, compared with the answer's; on a difference
 /// `identity` is asked, then the file is read whole again. Nothing of the wallet changes here. Nil when the index has no
 /// chunk past the copy, or the server's file is shorter than the copy (nothing new).
-func readSpends(_ client: ModuleClient, _ wallet: DustWallet, identity: () async throws -> Void) async throws -> SpendsRead? {
+func readSpends(_ client: ModuleClient, _ wallet: DustWallet, height: Int? = nil, identity: () async throws -> Void) async throws -> SpendsRead? {
     let held = wallet.spendsFileHeld
     let chunk = held / spendChunkEntries
-    let context = wallet.state.start.spends == 0 ? wallet.context("spends") : nil
+    let known = !wallet.state.genesis.isEmpty
+    let context = known && wallet.state.start.spends == 0 ? wallet.context("spends") : nil
+    let unchecked = known ? "held from a date" : "checked against the manifest, the chain not known yet"
     let index: FileTail
     do {
-        index = try await client.fileTail("spends-chunks", from: chunk * spendIndexEntryBytes, align: spendIndexEntryBytes)
+        index = try await client.fileTail("spends-chunks", from: chunk * spendIndexEntryBytes, align: spendIndexEntryBytes, height: height)
     } catch is FileShorterThanHeld {
         try await identity()
         return nil
@@ -1189,8 +1196,8 @@ func readSpends(_ client: ModuleClient, _ wallet: DustWallet, identity: () async
         var attempt = 0
         while true {
             do {
-                return try await client.fileTail("spends", from: from, pinned: true)
-            } catch is MovedOn where attempt < 8 {
+                return try await client.fileTail("spends", from: from, pinned: true, height: height)
+            } catch is MovedOn where attempt < 8 && height == nil {
                 // A block rewrote the chunk between two answers: the read starts again from the chunk.
                 attempt += 1
             }
@@ -1208,7 +1215,7 @@ func readSpends(_ client: ModuleClient, _ wallet: DustWallet, identity: () async
         return nil
     }
     var hash = wallet.spendsHash
-    guard let context else { return SpendsRead(chunk: chunk, at: start, bytes: tail.bytes, hash: hash, checked: false, word: "spends not checked (held from a date)") }
+    guard let context else { return SpendsRead(chunk: chunk, at: start, bytes: tail.bytes, hash: hash, checked: false, word: "spends not checked (\(unchecked))") }
     guard let etag = tail.etag else { return SpendsRead(chunk: chunk, at: start, bytes: tail.bytes, hash: hash, checked: false, word: "spends not checked (no ETag)") }
     if try fileEtag(context, contentHash: hash.digest(wallet.spendsFile, upTo: local, then: tail.bytes)) == etag {
         return SpendsRead(chunk: chunk, at: start, bytes: tail.bytes, hash: hash, checked: true, word: "spends")
@@ -1222,18 +1229,19 @@ func readSpends(_ client: ModuleClient, _ wallet: DustWallet, identity: () async
     return SpendsRead(chunk: 0, at: 0, bytes: whole.bytes, hash: RunningHash(), checked: true, word: "spends read whole again (the copy did not hash to the ETag)")
 }
 
-/// The generation tree's full groups' roots at the manifest's height. Its entries change in place, so a wallet with no
-/// copy reads the file whole; a returning one reads the new entries and those of every changed unit, as `changesSince`
-/// lists them.
-private func readGenerationRoots(_ client: ModuleClient, _ wallet: DustWallet, _ copy: Manifest?, _ m: Manifest) async throws {
+/// The generation tree's full groups' roots as of the manifest's height, T. Its entries change in place, so a wallet with
+/// no copy reads the file whole; a returning one reads the new entries and those of every changed unit, as
+/// `changesSince` lists them.
+private func readGenerationRoots(_ client: ModuleClient, _ wallet: DustWallet, _ copy: Manifest?, _ m: Manifest, target: Int) async throws {
     let entry = m.names["generation-paths"]!
     let full = try m.groupsOf("generation-paths").fullGroups
-    // Every range is read under one etag: a `412` in the middle starts the whole read again with the next manifest's.
+    // Every range is read as of T, under the manifest's etag (specification FR-011): T's bytes are fixed, or the server
+    // refuses them once they are gone (`410 file-changed`), and the update takes a newer T.
     var roots = [UInt8](repeating: 0, count: full * nodeBytes)
     let changes = copy == nil || wallet.masks.isEmpty ? nil : try changesSince(copy: copy!, now: m)
     let listed = changes?.restart == nil ? changes?.names.first { $0.name == "generation-paths" } : nil
     if copy == nil || changes == nil || changes?.restart != nil || listed?.why == .new || listed?.why == .rebuilt {
-        let bytes = try await client.fileRange("generation-paths", start: 0, end: roots.count, etag: entry.etag, align: nodeBytes)
+        let bytes = try await client.fileRange("generation-paths", start: 0, end: roots.count, etag: entry.etag, align: nodeBytes, height: target)
         roots.replaceSubrange(0..<bytes.count, with: bytes)
     } else {
         let keep = Swift.min(wallet.generationRoots.count, roots.count)
@@ -1241,7 +1249,8 @@ private func readGenerationRoots(_ client: ModuleClient, _ wallet: DustWallet, _
         if let file = listed?.file {
             guard case let .entries(_, bytes, _) = file else { throw WalletError("a read of kind \(file) of generation-paths") }
             for range in bytes {
-                let read = try await client.fileRange("generation-paths", start: range.lowerBound, end: range.upperBound, etag: entry.etag, align: nodeBytes)
+                let read = try await client.fileRange("generation-paths", start: range.lowerBound, end: range.upperBound, etag: entry.etag, align: nodeBytes,
+                                                      height: target)
                 roots.replaceSubrange(range.lowerBound..<(range.lowerBound + read.count), with: read)
             }
         }

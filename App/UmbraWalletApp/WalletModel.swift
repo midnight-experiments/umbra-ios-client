@@ -92,7 +92,7 @@ extension Wallet: OpenWallet {
 
     func syncNow(progress: (@Sendable ([PhaseCost]) -> Void)?) async -> SyncReport { await sync(progress: progress) }
 
-    func updateFiles() async { await update(readFiles: true, getInStep: false) }
+    func updateFiles() async { await update(readFiles: true) }
 
     func readSpends() async -> SyncReport { await readSpendPlaces() }
 

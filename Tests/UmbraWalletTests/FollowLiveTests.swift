@@ -3,8 +3,8 @@
 // (public) syncs, follows until three heights were applied to its files, stops, and syncs again: that sync reads the
 // files' tails from the counts held and checks each file held whole against the answer's ETag, so it passes only when
 // every message applied appended the server's own bytes in order. While following no sync runs, and nothing is sent
-// but the subscription and, when the files are out of step, a manifest and the files brought to its counts (no mask,
-// no call).
+// but the subscription and, when the files are out of step, every file as of one height (no manifest, no mask, no
+// call).
 
 import Foundation
 import UmbraClient
@@ -78,10 +78,11 @@ final class FollowLiveTests: XCTestCase {
         XCTAssertEqual(view.log.first?.type, "subscribed")
         XCTAssertTrue(syncs.isEmpty, "no sync while following")
         XCTAssertTrue(between.allSatisfy { $0.kind == "update" && $0.totals.calls == 0 && $0.error == nil }, "only updates that found nothing: no call")
-        XCTAssertFalse(between.flatMap(\.requests).contains { $0.path.contains("/masks/") || $0.path.contains("/query/") })
+        XCTAssertFalse(between.flatMap(\.requests).contains { $0.path.contains("manifest") || $0.path.contains("/masks/") || $0.path.contains("/query/") })
         // The files as the messages left them: the next sync reads from their counts and checks them against the etag.
         let after = await wallet.sync()
         XCTAssertNil(after.error, "a sync after the applied heights: \(after.error ?? "")")
+        if let height = after.shielded?.height { SyncLiveTests.assertOneHeight(after, height) }
         print("FOLLOW-LIVE the sync after: \(after.kind), \(after.totals.requests) requests, \(after.totals.bytesDown) bytes down, \(Int(after.totals.ms)) ms; "
               + "shielded \(after.shielded.map { "\($0.newEntries) new entries" } ?? "-")")
     }

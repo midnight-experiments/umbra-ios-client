@@ -1,9 +1,12 @@
-// The wallet's requests to one sync module of an UmbraDB server: the manifest routes, the file routes by their tails
-// (`Range: bytes=<held>-`, no precondition) or by closed ranges (with `If-Match` where a file changes in place), the
-// masks route and the query route, with the refusals each gives; and the core's ledger parameters route. Every request is counted by the meter. Ported from the web wallet's `src/net/http.ts`, over URLSession.
+// The wallet's requests to one sync module of an UmbraDB server: the manifest of a height, the file routes as of a
+// height by their tails (`Range: bytes=<held>-`, no precondition) or by closed ranges, the server's height (the latest
+// file route's answer to a range no file reaches), the masks route and the query route, with the refusals each gives;
+// and the core's ledger parameters route. A read as of a height the server has not reached (`409 height-ahead`) is
+// asked again until it is served. Every request is counted by the meter. Ported from the web wallet's `src/net/http.ts`,
+// over URLSession.
 //
 // No request carries a key, a position or an index: a route names a module, a height, a name, a table and a block, and
-// a file read names a byte range that depends on the manifests alone.
+// a file read names a byte range that depends on the files held alone.
 
 import Foundation
 import UmbraClient
@@ -122,20 +125,31 @@ public func describeError(_ error: Error) -> String {
     }
 }
 
+/// The waits before a read as of a height the server has not reached (`409 height-ahead`) is asked again, as multiples
+/// of the first: 1, 2, 4, 8, then 10 for every later one, with no bound.
+let heightAheadSteps: [Double] = [1, 2, 4, 8, 10]
+
 /// The requests to one sync module.
 public final class ModuleClient: @unchecked Sendable {
     public let module: SyncModule
     private let base: String
     private let transport: HTTPTransport
     private let meter: Meter
+    /// The first wait, in seconds, before a read refused `409 height-ahead` is asked again (`heightAheadSteps`).
+    private let heightAheadWait: Double
+    /// Told of each such wait, for the sync's log.
+    private let onWait: (@Sendable (String) -> Void)?
 
-    public init(base: String, module: SyncModule, transport: HTTPTransport, meter: Meter) {
+    public init(base: String, module: SyncModule, transport: HTTPTransport, meter: Meter, heightAheadWait: Double = 1,
+                onWait: (@Sendable (String) -> Void)? = nil) {
         var b = base
         while b.hasSuffix("/") { b.removeLast() }
         self.base = b
         self.module = module
         self.transport = transport
         self.meter = meter
+        self.heightAheadWait = heightAheadWait
+        self.onWait = onWait
     }
 
     private func send(_ method: String, _ path: String, headers: [String: String] = [:], body: Data? = nil) async throws -> (HTTPResponse, Double) {
@@ -166,8 +180,28 @@ public final class ModuleClient: @unchecked Sendable {
         RouteAnswerError.read(status: response.status, retryAfter: response.headers["retry-after"], body: [UInt8](response.body), what: what)
     }
 
-    private func bytes(_ method: String, _ path: String, headers: [String: String] = [:], body: Data? = nil, ok: [Int], what: String) async throws -> [UInt8] {
-        let (response, started) = try await send(method, path, headers: headers, body: body)
+    /// Sends a read as of a height until it is not refused `409 height-ahead` (a height published by the server that
+    /// answered, not yet by this one, or not yet by the module): each refusal is counted, then the same request is sent
+    /// again after the next wait of `heightAheadSteps`, with no bound.
+    private func sendAsOf(_ method: String, _ path: String, headers: [String: String], what: String) async throws -> (HTTPResponse, Double) {
+        var waits = 0
+        while true {
+            let (response, started) = try await send(method, path, headers: headers)
+            guard response.status == 409, let refusal = failure(response, what) as? RouteAnswerError,
+                  case let .refusal(_, code, _, latest, _, _) = refusal, code == RouteRefusalCode.heightAhead.rawValue else {
+                return (response, started)
+            }
+            count(method, path, status: 409, up: 0, down: 0, started: started)
+            let wait = heightAheadWait * heightAheadSteps[Swift.min(waits, heightAheadSteps.count - 1)]
+            waits += 1
+            onWait?("\(what): 409 height-ahead\(latest.map { ", the module at \($0)" } ?? ""); asked again in \(wait) s")
+            try await Task.sleep(nanoseconds: UInt64(wait * 1_000_000_000))
+        }
+    }
+
+    private func bytes(_ method: String, _ path: String, headers: [String: String] = [:], body: Data? = nil, ok: [Int], what: String,
+                       asOf: Bool = false) async throws -> [UInt8] {
+        let (response, started) = asOf ? try await sendAsOf(method, path, headers: headers, what: what) : try await send(method, path, headers: headers, body: body)
         let up = body?.count ?? 0
         if !ok.contains(response.status) {
             let error: Error = response.status == 412 ? MovedOn(file: what) : failure(response, what)
@@ -182,21 +216,39 @@ public final class ModuleClient: @unchecked Sendable {
         try parseManifest(module, String(decoding: bytes, as: UTF8.self), profiles: [.ipirSp1])
     }
 
-    /// The latest manifest, parsed and checked (`parseManifest`).
+    /// The latest manifest, parsed and checked (`parseManifest`). An update or a sync never reads it: their manifest is
+    /// the one of the height their files are at. Only the read of where coins were spent, on demand, does.
     public func latestManifest() async throws -> Manifest {
         try manifest(try await bytes("GET", ModuleRoutes.latestManifest(module), ok: [200], what: "\(module.rawValue)'s manifest"))
     }
 
-    /// The manifest of a height of the window.
+    /// The manifest of a height of the window: an update's, of the height its files were read as of. A height the server
+    /// has not reached is asked again until it is served (`409 height-ahead`); one that left the window is refused
+    /// `410 height-gone`.
     public func manifestAt(_ height: Int, genesis: String? = nil) async throws -> Manifest {
         try manifest(try await bytes("GET", ModuleRoutes.manifest(module, height: height, genesis: genesis), ok: [200],
-                                     what: "\(module.rawValue)'s manifest of \(height)"))
+                                     what: "\(module.rawValue)'s manifest of \(height)", asOf: true))
     }
 
-    /// Bytes [start, end) of `file/<name>`, in ranges of at most 8 MiB that end on a multiple of `align`: an append-only
-    /// file brought to a manifest's counts (no `etag`: its bytes never change), or `generation-paths` with the manifest's
-    /// `etag` in `If-Match`, whose `412` throws `MovedOn`.
-    public func fileRange(_ name: String, start: Int, end: Int, etag: String?, align: Int = 1,
+    /// The server's height now: the `X-Umbra-Height` of the latest route of `file/<name>` answering a range no file
+    /// reaches (`416`, no byte of the file). It is the height of the database the server answered from, its committed
+    /// height, which can be above the height the module published: an update with no topic message to give it one takes
+    /// it as its target height, and reads every file as of it.
+    public func serverHeight(_ name: String) async throws -> Int {
+        let path = ModuleRoutes.file(module, name: name)
+        let (response, started) = try await send("GET", path, headers: ["Range": ModuleRoutes.beyondEveryFile])
+        count("GET", path, status: response.status, up: 0, down: 0, started: started)
+        guard let height = response.headers["x-umbra-height"].flatMap({ Int($0) }), height >= 0 else {
+            if ![200, 206, 416].contains(response.status) { throw failure(response, "the server's height") }
+            throw RouteAnswerError.server(status: response.status, code: "no-height", message: "\(path): the answer names no X-Umbra-Height")
+        }
+        return height
+    }
+
+    /// Bytes [start, end) of `file/<name>` as of `height`, in ranges of at most 8 MiB that end on a multiple of `align`:
+    /// `generation-paths`, changed in place, with the manifest's `etag` in `If-Match` (a `412` throws `MovedOn`; as of a
+    /// height its bytes of that height are fixed, or refused `410 file-changed`).
+    public func fileRange(_ name: String, start: Int, end: Int, etag: String?, align: Int = 1, height: Int? = nil,
                           progress: ((Int, Int) -> Void)? = nil) async throws -> [UInt8] {
         if end <= start { return [] }
         var out = [UInt8](repeating: 0, count: end - start)
@@ -206,7 +258,8 @@ public final class ModuleClient: @unchecked Sendable {
             let last = Swift.min(end, at + step)
             var headers = ["Range": ModuleRoutes.range(at..<last)]
             if let etag { headers["If-Match"] = ModuleRoutes.ifMatch(etag) }
-            let bytes = try await self.bytes("GET", ModuleRoutes.file(module, name: name), headers: headers, ok: [206, 200], what: "file/\(name)")
+            let bytes = try await self.bytes("GET", ModuleRoutes.file(module, name: name, height: height), headers: headers, ok: [206, 200],
+                                             what: "file/\(name)\(height.map { " of height \($0)" } ?? "")", asOf: height != nil)
             // A whole file answered `200` to a range that covers it is the same bytes; any other length is not this range.
             if bytes.count != last - at {
                 throw RouteAnswerError.server(status: 200, code: "wrong-length",
@@ -219,7 +272,9 @@ public final class ModuleClient: @unchecked Sendable {
         return out
     }
 
-    /// The tail of `file/<name>`: its bytes from `from` to its end, with no manifest (`common/public-files.md`, "Reading a
+    /// The tail of `file/<name>`, as of `height` when given (`GET /<module>/<height>/file/<name>`: the size and `ETag` that
+    /// height's manifest names, whatever is published meanwhile; a height not reached yet asked again until served), else
+    /// at the latest height: its bytes from `from` to its end, with no manifest (`common/public-files.md`, "Reading a
     /// file's tail"). `Range: bytes=<from>-` with no `If-Match`; each `206`'s `Content-Range` gives what it holds and
     /// the file's size, and the read goes on from the byte after the last received until an answer ends at the file's
     /// last byte (the server sends at most its limit, 8 MiB, an answer). A `200` (a range ignored) is the whole file:
@@ -227,11 +282,11 @@ public final class ModuleClient: @unchecked Sendable {
     /// `FileShorterThanHeld`. The bytes of all answers together must be whole entries of `align` bytes, else nothing is
     /// returned. `pinned` (the spend file, whose last chunk a block rewrites): every range after the first names the
     /// first answer's `ETag` in `If-Match`, and a `412` throws `MovedOn`.
-    public func fileTail(_ name: String, from: Int, align: Int = 1, pinned: Bool = false,
+    public func fileTail(_ name: String, from: Int, align: Int = 1, pinned: Bool = false, height: Int? = nil,
                          progress: ((Int, Int) -> Void)? = nil) async throws -> FileTail {
         precondition(from >= 0 && align >= 1, "a tail read from a byte, in entries of at least one byte")
-        let path = ModuleRoutes.file(module, name: name)
-        let what = "file/\(name)"
+        let path = ModuleRoutes.file(module, name: name, height: height)
+        let what = "file/\(name)\(height.map { " of height \($0)" } ?? "")"
         var out: [UInt8] = []
         var at = from
         var size = from
@@ -251,7 +306,8 @@ public final class ModuleClient: @unchecked Sendable {
         while true {
             var headers = ["Range": ModuleRoutes.range(from: at)]
             if pinned, answers > 0, let firstEtag { headers["If-Match"] = ModuleRoutes.ifMatch(firstEtag) }
-            let (response, started) = try await send("GET", path, headers: headers)
+            let (response, started) = height == nil ? try await send("GET", path, headers: headers)
+                : try await sendAsOf("GET", path, headers: headers, what: what)
             answers += 1
             let down = response.status == 206 || response.status == 200 ? response.body.count : 0
             count("GET", path, status: response.status, up: 0, down: down, started: started)

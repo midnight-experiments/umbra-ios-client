@@ -315,9 +315,7 @@ extension UmbraWalletAppUITests {
         func checkDefaults(_ a: XCUIApplication) {
             bring(a, a.textFields["address-server"])
             XCTAssertEqual(a.textFields["address-server"].value as? String, Self.publicServer)
-            XCTAssertEqual(a.textFields["address-prover"].value as? String, Self.emptyAddress)
             XCTAssertEqual(a.textFields["address-node"].value as? String, Self.publicNode)
-            XCTAssertTrue(a.buttons["servers-public"].isSelected)
             // Each switch brought into view before it is read: with the proving material's field above them, the start
             // date's switch can be above the screen once the others are in view.
             bring(a, a.switches["start-date-switch"])

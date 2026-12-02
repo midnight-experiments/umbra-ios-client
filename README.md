@@ -613,13 +613,14 @@ and returns to the first screen; Config's settings stay.
   used: …" with the reason), how the Metal kernels were compiled and checked at this launch, and a measurement of each
   scan; the ledger parameters; the earlier syncs, the read of where coins were spent and the updates among them by
   their own names: the last 4, and "See all N syncs", a sheet of every one; last, the prover (below).
-- **Config** (dark): the Preprod servers, two buttons that put an UmbraDB server's address in its field (Public, the
-  default, and This Mac); the UmbraDB server, the proof server and the node, each with a Test that asks the address as
-  typed whether it answers (and sends nothing of the wallet); the network and the genesis expected; the start date, the scan
-  of the commitments file (Metal, or the CPU's cores), the padding of the PIR calls, keeping synced data, the following
-  of new heights, the delay in blocks before what an update found is read privately (0, the default: "Read what is
-  found at once"); Save Changes and Sync ("Save Changes" with no wallet open) and Restore Default Settings, each on a
-  row of its own; Logout, which asks first: the wallet's words (or its Zswap seed) are needed to open it again.
+- **Config** (dark): the UmbraDB server (the public Preprod server by default; a server of one's own is typed there) and
+  the Midnight Node RPC (the public Preprod node by default), each with a Test that asks the address as typed whether
+  it answers (and sends nothing of the wallet); no proof server, as a transfer is proved on the device; the network and
+  the genesis expected; the start date, the scan of the commitments file (Metal, or the CPU's cores), the padding of the
+  PIR calls, keeping synced data, the following of new heights, the delay in blocks before what an update found is read
+  privately (0, the default: "Read what is found at once"); Save Changes and Sync ("Save Changes" with no wallet open)
+  and Restore Default Settings, each on a row of its own; Logout, which asks first: the wallet's words (or its Zswap
+  seed) are needed to open it again.
 - **The status at the top of every screen**: a dot (green while new heights arrive and apply, amber while the socket
   connects or the files are put in step, beating during a sync the screens started) and the height the files are at.
   A tap opens a popover, a list of rows: Last sync (when it ended, in UTC, and how long it took; "Not synced yet" before
@@ -669,11 +670,13 @@ of it never shows words.
 
 Needs `Frameworks/` (as for the tests below: `scripts/test.sh`, or the Rust repository's `scripts/build-ios.sh` and the
 two copies it makes) and XcodeGen (`brew install xcodegen`). Config starts from the public Preprod servers, over TLS:
-UmbraDB at `https://preprod-umbradb.zkdojo.com` and the node at `wss://preprod-rpc.zkdojo.com`, and no proof server, as
-the app proves on the device (`App/project.yml`, `UMBRA_DEFAULT_*`, `UMBRA_PUBLIC_*`). So a wallet syncs with no address typed,
-on a simulator or a phone. Config's Preprod servers offer this Mac's UmbraDB server in one tap (This Mac,
-`http://127.0.0.1:10540`, `UMBRA_LOCAL_SERVER`; 127.0.0.1 is the Mac, so a phone cannot reach it), then Save; Public
-puts the public one back. Plain HTTP is allowed to local addresses only (`NSAllowsLocalNetworking`). Someone else runs
+UmbraDB at `https://preprod-umbradb.zkdojo.com` and the node at `wss://preprod-rpc.zkdojo.com` (`App/project.yml`,
+`UMBRA_DEFAULT_SERVER`, `UMBRA_DEFAULT_NODE`); the app has no proof server, as it proves on the device. So a wallet
+syncs with no address typed, on a simulator or a phone. A server of one's own is typed in Config's UmbraDB server
+field, then Save (on the simulator this Mac's is `http://127.0.0.1:10540`; a phone cannot reach the Mac's
+127.0.0.1), or set as a build's default (`SERVER` of `scripts/run-device.sh`). A configuration saved by an earlier
+build, which held a proof server's address and maybe this Mac's server, loads with its server; the proof server's
+address is not read. Plain HTTP is allowed to local addresses only (`NSAllowsLocalNetworking`). Someone else runs
 the public servers: the UmbraDB server sees what any UmbraDB server sees (Details says what); the node is reached by
 Config's Test and by a transfer, which sends it the proved transaction (its verdict, then the submission) and nothing of
 the wallet's secrets.
@@ -706,7 +709,7 @@ text that is not JSON, a topic of no wallet's module, a type the wallet does not
 appends a byte to a wallet's files, though the gap and the unreadable frame put the files out of step, so the wallet
 puts them in step by an update that reads every file as of one height; its control routes let a test mark its log,
 hold a request, close a module's requests (by a path's start, or a regular expression over it), count the requests
-received, cut the WebSocket or turn the made-up frames off while the test runs), and runs forty-five tests: with
+received, cut the WebSocket or turn the made-up frames off while the test runs), and runs forty-six tests: with
 `MATERIAL` (a folder holding the proving material) it starts a second stand-in, `scripts/stand-in-material.mjs`, the
 prover's tests download from (without it they are skipped), with `MATERIAL_PUBLIC=1` the one that downloads from
 Midnight's data provider runs too, and with `SEND=1` a stand-in node, `scripts/stand-in-node.mjs`, for the sending
@@ -717,7 +720,7 @@ public servers or tests them: a test that opens a live wallet first types the st
 |---|---|
 | `testCreateNewWallet` | through the stand-in: Create new wallet shows 24 words, the wallet syncs, "I saved them" hides them, Logout brings the first screen back |
 | `testRestoreWallet` | through the stand-in: Restore's field, Back; a phrase whose checksum fails refused with the field emptied and nothing opened; an empty field; the BIP-39 test phrase of zero entropy opened and synced, its one spent coin shown, and its shielded address equal to `umbra-sync`'s |
-| `testEachScreen` | the fixture wallet: the Dust total, the tokens, the status and its popover, Details (the last full sync's phases and requests, the scan measured, the parameters, each section opened), Config's fields and buttons (the public server and node, no proof server), Receive's three addresses |
+| `testEachScreen` | the fixture wallet: the Dust total, the tokens, the status and its popover, Details (the last full sync's phases and requests, the scan measured, the parameters, each section opened), Config's two addresses (the public server and node) and their Tests, Receive's three addresses |
 | `testDetailsFolded` | the fixture wallet: every section of Details folded at launch, the last full sync, the last incremental one and the last update at the top in that order ("None yet" in the second and third), each opened and closed by a tap on its header (the Prover section last among them); after six more syncs the last incremental at the top, the last 4 earlier syncs and "See all 5 syncs", whose sheet lists the 5; a section left open stays open after a visit to another screen; all folded again after a wallet is opened and at a new launch |
 | `testFirstSyncProgress` | through the stand-in, a first sync held 12 s at the commitments file and 12 s at the ledger parameters: "Syncing", the bar and "Reading the commitments file…" at the first hold, a larger bar and "Reading the ledger's parameters" at the second, then the balances and no bar |
 | `testFirstSyncFailsThenTryAgain` | through the stand-in, every shielded request closed without an answer: "The first sync failed", its reason, Try again and no bar; once the requests answer, Try again syncs and the balances show |
@@ -732,13 +735,13 @@ public servers or tests them: a test that opens a live wallet first types the st
 | `testSendCancelDuringProof` | one thread; Cancel while the proofs run: "a proof cannot be stopped, so it is still ending"; cancelled, nothing submitted, no coin marked; the next transfer is accepted, after which the review times a transfer's proofs from that last proof |
 | `testSendExpiredRoot` | the node's verdict names an unknown Merkle root once: said, then a new sync, a new build and new proofs, and accepted; two verdicts asked, one submission |
 | `testOpeningSendSyncs` | through the stand-in, the public phrase (no coin to send): opening Send starts a sync, said on the sheet while the shielded manifest of its height is held 4 s; the stand-in received one manifest by height and no latest manifest; with every shielded request failing, the failure and its reason on the sheet |
-| `testAddressTests` | Config's three Tests against this Mac's server (This Mac tapped), the local proof server and the node (`NODE`, default the Preprod node), and against a port where nothing listens |
-| `testPreprodServerChoice` | Config starts from the public server (chosen), the public node and no proof server; one tap on This Mac puts the local server in the field, Save keeps it over a new launch, an address typed is neither, one tap on Public puts the public one back; no wallet is open, so neither server is asked anything |
+| `testAddressTests` | Config's two Tests against this Mac's server (typed) and the node (`NODE`, default the Preprod node), and against a port where nothing listens; no proof server's field or Test |
+| `testConfigAddresses` | Config starts from the public server and node, the node's field named "Midnight Node RPC"; no choice of servers and no proof server; a server typed and saved is kept over a new launch; a configuration an earlier build saved (with a proof server's address, this Mac's server and following off), handed to the app as the saved value through the launch's arguments, loads with no error and keeps its server and settings; no wallet is open, so no server is asked anything |
 | `testWebSocketCard` | through the stand-in: the public test phrase follows its topics; the WebSocket card (Connected, the heights, the last 4 frames), the sheet of every frame with what became of each (applied, already held, unreadable, another topic, a gap), Stop WebSocket, and Resync connecting again; its screenshots go to `OUT/shots/` |
 | `testPendingBannerWhileFollowing` | the fixture wallet with a made-up following (`-UmbraUITestFixtureFollowing`) and a delay of 5 blocks: "1 incoming coin", "an update reads its amount privately in 3 blocks", and the status's popover "Yes, connected" with the following's height |
 | `testSaveAndSyncEachPadding` | through the stand-in, keeping synced data off: each padding policy chosen with the wallet open, Save Changes and Sync, a first sync each time and the policy in Details' figures; a new launch opens the wallet from the Keychain and reads everything again |
 | `testStartDate` | the date map read at the first sync with a start date, fewer bytes read; with the date off, every file from its start |
-| `testDefaults` | what Save Changes keeps over a new launch, and Restore Default Settings bringing the defaults back (the public server and node, no proof server), kept too |
+| `testDefaults` | what Save Changes keeps over a new launch, and Restore Default Settings bringing the defaults back (the public server and node), kept too |
 | `testConfigButtons` | Save Changes (no wallet) and Save Changes and Sync (the fixture wallet) above Restore Default Settings, each on a row of its own and as wide as it; Logout, and neither of the two buttons it replaced |
 | `testLogout` | through the stand-in: the public test phrase synced from two servers (the stand-in, and the same as `localhost`) has two stores in the app's folder; Logout asks first (Cancel leaves the wallet open), then shows the first screen with no file of the wallet left; a new launch opens no wallet and keeps Config's settings; the same words open the wallet with a first sync |
 | `testReadWhereCoinsWereSpent` | the public phrase's spent coin: "height not read yet", then the height the nullifier table's PIR call reads; in Details the read is an earlier sync by its own name, neither the last full nor an incremental sync |
@@ -777,7 +780,8 @@ Release build has none of them.
 The "iPhone 17" simulator, iOS 26.3, on 2026-12-01. 05 to 15 and 26 are the fixture wallet's (made-up coins, Debug
 build), taken by `scripts/ui-test.sh tour` after Receive and Send moved into the tab bar (task 7.0.7 of the plan); 15
 and 36 again after Config's buttons changed (task 7.0.10); 09 to 12, 37 and 38 again after Details' sections started
-folded (task 7.0.11); 08 again, and 39 to 42 by the status's UI tests (39 and 40 the fixture wallet's, 41 and 42
+folded (task 7.0.11); 13 again after Config lost its choice of Preprod servers and its proof server (task 7.0.15); 08
+again, and 39 to 42 by the status's UI tests (39 and 40 the fixture wallet's, 41 and 42
 the public test phrase's through the stand-in), after the status's popover became a list (task 7.0.12); 43 by a UI
 test after the two sync reports were saved (task 7.0.13); 44 to 49 by the sending UI tests on "iPhone Air" (the transfer
 fixture's made-up chain and the stand-in node; project 00068, phase 5); 34
@@ -799,8 +803,8 @@ them.
 | The Dust chains | The status's popover: five rows, then Incremental Sync, Full Sync and Details | Details at the start: every section folded, the last full sync and the last incremental one at the top |
 | <img src="docs/app/10-details-total.png" width="230" alt="Details: the last full sync open, phase by phase, its total"> | <img src="docs/app/11-details-requests.png" width="230" alt="Details: the requests the server received"> | <img src="docs/app/12-details-scan-parameters.png" width="230" alt="Details: the scan measured, the ledger parameters"> |
 | Details: the last full sync open, phase by phase, its total and its log | Details: the requests the server received, and what the server sees | Details: the scan measured, the ledger parameters |
-| <img src="docs/app/13-config.png" width="230" alt="Config: the Preprod servers and the addresses"> | <img src="docs/app/14-config-sync.png" width="230" alt="Config: the network, the start date, the scan, the padding"> | <img src="docs/app/15-config-wallet.png" width="230" alt="Config: Save Changes and Sync, Restore Default Settings, this wallet, Logout"> |
-| Config: the Preprod servers and the addresses | Config: the network, the start date, the scan, the padding | Config: Save Changes and Sync and Restore Default Settings on two rows; this wallet, Logout |
+| <img src="docs/app/13-config.png" width="230" alt="Config: the UmbraDB server and the Midnight Node RPC, each with Test"> | <img src="docs/app/14-config-sync.png" width="230" alt="Config: the network, the start date, the scan, the padding"> | <img src="docs/app/15-config-wallet.png" width="230" alt="Config: Save Changes and Sync, Restore Default Settings, this wallet, Logout"> |
+| Config: the UmbraDB server and the Midnight Node RPC, each with Test | Config: the network, the start date, the scan, the padding | Config: Save Changes and Sync and Restore Default Settings on two rows; this wallet, Logout |
 | <img src="docs/app/16-receive.png" width="230" alt="Receive: the addresses with Copy"> | <img src="docs/app/17-send-form.png" width="230" alt="Send: the form refusing more than can be sent"> | <img src="docs/app/18-send-review.png" width="230" alt="Send: the review, its coin and change, Send now disabled"> |
 | Receive: the addresses with Copy | Send: the form refusing more than can be sent | Send: the review, its coin and change, Send now disabled |
 | <img src="docs/app/19-second-launch.png" width="230" alt="The second launch's incremental sync in Details"> | <img src="docs/app/20-following-status.png" width="230" alt="Wallet B following: the status, a following sync"> | <img src="docs/app/21-websocket-card.png" width="230" alt="The WebSocket card: connected, a sync every 5 blocks"> |
@@ -811,8 +815,8 @@ them.
 | Back from the background: a sync, then the socket | The banner of a coin seen and not fetched, due in 3 blocks (the fixture wallet's made-up following) |  |
 | <img src="docs/app/27-details-first-sync-metal.png" width="230" alt="Details: a first sync scanned on Metal, 544 ms, the scan 71 ms"> | <img src="docs/app/28-details-scan-metal.png" width="230" alt="Details: the last scan on Metal, its kernels compiled at the first launch and checked"> | <img src="docs/app/29-details-scan-measured.png" width="230" alt="Details: the scan measured on Metal and on the CPU's threads, the same matches"> |
 | Details: a first sync scanned on Metal, 544 ms, the scan 71 ms | Details: the last scan on Metal, its kernels compiled at the first launch and checked | Details: the scan measured on Metal and on the CPU's threads, the same matches |
-| <img src="docs/app/30-config-scan.png" width="230" alt="Config: the scan of the commitments file, Metal or the CPU"> | <img src="docs/app/31-config-preprod-servers.png" width="230" alt="Config: the Preprod servers, Public chosen; the Tests of the public server and node pass"> | <img src="docs/app/32-details-first-sync-public.png" width="230" alt="Details: the first sync from the public server, 7.60 s, 24 requests"> |
-| Config: the scan of the commitments file, Metal or the CPU | Config: the Preprod servers, Public chosen; the Tests of the public server and node pass | Details: the first sync from the public server, 7.60 s, 24 requests |
+| <img src="docs/app/30-config-scan.png" width="230" alt="Config: the scan of the commitments file, Metal or the CPU"> | <img src="docs/app/31-config-preprod-servers.png" width="230" alt="Config as it was in task 7.0.6: the Preprod servers, Public chosen; the Tests of the public server and node pass"> | <img src="docs/app/32-details-first-sync-public.png" width="230" alt="Details: the first sync from the public server, 7.60 s, 24 requests"> |
+| Config: the scan of the commitments file, Metal or the CPU | Config as it was in task 7.0.6 (its Preprod servers' choice and proof server were removed in task 7.0.15): Public chosen; the Tests of the public server and node pass | Details: the first sync from the public server, 7.60 s, 24 requests |
 | <img src="docs/app/33-following-public-wss.png" width="230" alt="Details: a following sync from the public server, the WebSocket at wss://"> | <img src="docs/app/34-first-sync-progress.png" width="230" alt="A first sync held at the Dust files: Syncing, the bar at half, Reading the Dust files, step 10 of 18"> | <img src="docs/app/35-first-sync-failed.png" width="230" alt="A first sync whose Dust requests failed: its reason and Try again"> |
 | Details: a following sync from the public server, the WebSocket at `wss://` | A first sync held at the Dust files: "Syncing", the bar at half, the phase under way, step 10 of 18 | A first sync whose Dust requests failed: its reason and Try again |
 | <img src="docs/app/36-logout-confirmation.png" width="230" alt="Logout's confirmation: the key and what was synced are deleted; the words open the wallet again"> | <img src="docs/app/37-details-earlier-syncs.png" width="230" alt="Details: the last 4 earlier syncs and See all 5 syncs"> | <img src="docs/app/38-details-all-syncs.png" width="230" alt="The sheet of every earlier sync"> |
@@ -896,8 +900,9 @@ a process of the Mac, not a phone's):
   expected, its finalized height).
 - Wallet A restored with the defaults synced from `https://preprod-umbradb.zkdojo.com`, and `umbra-sync` from the local
   server right after read the same at the same height: the 28 coins stored equal field by field, and the Wallet
-  screen's balances and counts equal token by token. The same after one tap on This Mac and Save and sync: a first sync
-  from the local server, its 28 coins equal to `umbra-sync`'s and to the public server's.
+  screen's balances and counts equal token by token. The same after Config's This Mac (a button of that time, gone
+  since task 7.0.15) and Save and sync: a first sync from the local server, its 28 coins equal to `umbra-sync`'s and
+  to the public server's.
 
 | | First sync | A following sync (a sync at every height) |
 |---|---|---|
@@ -930,9 +935,9 @@ DEVELOPMENT_TEAM=<team identifier> scripts/run-device.sh
 ```
 
 It passes nothing secret: a wallet's words are pasted or typed on the phone. `SERVER` and `NODE` set the addresses
-Config starts from (the public ones by default), `PROVER` the proof server (none by default). `scripts/run-device.sh
-build-unsigned` builds for a phone with no signing, which shows the project builds for one (that build cannot be
-installed). Config's This Mac (`127.0.0.1`) is the simulator's: a phone cannot reach it.
+Config starts from (the public ones by default). `scripts/run-device.sh build-unsigned` builds for a phone with no
+signing, which shows the project builds for one (that build cannot be installed). This Mac's server at `127.0.0.1` is
+the simulator's: a phone cannot reach it.
 
 `scripts/lan-relay.mjs` stays for a phone that should sync from a server on the Mac instead: it forwards every HTTP
 request and every WebSocket upgrade (the topics' socket of the following) to one target, the server's API, bodies

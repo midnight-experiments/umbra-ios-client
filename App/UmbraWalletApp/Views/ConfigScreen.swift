@@ -1,9 +1,9 @@
-// The Config screen, dark: as the web wallet's Config tab (`configTab` in `src/ui/main.ts`), in its order: the three
-// addresses first, each with Test (the address as typed, saved or not), the UmbraDB server's with the two Preprod servers
-// a tap puts in its field (the public one, the default, and this Mac's); the network and the genesis expected; the
-// start date, the padding of the PIR calls, keeping synced data, the following of new heights and its interval; Save
-// Changes (and Sync, with a wallet open) and Restore Default Settings, each on a row of its own; and for an open wallet,
-// Logout, which deletes its key and everything synced for it after a confirmation that its words open it again.
+// The Config screen, dark: as the web wallet's Config tab (`configTab` in `src/ui/main.ts`), in its order: the addresses
+// first, the UmbraDB server's and the Midnight node's, each with Test (the address as typed, saved or not), the public
+// Preprod servers by default; the network and the genesis expected; the start date, the padding of the PIR calls,
+// keeping synced data, the following of new heights and its interval; Save Changes (and Sync, with a wallet open) and
+// Restore Default Settings, each on a row of its own; and for an open wallet, Logout, which deletes its key and
+// everything synced for it after a confirmation that its words open it again.
 //
 // What is typed is kept while the screen is left, and applied only by Save Changes. The scan of the commitments file is chosen
 // here, as the web wallet's choice between WebGPU and the CPU's threads: Metal (the CPU's cores without it) or the CPU.
@@ -40,44 +40,15 @@ struct ConfigScreen: View {
 
     private var addresses: some View {
         Section {
-            preprodServers
             address(.server, "UmbraDB server (base URL)", text: $model.draft.server,
-                    hint: "The private-sync server the wallet syncs from. On the simulator, 127.0.0.1 is this Mac.")
-            address(.prover, "Proof server (base URL)", text: $model.draft.prover,
-                    hint: "Not used: a transfer's proofs are made on this device (Details, Prover), so only Test reaches this address. A proof "
-                        + "server is given the coins' secret keys, so one must be your own. Empty: none.")
-            address(.node, "Node (WebSocket URL)", text: $model.draft.node,
+                    hint: "The private-sync server the wallet syncs from: the public Preprod server by default. A server of your own is typed here.")
+            address(.node, "Midnight Node RPC", text: $model.draft.node,
                     hint: "Where a transfer is submitted, after the node's verdict and a second reading of the root it states. Empty: no node, "
                         + "and nothing can be sent.")
             MaterialSourceField()
         } header: {
             header("Addresses")
         }
-    }
-
-    /// The Preprod servers, one tap each: the address goes in the UmbraDB server's field (and the network to Preprod);
-    /// Save applies it. The one whose address is in the field is shown chosen; an address typed is neither.
-    private var preprodServers: some View {
-        let chosen = model.draftServerChoice
-        return VStack(alignment: .leading, spacing: 8) {
-            Text("Preprod servers").font(.subheadline.weight(.medium))
-            HStack {
-                ForEach(serverChoices) { choice in
-                    let isChosen = chosen?.key == choice.key
-                    Button { model.pickServer(choice) } label: {
-                        Text(choice.label).frame(maxWidth: .infinity)
-                    }
-                    .modifier(ChoiceStyle(chosen: isChosen))
-                    .disabled(choice.server.isEmpty)
-                    .accessibilityIdentifier("servers-\(choice.key)")
-                    .accessibilityAddTraits(isChosen ? .isSelected : [])
-                }
-            }
-            Text(chosen?.text ?? "The address typed below, neither of the two.")
-                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                .accessibilityIdentifier("servers-text")
-        }
-        .padding(.vertical, 4)
     }
 
     private func address(_ which: UrlKey, _ label: String, text: Binding<String>, hint: String) -> some View {
@@ -251,19 +222,6 @@ struct ConfigScreen: View {
 
     private func header(_ text: String) -> some View {
         Text(text).font(.headline).textCase(nil).foregroundStyle(.primary)
-    }
-}
-
-/// A choice's button: filled when it is the one chosen, outlined otherwise.
-private struct ChoiceStyle: ViewModifier {
-    let chosen: Bool
-
-    func body(content: Content) -> some View {
-        if chosen {
-            content.buttonStyle(.borderedProminent)
-        } else {
-            content.buttonStyle(.bordered)
-        }
     }
 }
 

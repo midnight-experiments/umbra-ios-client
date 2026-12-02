@@ -86,16 +86,17 @@ struct AppConfig: Codable, Equatable {
     var scanner: String
     var persist: Bool
     var follow: Bool
-    /// While following, a sync every this many heights, whatever they brought; 0, the default: none (a sync runs when
-    /// the user asks). A configuration saved before this meaning (0 or 1: every height) reads 0 as none.
-    var every: Int
+    /// The delay, in blocks, between finding something of the wallet's in the files (a topic message, the files' tails)
+    /// and reading it privately in an incremental update; 0, the default, reads it at once. It replaced the setting for a
+    /// sync every N heights, whose saved value is not read.
+    var delay: Int
     /// The proof server a transfer would be proved at, and the node it would be submitted to.
     var prover: String
     var node: String
 
     static var defaults: AppConfig {
         AppConfig(server: infoString("UmbraDefaultServer"), network: "preprod", genesis: preprodGenesis, startDate: "", padding: Padding.pow2.rawValue,
-                  scanner: "metal", persist: true, follow: true, every: 0, prover: infoString("UmbraDefaultProver"), node: infoString("UmbraDefaultNode"))
+                  scanner: "metal", persist: true, follow: true, delay: 0, prover: infoString("UmbraDefaultProver"), node: infoString("UmbraDefaultNode"))
     }
 
     private static let key = "umbra-wallet-config"
@@ -128,6 +129,7 @@ struct AppConfig: Codable, Equatable {
         o.sync.startDate = startSeconds
         o.sync.padding = Padding(rawValue: padding) ?? .pow2
         o.sync.maxCalls = 4
+        o.readDelay = Swift.max(0, delay)
         let p = prover.trimmingCharacters(in: .whitespaces), n = node.trimmingCharacters(in: .whitespaces)
         o.prover = p.isEmpty ? nil : p
         o.node = n.isEmpty ? nil : n

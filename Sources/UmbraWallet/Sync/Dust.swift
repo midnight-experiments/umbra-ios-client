@@ -85,6 +85,8 @@ public struct DustCandidate: Codable, Hashable, Sendable {
     public let index: Int
     /// Syncs whose read did not settle it.
     public var tries: Int
+    /// The height it was found at, as `ShieldedCandidate.foundHeight`.
+    public var foundHeight: Int? = nil
 }
 
 /// What the Dust half holds besides its files.
@@ -242,6 +244,10 @@ public final class DustWallet {
     var mapHash = RunningHash()
     var rootsHash = RunningHash()
     var spendsHash = RunningHash()
+    /// The height since which a chain waits for a sync's check (it moved in spend entries the last sync did not walk, or
+    /// its last check left a coin unread): something to read privately, as a candidate. In memory only; a sync that
+    /// passed clears it, and the next update finds a chain still to check again.
+    public internal(set) var toCheckSince: Int?
     private var memoHeld: UpperMemo?
 
     public let storage: Storage
@@ -425,8 +431,27 @@ public final class DustWallet {
         try stateFile.update { $0.dust = stored }
     }
 
+    /// Whether a chain waits for a sync's check: its last check left a coin unread (`waiting`, `not-checkable`), or the
+    /// nullifier of its last coin is the 4 bytes of a spend entry the last sync's walk did not take (it moved, or a chance
+    /// match: either way a sync's walk and call settle it). No request.
+    func chainsToCheck(keys: WalletKeys) throws -> Bool {
+        if state.chains.contains(where: { $0.status != .checked }) { return true }
+        guard let m = state.manifest, let walked = m.names["spends"]?.entries, let owner = keys.dustPublicKey().map({ [UInt8]($0) }),
+              !state.chains.isEmpty else { return false }
+        let parameters = try dustParameters(m)
+        let from = walked - spends.first
+        for chain in state.chains {
+            let derive = LedgerDerivation(owner: owner, keys: keys, generation: try generationInfo(owner: owner, record: [UInt8](chain.record)),
+                                          parameters: parameters)
+            let word = try derive.nullifierWord(chain.last)
+            if spends.index(of: word, from: Swift.max(from, spends.firstAbove(chain.last.mtIndex))) != nil { return true }
+        }
+        return false
+    }
+
     /// Drops everything held in memory: a new chain, or a new ledger era. The next save writes over what is stored.
     func reset() {
+        toCheckSince = nil
         state = DustState()
         map = []
         spendsFile = []
@@ -941,6 +966,7 @@ private func dustSyncOnce(_ ctx: SyncContext, _ wallet: DustWallet) async throws
     }
 
     wallet.state.manifest = manifest
+    wallet.toCheckSince = nil
     try await meter.phase("dust · save") { _ in try wallet.save() }
     return DustSummary(height: manifest.height, blockTime: manifest.blockTime, eraFirstHeight: wallet.state.eraFirstHeight, firstCoins: manifest.names["first-coins"]!.entries!,
                        spends: manifest.names["spends"]!.entries!, leaves: leaves, newCandidates: newCandidates, newChains: newChains, moved: moved,
@@ -1068,7 +1094,7 @@ func scanMap(_ ctx: SyncContext, _ wallet: DustWallet, owner: [UInt8]) async thr
         let matches = try firstCoinMatches(Array(wallet.map[from...]), keys: [owner], first: wallet.state.scanned)
         let known = Set(wallet.state.candidates.map(\.index) + wallet.state.chains.map(\.index))
         let added = matches.filter { !known.contains($0.index) }
-        wallet.state.candidates += added.map { DustCandidate(index: $0.index, tries: 0) }
+        wallet.state.candidates += added.map { DustCandidate(index: $0.index, tries: 0, foundHeight: ctx.meter.serverHeight) }
         let scanned = wallet.mapHeld - wallet.state.scanned
         wallet.state.scanned = wallet.mapHeld
         note("\(scanned) map entries: \(plural(added.count, "candidate"))")

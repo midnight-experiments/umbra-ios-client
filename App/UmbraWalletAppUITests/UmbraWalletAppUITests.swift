@@ -519,15 +519,15 @@ final class UmbraWalletAppUITests: XCTestCase {
         f.typeText(text)
     }
 
-    /// The banner of incoming coins while following with the setting for a sync every 5 heights (the fixture's made-up
-    /// following: 2 heights received since the last sync), and the status while following.
+    /// The banner of incoming coins while following with a delay of 5 blocks before a private read (the fixture's made-up
+    /// following: the coin found 2 heights ago), and the status while following.
     func testPendingBannerWhileFollowing() {
         let app = XCUIApplication()
         app.launchArguments = ["-UmbraUITestReset", "-UmbraUITestFixture", "-UmbraUITestFixtureFollowing"]
         app.launch()
         let when = app.staticTexts["pending-when"]
         XCTAssertTrue(when.waitForExistence(timeout: 20))
-        XCTAssertEqual(when.label, "Seen on the chain by this device's scan; a sync confirms it and reads its amount; the next sync runs in 3 blocks.")
+        XCTAssertEqual(when.label, "Seen on the chain by this device's scan; an update reads its amount privately in 3 blocks, or Sync now at once.")
         XCTAssertEqual(app.staticTexts["pending-what"].label, "1 incoming coin")
         let status = app.buttons["sync-status"]
         XCTAssertTrue(status.label.hasPrefix("Height 3,652,802"), status.label)

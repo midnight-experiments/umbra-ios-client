@@ -144,7 +144,9 @@ public final class ModuleClient: @unchecked Sendable {
         var attempt = 0
         while true {
             do {
-                return (try await transport.send(HTTPRequest(method: method, url: url, headers: headers, body: body)), started)
+                let response = try await transport.send(HTTPRequest(method: method, url: url, headers: headers, body: body))
+                if let height = response.headers["x-umbra-height"].flatMap({ Int($0) }) { meter.saw(height: height) }
+                return (response, started)
             } catch let error as URLError where error.code != .cancelled {
                 // A connection the server closed while it sat idle fails the first request sent on it: sent again, twice
                 // at most.

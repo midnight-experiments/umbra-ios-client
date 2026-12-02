@@ -88,6 +88,7 @@ public final class Meter: @unchecked Sendable {
     private let lock = NSLock()
     private var phaseList: [PhaseCost] = []
     private var requestList: [RequestLog] = []
+    private var heightNamed: Int?
     private let now: () -> Double
 
     public init(now: @escaping () -> Double = monotonicMilliseconds) {
@@ -99,6 +100,15 @@ public final class Meter: @unchecked Sendable {
 
     /// Every request sent so far, in the order they ended.
     public var requests: [RequestLog] { lock.withLock { requestList } }
+
+    /// The highest height an answer named in its `X-Umbra-Height` header (the server's height when it answered); nil
+    /// before any did. What a candidate found in the bytes of these answers is found at.
+    public var serverHeight: Int? { lock.withLock { heightNamed } }
+
+    /// An answer named the server's height.
+    public func saw(height: Int) {
+        lock.withLock { heightNamed = Swift.max(heightNamed ?? height, height) }
+    }
 
     /// Runs `body` as phase `name`; requests the task and its child tasks make meanwhile are counted to it. Phases of
     /// other tasks may run at the same time, each counting its own. Phases do not nest: a phase started inside another

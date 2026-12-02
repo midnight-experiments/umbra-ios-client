@@ -6,8 +6,8 @@
 // test vectors, not a secret), so its addresses are real addresses of that phrase; everything else (positions,
 // commitments, values, heights, requests) is invented, and no request is sent. It does not follow new heights: no
 // socket is opened for it. Launched with `-UmbraUITestFixtureFollowing` too, it shows a made-up following instead (a
-// socket's record connected with a sync every 5 heights, 2 of them received since the last, and one coin seen and not
-// fetched), for the pending banner's "in N blocks" and the status while following.
+// socket's record connected, a delay of 5 blocks before a private read, and one coin found 2 heights ago and waiting
+// for it), for the incoming banner's "in N blocks" and the status while following.
 
 #if DEBUG
 import Foundation
@@ -150,16 +150,16 @@ final class FixtureWallet: OpenWallet {
             held: [("shielded: commitments file", synced ? 2_739_528 : 0), ("dust: spend file", synced ? 1_974_647 : 0)],
             padding: options.sync.padding.rawValue)
         guard following, synced else {
-            return WalletState(view: view, reports: reports, lastFull: lastFull, lastIncremental: lastIncremental, lastFileCheck: nil, synced: synced,
+            return WalletState(view: view, reports: reports, lastFull: lastFull, lastIncremental: lastIncremental, lastUpdate: nil, synced: synced,
                                scanner: "cpu (fixture)", scanSetup: nil, scanMeasurements: measurements, version: version)
         }
-        return WalletState(view: followingView(view), reports: reports, lastFull: lastFull, lastIncremental: lastIncremental, lastFileCheck: nil,
+        return WalletState(view: followingView(view), reports: reports, lastFull: lastFull, lastIncremental: lastIncremental, lastUpdate: nil,
                            synced: synced,
                            scanner: "cpu (fixture)", scanSetup: nil, scanMeasurements: measurements, version: version)
     }
 
-    /// The view with a made-up following: connected, a sync every 5 heights, 2 heights received since the last, and one
-    /// coin seen in a height's entries and not fetched yet.
+    /// The view with a made-up following: connected, a delay of 5 blocks, and one coin found in a height's entries 2
+    /// heights ago, read privately in 3 blocks.
     private func followingView(_ v: WalletView) -> WalletView {
         let at = isoString(milliseconds: currentMilliseconds())
         func message(_ topic: String, _ height: Int, _ entries: [(String, Int)], _ outcome: SocketOutcome) -> SocketMessageView {
@@ -178,14 +178,13 @@ final class FixtureWallet: OpenWallet {
             ]),
         ]
         let socket = SocketView(url: "ws://127.0.0.1:10540", state: .connected, since: at, topics: ["mod-shielded.generations", "mod-dust.generations"],
-                                frames: 2, bytes: 907, gaps: 0, shieldedHeight: h + 2, dustHeight: h + 2, inStep: true, tailReads: 0, steps: 0,
-                                everyHeights: 5, sinceSync: 2, log: log,
+                                frames: 2, bytes: 907, gaps: 0, shieldedHeight: h + 2, dustHeight: h + 2, inStep: true, tailReads: 0, steps: 0, log: log,
                                 lastFrame: "{\"type\":\"height\",\"height\":\"\(h + 3)\",\"messages\":[…]} (made up)")
         return WalletView(walletId: v.walletId, server: v.server, network: v.network, addresses: v.addresses, genesis: v.genesis, shieldedHeight: v.shieldedHeight,
                           shieldedBlockTime: v.shieldedBlockTime, entries: v.entries + 3, coins: v.coins, balances: v.balances, pending: 1, dust: v.dust,
                           parameters: v.parameters, prover: v.prover, node: v.node, feeReady: v.feeReady, tables: v.tables, held: v.held, padding: v.padding,
                           following: FollowingStatus(connected: true, inStep: true, shieldedHeight: h + 2, dustHeight: h + 2, frames: 2, gaps: 0),
-                          socket: socket)
+                          socket: socket, readDelay: 5, readIn: 3)
     }
 
     func syncNow(progress: (@Sendable ([PhaseCost]) -> Void)?) async -> SyncReport {
@@ -199,7 +198,7 @@ final class FixtureWallet: OpenWallet {
     }
 
     /// Nothing is read: the fixture sends no request.
-    func readTails() async {}
+    func updateFiles() async {}
 
     func readSpends() async -> SyncReport {
         let r = report

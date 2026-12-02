@@ -33,6 +33,10 @@ public struct ShieldedCandidate: Codable, Hashable, Sendable {
     public let entry: Data
     /// Syncs whose read did not settle it.
     public var tries: Int
+    /// The height it was found at (a topic message's, or the server's when the range reads that brought it answered):
+    /// the wallet's delay before reading it privately counts from there. Nil when not known (an earlier build's store, or
+    /// a server that names no height): it is due at once.
+    public var foundHeight: Int? = nil
 }
 
 /// Where a coin was spent, once read from the nullifier table; `notSpent` when two clean reads at different heights found
@@ -639,7 +643,7 @@ func scanNew(_ ctx: SyncContext, _ wallet: ShieldedWallet) async throws -> Int {
             // a point the ledger accepts: in the prime-order subgroup, not the identity.
             if try RustLibrary.scan(Data(entry), keys).count != 1 { continue }
             if try RustLibrary.pads(Array(entry[0..<commitmentPointBytes]), keys) == nil { continue }
-            candidates.append(ShieldedCandidate(position: wallet.state.scanned + hit, entry: Data(entry), tries: 0))
+            candidates.append(ShieldedCandidate(position: wallet.state.scanned + hit, entry: Data(entry), tries: 0, foundHeight: ctx.meter.serverHeight))
         }
         let count = entries.count / commitmentEntryBytes
         wallet.state.scanned += count

@@ -2,7 +2,7 @@
 // (`socketCard`, `frameRows` and `framesSheet` in `src/ui/main.ts`). The card is a section that starts folded, its
 // header the socket's state (`FoldingSection`); inside, the socket's state and since when, its address and
 // topics, the heights received, the characters received in all, the heights the files are at, whether they are in step,
-// the gaps, the tail reads and the manifests read to put the files in step, the setting's syncs; the last 4 frames, newest first, each folded with its messages' outcomes and their entries' sizes; a
+// the gaps, the updates made while it was down and to put the files in step, the delay before a private read; the last 4 frames, newest first, each folded with its messages' outcomes and their entries' sizes; a
 // button that opens all of them; the last frame as received. Stop WebSocket closes it; Resync syncs what is missing by
 // byte ranges, then opens it again. Everything here is public data, the same for every wallet.
 
@@ -15,6 +15,8 @@ let framesShown = 4
 struct SocketCard: View {
     @EnvironmentObject var model: AppModel
     let socket: SocketView?
+    /// The delay, in blocks, before what is found is read privately.
+    let readDelay: Int
 
     private var state: SocketState { socket?.state ?? .stopped }
 
@@ -43,9 +45,10 @@ struct SocketCard: View {
         if state == .stopped {
             return "Stopped: no new height reaches the wallet. Resync reads what is missing from the files by byte ranges, then opens the WebSocket again."
         }
-        return "In step, each new height's public entries arrive here, are appended to the files held and scanned, and the wallet sends nothing. "
-            + "Out of step (a gap, a reconnect), one manifest brings the files to its counts; while the socket is down, the files' tails are read and "
-            + "scanned about every 10 seconds. The PIR calls run with a sync, when you ask."
+        return "In step, each new height's public entries arrive here, are appended to the files held and scanned, and the wallet sends nothing "
+            + "unless they hold something of its own. Out of step (a gap, a reconnect), an update reads the files' tails and one manifest brings them "
+            + "to its counts; while the socket is down, an update reads the tails about every 10 seconds. What is found is read privately after the "
+            + "delay set in Config."
     }
 
     var body: some View {
@@ -66,15 +69,8 @@ struct SocketCard: View {
                 Pair(name: "Files", value: k.inStep ? "in step: the next height applies" : "out of step: read by their tails, or put in step by a manifest",
                      valueID: "socket-files")
                 Pair(name: "Gaps", value: int(k.gaps), valueID: "socket-gaps")
-                Pair(name: "Tail reads, manifests to put in step", value: "\(int(k.tailReads)), \(int(k.steps))", valueID: "socket-checks")
-                if k.state != .stopped {
-                    if k.everyHeights == 0 {
-                        Pair(name: "Syncs", value: "when you ask", valueID: "socket-schedule")
-                    } else {
-                        Pair(name: "A sync every \(k.everyHeights == 1 ? "block" : "\(int(k.everyHeights)) blocks")",
-                             value: "next in \(plural(Swift.max(0, k.everyHeights - k.sinceSync), "block"))", valueID: "socket-schedule")
-                    }
-                }
+                Pair(name: "Updates while down, to get in step", value: "\(int(k.tailReads)), \(int(k.steps))", valueID: "socket-checks")
+                Pair(name: "Reading what is found", value: readDelay == 0 ? "at once" : "after \(plural(readDelay, "block"))", valueID: "socket-schedule")
             }
             Text(note).font(.footnote).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             if state == .stopped {
@@ -153,7 +149,7 @@ struct FrameRow: View {
             ForEach(Array(cells.enumerated()), id: \.offset) { _, cell in Pair(name: cell.0, value: cell.1) }
             if frame.messages.isEmpty {
                 Text(frame.type == "subscribed"
-                     ? "The server took the subscription. A height that follows the files' applies; files out of step are put in step by one manifest."
+                     ? "The server took the subscription. A height that follows the files' applies; after a reconnect an update puts the files in step."
                      : "A frame with no topic message.")
                     .font(.footnote).foregroundStyle(.secondary)
             }

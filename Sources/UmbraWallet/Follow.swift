@@ -3,24 +3,32 @@
 // syncs, and the socket's record. Ported from the class `Follow` of the web wallet's `src/wallet.ts` and its socket's
 // record (`SocketView`, the last 50 frames).
 //
-// A message applies only when its height follows the height the files are at (`Wallet.filesAt`): its bytes are appended
-// to the files held (shielded: the commitments and nullifier files; Dust: the first-coins map, the change log's entries
-// of the wallet's own records, the spend entries) and compared with the wallet's keys on the device: a new output of the
-// wallet's is a candidate, shown as incoming; a spend of one of its coins shows at once. The wallet sends nothing for it.
-// A message at or below that height is already held; one past the next is a gap, and the files are out of step. While
-// the files are out of step or the socket is down, the wallet does not wait for a sync: with the socket up, one
-// manifest per module out of step puts the files in step (`Wallet.step`: the files brought to exactly its counts, no
-// mask, no call), again every 10 seconds until it does; with the socket down, the files' tails are read and scanned
-// about every 10 seconds (`Wallet.watch`), and files that gained entries are at no known height. In step with the
-// socket up, the wallet sends nothing at all. A sync, which reads the manifests and the masks and makes the PIR calls,
-// runs on its user's request only; the one schedule is a setting, off by default: a sync every `everyHeights` heights
-// (0: none), whatever they brought. The files a message grew are saved within 30 seconds, with the state.
+// Every incremental update runs the wallet's one path (`Wallet.update`, specification FR-012 and FR-013): the files'
+// missing bytes, the scan for the wallet's own entries, and the private read of what it found (the manifest, the masks
+// that changed, the calls: what a sync sends) once the wallet's delay (`Wallet.readDelay`, in blocks, 0 by default) has
+// passed since it was found. The bytes come three ways:
+//
+// - A topic message whose height follows the height the files are at (`Wallet.filesAt`): its bytes are appended to the
+//   files held (shielded: the commitments and nullifier files; Dust: the first-coins map, the change log's entries of
+//   the wallet's own records, the spend entries) and compared with the wallet's keys on the device: a new output of the
+//   wallet's is a candidate, shown as incoming; a spend of one of its coins shows at once. Nothing is sent, unless
+//   something found is due for its private read.
+// - A missed height (a message past the next one, an unreadable frame, the WebSocket connected again) with the socket
+//   up: the files by their tails, the scan, and one manifest a module out of step with the files brought to exactly its
+//   counts (no mask, no call, unless something found is due), again every 10 seconds until they are in step.
+// - The socket down: the files by their tails and the scan about every 10 seconds; files that gained entries are at no
+//   known height.
+//
+// In step with the socket up and nothing due, the wallet sends nothing at all. A message at or below the files' height
+// is already held. The files a message grew are saved within 30 seconds, with the state. The delay is counted from the
+// height a thing was found at, against the latest height the wallet knows (`Wallet.heightSeen`: the topic's frames, and
+// the `X-Umbra-Height` of the answers to its range reads).
 //
 // Where the web wallet runs everything on one thread, here the wallet is not an actor: a `Follow` and its wallet are
 // driven from one context, their owner's actor (the app's `WalletModel`, or a test's), one call at a time. `run` reads
-// the socket's events and its clock's ticks on the caller's actor, and tells the owner what is due: a sync (the
-// setting), or the work of the follower (`work`: the step or the tail reads). The owner runs both in its line of
-// requests and tells the follower of every sync: `syncStarted` before it, `synced` after it, passed or not. While the
+// the socket's events and its clock's ticks on the caller's actor, and tells the owner when the follower's work is due
+// (`work`: an update). The owner runs it in its line of requests and tells the follower of every sync its user asked
+// for: `syncStarted` before it, `synced` after it, passed or not. While the
 // wallet works (a sync, the follower's work, the other operations that suspend: `holdFrames`, `releaseFrames`), the
 // messages that arrive wait and are taken after it by the same rule, as the web wallet's. Applying a message never
 // copies the files held: they are appended to in place.
@@ -104,21 +112,16 @@ public struct SocketView: Sendable {
     public let dustHeight: Int?
     /// Whether the files are at a known height that the topic's next message follows: then the wallet sends nothing.
     public let inStep: Bool
-    /// Tail reads made while the socket was down, and manifests read to put the files in step while it was up.
+    /// Updates made while the socket was down (the files' tails), and to put the files in step while it was up.
     public let tailReads: Int
     public let steps: Int
-    /// The setting: a sync every `everyHeights` frames (0: none, the default), `sinceSync` of them received since the
-    /// last one.
-    public let everyHeights: Int
-    public let sinceSync: Int
     /// The last frames, oldest first.
     public let log: [SocketFrameView]
     /// The last frame as received, cut after 2,000 characters.
     public let lastFrame: String
 
     public init(url: String, state: SocketState, since: String, topics: [String], frames: Int, bytes: Int, gaps: Int, shieldedHeight: Int?,
-                dustHeight: Int?, inStep: Bool, tailReads: Int, steps: Int, everyHeights: Int, sinceSync: Int, log: [SocketFrameView],
-                lastFrame: String) {
+                dustHeight: Int?, inStep: Bool, tailReads: Int, steps: Int, log: [SocketFrameView], lastFrame: String) {
         self.url = url
         self.state = state
         self.since = since
@@ -131,8 +134,6 @@ public struct SocketView: Sendable {
         self.inStep = inStep
         self.tailReads = tailReads
         self.steps = steps
-        self.everyHeights = everyHeights
-        self.sinceSync = sinceSync
         self.log = log
         self.lastFrame = lastFrame
     }
@@ -191,15 +192,6 @@ enum ReadFrame {
 /// How many frames the socket's log keeps.
 public let socketLogFrames = 50
 
-/// What the follower asks its owner to run, in the owner's line of requests.
-public enum FollowDue: Sendable, Equatable {
-    /// A sync: the setting for a sync every N heights is on, and N heights came.
-    case sync
-    /// The follower's work (`Follow.work`): one manifest per module out of step with the socket up, or the files' tails
-    /// with the socket down.
-    case work
-}
-
 /// What the follower's loop reads: a socket's event (of the socket it opened as the number given), its clock's tick,
 /// the time to open another socket.
 private enum LoopEvent: Sendable {
@@ -218,14 +210,12 @@ public final class Follow {
     public static let saveAfterSeconds: Double = 30
 
     let wallet: Wallet
-    /// The setting: a sync every this many heights, whatever they brought; 0 (the default): none, a sync runs on its
-    /// user's request only.
-    public let everyHeights: Int
     public private(set) var stopped = false
     private var connected = false
+    /// Subscriptions taken: a later one is the WebSocket connected again, a missed height.
+    private var subscriptions = 0
     private var frames = 0
     private var gaps = 0
-    private var sinceSync = 0
     private var tailReads = 0
     private var steps = 0
     private var url = ""
@@ -254,9 +244,8 @@ public final class Follow {
     /// Seconds on a monotonic clock.
     var clock: () -> Double = { monotonicMilliseconds() / 1000 }
 
-    init(wallet: Wallet, everyHeights: Int) {
+    init(wallet: Wallet) {
         self.wallet = wallet
-        self.everyHeights = Swift.max(0, everyHeights)
         url = address
     }
 
@@ -284,7 +273,6 @@ public final class Follow {
     /// of step with the socket up.
     public func synced() {
         holding = false
-        sinceSync = 0
         workAsked = false
         drain()
         schedule(soon: true)
@@ -303,25 +291,23 @@ public final class Follow {
         schedule(soon: !inStep)
     }
 
-    /// The follower's work, which the owner runs in its line of requests when told `.work`: with the socket up and the
-    /// files out of step, one manifest per module out of step and the files brought to exactly its counts, no mask and
-    /// no call (`Wallet.step`); with the socket down, the files' tails and the scan (`Wallet.watch`), after which files
-    /// that gained entries are at no known height. Nothing when a sync ran since it was asked for (a sync schedules it
-    /// again), or once in step with the socket up.
+    /// The follower's work, which the owner runs in its line of requests when told: an update (`Wallet.update`). In step
+    /// with the socket up, only the private read of what a message brought, when it is due (the files are current);
+    /// with the socket up and the files out of step, the files' tails, the scan and one manifest a module out of step;
+    /// with the socket down, the files' tails and the scan. Each with the private read when it is due. Nothing when a sync
+    /// ran since it was asked for (it schedules the work again).
     public func work() async {
         guard workAsked, !stopped else { return }
         workAsked = false
         holding = true
-        if connected {
-            if !inStep {
-                steps += 1
-                await wallet.step(shielded: wallet.filesAt.shielded == nil, dust: wallet.dust != nil && wallet.filesAt.dust == nil)
-            }
+        if connected && inStep {
+            if wallet.privateReadDue() { await wallet.update(readFiles: false, getInStep: false) }
+        } else if connected {
+            steps += 1
+            await wallet.update(readFiles: true, getInStep: true)
         } else {
             tailReads += 1
-            let gained = await wallet.watch()
-            if gained.shielded > 0 { wallet.filesAt.shielded = nil }
-            if gained.dust > 0 { wallet.filesAt.dust = nil }
+            await wallet.update(readFiles: true, getInStep: false)
         }
         holding = false
         drain()
@@ -338,7 +324,10 @@ public final class Follow {
             applied = applied || outcome == .applied
             setOutcome(outcome, serial: w.serial, index: w.index)
         }
-        if applied { saveSoon() }
+        if applied {
+            saveSoon()
+            wallet.noteChainsToCheck()
+        }
     }
 
     private func setOutcome(_ outcome: SocketOutcome, serial: Int, index: Int) {
@@ -346,15 +335,17 @@ public final class Follow {
         log[i].frame.messages[index].outcome = outcome
     }
 
-    /// The next step or tail read: none while the socket is up and the files in step; at once (`soon`) for files out of
-    /// step with the socket up; else in about `tailReadSeconds`. A time already set is kept: a socket that fails to open
-    /// again every few seconds does not put the tail reads off.
+    /// The next update: none while the socket is up, the files in step and nothing due for its private read; at once
+    /// (`soon`) for files out of step with the socket up, and when a private read is due with the socket up; else in about
+    /// `tailReadSeconds`. A time already set is kept: a socket that fails to open again every few seconds does not put the
+    /// tail reads off.
     func schedule(soon: Bool = false) {
-        if stopped || (connected && inStep) {
+        let readDue = wallet.privateReadDue()
+        if stopped || (connected && inStep && !readDue) {
             dueAt = nil
             return
         }
-        let now = soon && connected
+        let now = connected && (soon || readDue)
         if dueAt != nil && !now { return }
         dueAt = clock() + (now ? 0 : tailReadSeconds)
     }
@@ -366,13 +357,13 @@ public final class Follow {
 
     /// At each tick of the loop: asks the owner for the follower's work when it is due, and saves the files the messages
     /// grew when that is due and the wallet does not work. Returns whether anything changed.
-    func tick(_ due: (FollowDue) -> Void) -> Bool {
+    func tick(_ due: () -> Void) -> Bool {
         let now = clock()
         var changed = false
         if !workAsked, let at = dueAt, now >= at {
             dueAt = nil
             workAsked = true
-            due(.work)
+            due()
             changed = true
         }
         if let at = saveAt, now >= at, !holding {
@@ -386,8 +377,7 @@ public final class Follow {
 
     public var socketView: SocketView {
         SocketView(url: url, state: state, since: since, topics: topics, frames: frames, bytes: bytes, gaps: gaps, shieldedHeight: wallet.filesAt.shielded,
-                   dustHeight: wallet.filesAt.dust, inStep: inStep, tailReads: tailReads, steps: steps, everyHeights: everyHeights,
-                   sinceSync: sinceSync, log: log.map(\.frame), lastFrame: lastFrame)
+                   dustHeight: wallet.filesAt.dust, inStep: inStep, tailReads: tailReads, steps: steps, log: log.map(\.frame), lastFrame: lastFrame)
     }
 
     public var status: FollowingStatus {
@@ -424,8 +414,9 @@ public final class Follow {
         return "{\"type\":\"subscribe\",\"topics\":[\(topics.map { "\"\($0)\"" }.joined(separator: ","))]}"
     }
 
-    /// A frame received. Returns whether a sync is due: every `everyHeights` heights when that setting is on, never
-    /// otherwise. The owner starts it, or lets it join the sync that runs.
+    /// A frame received. Returns whether the private read of what was found is due after it (the follower's work is then
+    /// asked for at once, with the socket up).
+    @discardableResult
     public func received(_ raw: String) -> Bool {
         let now = isoNow()
         switch Follow.read(raw, wallet: wallet) {
@@ -441,9 +432,12 @@ public final class Follow {
                 connected = true
                 setState(.connected)
                 _ = record(SocketFrameView(at: now, type: type, bytes: raw.utf16.count, height: nil, messages: []), raw)
-                // In step, the next message applies and nothing is sent; out of step, one manifest puts the files in step.
+                // The WebSocket connected again: a missed height, whatever the files held (nothing is replayed). The first
+                // subscription of files in step: the next message applies, and nothing is sent.
+                if subscriptions > 0 { wallet.filesAt = (nil, nil) }
+                subscriptions += 1
                 schedule(soon: true)
-                return false
+                return wallet.privateReadDue()
             }
             if type != "height" {
                 _ = record(SocketFrameView(at: now, type: type, bytes: raw.utf16.count, height: nil, messages: []), raw)
@@ -467,16 +461,14 @@ public final class Follow {
                 records.append(view)
             }
             _ = record(SocketFrameView(at: now, type: type, bytes: raw.utf16.count, height: records.first?.height, messages: records), raw)
-            if applied { saveSoon() }
-            if wasInStep && !inStep { schedule(soon: true) }
-            // The setting, off by default: a sync every `everyHeights` heights, whatever the messages brought.
-            guard everyHeights > 0 else { return false }
-            sinceSync += 1
-            if sinceSync >= everyHeights {
-                sinceSync = 0
-                return true
+            if applied {
+                saveSoon()
+                wallet.noteChainsToCheck()
             }
-            return false
+            // Out of step, or something found due for its private read: the follower's work at once.
+            let due = wallet.privateReadDue()
+            if (wasInStep && !inStep) || due { schedule(soon: true) }
+            return due
         }
     }
 
@@ -506,11 +498,11 @@ public final class Follow {
     }
 
     /// Opens the socket and follows until `stop`: reads its events and its clock's ticks on the caller's actor, sends the
-    /// subscription when the socket opens, opens another `reconnectSeconds` after it closes, and tells the owner what is
-    /// due (`due`: a sync with the setting on, the follower's work); `changed` after each event that changed what it shows.
-    /// `tailReadSeconds` is the interval of the tail reads (tests shorten it).
+    /// subscription when the socket opens, opens another `reconnectSeconds` after it closes, and tells the owner when the
+    /// follower's work is due (`due`); `changed` after each event that changed what it shows. `tailReadSeconds` is the
+    /// interval of the tail reads (tests shorten it).
     public func run(open: (URL) -> TopicSocket = { URLSessionTopicSocket(url: $0) }, reconnectSeconds: Double = Follow.reconnectSeconds,
-                    tailReadSeconds: Double = Follow.tailReadSeconds, due: (FollowDue) -> Void, changed: () -> Void,
+                    tailReadSeconds: Double = Follow.tailReadSeconds, due: () -> Void, changed: () -> Void,
                     isolation: isolated (any Actor)? = #isolation) async {
         self.tailReadSeconds = tailReadSeconds
         var made: AsyncStream<LoopEvent>.Continuation?
@@ -561,7 +553,7 @@ public final class Follow {
                 case .opened:
                     socket?.send(opened())
                 case let .message(raw):
-                    if received(raw) { due(.sync) }
+                    received(raw)
                 case .closed:
                     if !closed() { break loop }
                     let wait = UInt64(reconnectSeconds * 1_000_000_000)
@@ -639,6 +631,7 @@ public final class Follow {
 
     private func applyShielded(_ value: GenerationsMessage) -> SocketOutcome {
         let w = wallet.shielded
+        wallet.see(value.height)
         if let placed = place(true, value.height) { return placed }
         let commitments = value.added("commitments") ?? []
         let nullifiers = value.added("nullifiers") ?? []
@@ -654,7 +647,7 @@ public final class Follow {
                     let start = Int(hit) * commitmentEntryBytes
                     let entry = Array(commitments[start..<(start + commitmentEntryBytes)])
                     if try RustLibrary.pads(Array(entry[0..<commitmentPointBytes]), wallet.keys) != nil {
-                        candidates.append(ShieldedCandidate(position: first + Int(hit), entry: Data(entry), tries: 0))
+                        candidates.append(ShieldedCandidate(position: first + Int(hit), entry: Data(entry), tries: 0, foundHeight: value.height))
                     }
                 }
             }
@@ -688,6 +681,7 @@ public final class Follow {
     private func applyDust(_ message: TopicMessage) -> SocketOutcome {
         guard let w = wallet.dust, let ownerKey = wallet.keys.dustPublicKey() else { return .notATopicOfThisWallet }
         let value = message.value
+        wallet.see(value.height)
         if let placed = place(false, value.height) { return placed }
         // The height's spends, as chunks of the file's format holding them alone; each names its first entry, so entries
         // held already (a read of the file past the files' height) are skipped, and an entry past the next one is a gap.
@@ -708,7 +702,7 @@ public final class Follow {
         var records: [(chain: Int, record: Data)] = []
         do {
             if !map.isEmpty && w.state.scanned == w.mapHeld {
-                candidates = try firstCoinMatches(map, keys: [owner], first: w.mapHeld).map { DustCandidate(index: $0.index, tries: 0) }
+                candidates = try firstCoinMatches(map, keys: [owner], first: w.mapHeld).map { DustCandidate(index: $0.index, tries: 0, foundHeight: value.height) }
             }
             if !changes.isEmpty && w.state.changesHeld != nil {
                 for change in try firstCoinChangesOf(changes, indexes: Set(w.state.chains.map(\.index))) {

@@ -24,14 +24,7 @@ final class FollowLiveTests: XCTestCase {
             self.follow = follow
         }
         func run() async {
-            await follow.run(due: { due in
-                Task {
-                    switch due {
-                    case .sync: await self.sync()
-                    case .work: await self.work()
-                    }
-                }
-            }, changed: {})
+            await follow.run(due: { Task { await self.work() } }, changed: {})
         }
         func sync() async {
             while busy { try? await Task.sleep(nanoseconds: 50_000_000) }
@@ -60,7 +53,7 @@ final class FollowLiveTests: XCTestCase {
         let wallet = try Wallet.open(server: server, secret: followPhrase, storage: MemoryStorage())
         let first = await wallet.sync()
         XCTAssertNil(first.error)
-        let follow = wallet.follow(everyHeights: 0)
+        let follow = wallet.follow()
         let owner = LiveOwner(wallet, follow)
         let loop = Task { await owner.run() }
         let started = Date()
@@ -84,7 +77,7 @@ final class FollowLiveTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(applied, 3, "three heights applied within two minutes")
         XCTAssertEqual(view.log.first?.type, "subscribed")
         XCTAssertTrue(syncs.isEmpty, "no sync while following")
-        XCTAssertTrue(between.allSatisfy { $0.kind == "in step" && $0.totals.calls == 0 && $0.error == nil }, "only steps, no call")
+        XCTAssertTrue(between.allSatisfy { $0.kind == "update" && $0.totals.calls == 0 && $0.error == nil }, "only updates that found nothing: no call")
         XCTAssertFalse(between.flatMap(\.requests).contains { $0.path.contains("/masks/") || $0.path.contains("/query/") })
         // The files as the messages left them: the next sync reads from their counts and checks them against the etag.
         let after = await wallet.sync()

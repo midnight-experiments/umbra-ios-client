@@ -21,7 +21,7 @@ final class FollowTests: XCTestCase {
 
     private func wallet(height: Int = 100) throws -> (Wallet, Follow) {
         let wallet = try Wallet.open(server: followServer, secret: followPhrase, storage: MemoryStorage())
-        let follow = wallet.follow(everyHeights: 0)
+        let follow = wallet.follow()
         wallet.filesAt = (height, height)
         return (wallet, follow)
     }
@@ -95,7 +95,7 @@ final class FollowTests: XCTestCase {
         XCTAssertEqual(view.socket?.frames, 1)
         XCTAssertEqual(view.json["socket"]?["state"]?.string, "stopped")
         XCTAssertEqual(view.json["following"], .null)
-        let again = wallet.follow(everyHeights: 0)
+        let again = wallet.follow()
         XCTAssertEqual(try wallet.view().socket?.frames, 0)
         XCTAssertEqual(try wallet.view().socket?.state, .connecting)
         XCTAssertEqual(again.socketView.url, "ws://127.0.0.1:10540")
@@ -127,7 +127,6 @@ final class FollowTests: XCTestCase {
         let follow: Follow
         var sockets: [StandInSocket] = []
         var addresses: [String] = []
-        var dues = 0
         var works = 0
         var changes = 0
         init(_ follow: Follow) { self.follow = follow }
@@ -137,9 +136,7 @@ final class FollowTests: XCTestCase {
                 let socket = StandInSocket()
                 self.sockets.append(socket)
                 return socket
-            }, reconnectSeconds: reconnectSeconds, due: { due in
-                if due == .sync { self.dues += 1 } else { self.works += 1 }
-            }, changed: { self.changes += 1 })
+            }, reconnectSeconds: reconnectSeconds, due: { self.works += 1 }, changed: { self.changes += 1 })
         }
         func socket(_ i: Int) -> StandInSocket? { i < sockets.count ? sockets[i] : nil }
         func sent(_ i: Int) -> [String] { sockets[i].sent }
@@ -157,7 +154,7 @@ final class FollowTests: XCTestCase {
 
     func testTheLoopSubscribesFollowsReconnectsAndStops() async throws {
         let wallet = try Wallet.open(server: followServer, secret: followPhrase, storage: MemoryStorage())
-        let follow = wallet.follow(everyHeights: 2)
+        let follow = wallet.follow()
         wallet.filesAt = (100, 100)
         let owner = Owner(follow)
         XCTAssertEqual(Follow.reconnectSeconds, 3)
@@ -173,13 +170,9 @@ final class FollowTests: XCTestCase {
         XCTAssertEqual(subscription, [#"{"type":"subscribe","topics":["mod-shielded.generations","mod-dust.generations"]}"#])
         first.feed.yield(.message(#"{"type":"subscribed","topics":["mod-shielded.generations","mod-dust.generations"],"height":"100"}"#))
         try await until("the subscription taken") { await owner.view().state == .connected }
-        var dues = await owner.dues
-        XCTAssertEqual(dues, 0, "no sync when the subscription is taken")
         first.feed.yield(.message(frame(101)))
         first.feed.yield(.message(frame(102)))
         try await until("two heights") { await owner.view().frames == 2 }
-        dues = await owner.dues
-        XCTAssertEqual(dues, 1, "with the setting on, a sync every 2 heights")
         let held = await owner.view().shieldedHeight
         XCTAssertEqual(held, 102)
         // The server closes it: another opens after the delay, and the heights held stay.
@@ -194,7 +187,7 @@ final class FollowTests: XCTestCase {
         second.feed.yield(.opened)
         try await until("subscribed again") { await owner.sent(1).count == 1 }
         let works = await owner.works
-        XCTAssertEqual(works, 0, "no tail read within its 10 seconds, no step in step")
+        XCTAssertEqual(works, 0, "in step and nothing found: no update; the socket's first subscription is no missed height")
         // Stop: the socket closes, the loop ends, no other opens.
         await owner.stop()
         await loop.value

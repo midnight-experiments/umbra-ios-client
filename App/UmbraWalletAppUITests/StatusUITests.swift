@@ -1,6 +1,6 @@
 // The status's popover (plan 00067, task 7.0.12; plan 00072, task 6.9), as UI tests on the simulator: its eight rows read
-// against the fixture wallet (Last sync, KB up, KB down, WebSocket enabled, Files, Files' last height, Incoming, Last file
-// check), Incremental Sync, Full Sync (a full sync, and
+// against the fixture wallet (Last sync, KB up, KB down, WebSocket enabled, Files, Files' last height, Incoming, Last
+// update), Incremental Sync, Full Sync (a full sync, and
 // the wallet still open) and Details; the popover at the largest accessibility text size, every row and button inside
 // the screen; through the stand-in, during a sync held at its first request (both sync buttons disabled, the step under
 // way in the first row) and with a problem (every Dust request closed: its message), on the Wallet, Details and Config
@@ -16,7 +16,7 @@ extension UmbraWalletAppUITests {
     static let largestText = "UICTContentSizeCategoryAccessibilityXXXL"
 
     /// A row's value in the status's popover: `status-last-sync`, `status-up`, `status-down`, `status-socket`,
-    /// `status-files`, `status-height`, `status-incoming`, `status-file-check`.
+    /// `status-files`, `status-height`, `status-incoming`, `status-update`.
     func statusValue(_ app: XCUIApplication, _ id: String) -> String {
         el(app, id).value as? String ?? ""
     }
@@ -55,7 +55,7 @@ extension UmbraWalletAppUITests {
         XCTAssertTrue(screen.contains(list.frame), "the popover inside the screen \(what): \(list.frame)")
         XCTAssertLessThanOrEqual(list.frame.width, 350, "the popover's width \(what)")
         var rows: [String] = []
-        for id in ["status-last-sync", "status-up", "status-down", "status-socket", "status-files", "status-height", "status-incoming", "status-file-check",
+        for id in ["status-last-sync", "status-up", "status-down", "status-socket", "status-files", "status-height", "status-incoming", "status-update",
                    "sync-incremental", "sync-full", "status-details"] {
             let e = el(app, id)
             // Short drags that put the element's top near the list's top (a swipe moves it past a row this tall).
@@ -86,7 +86,7 @@ extension UmbraWalletAppUITests {
         XCTAssertEqual(statusValue(app, "status-files"), "Read by syncs only")
         XCTAssertEqual(statusValue(app, "status-height"), "3,652,800")
         XCTAssertEqual(statusValue(app, "status-incoming"), "None")
-        XCTAssertEqual(statusValue(app, "status-file-check"), "None yet")
+        XCTAssertEqual(statusValue(app, "status-update"), "None yet")
         XCTAssertTrue(app.staticTexts["Deletes what is synced on this device, keeps the key, and reads everything again"].exists)
         XCTAssertTrue(app.buttons["sync-incremental"].isEnabled)
         XCTAssertTrue(app.buttons["sync-full"].isEnabled)

@@ -44,7 +44,7 @@ struct WalletScreen: View {
     private func walletSections(_ s: WalletState) -> some View {
         let v = s.view
         let row = Color.white.opacity(0.1)
-        if let banner = PendingBanner(coins: v.pending, dust: v.dust?.pending ?? 0, socket: v.socket) {
+        if let banner = PendingBanner(coins: v.pending, dust: v.dust?.pending ?? 0, readIn: v.readIn) {
             banner.listRowBackground(Color.white.opacity(0.16))
         }
         if !model.newWords.isEmpty {
@@ -258,32 +258,29 @@ struct WelcomeSections: View {
 }
 
 /// The banner of incoming coins: the scan of a height's entries (a topic's message, or the files' tails) found an output
-/// of this wallet's, or a sync left one unread. Its record, the amount with it, comes only with a sync's PIR call, which
-/// runs when the user asks (this banner's Sync now among the ways): the scan finding something never starts one, so the
-/// server cannot tell from a call's timing that a block held something of the wallet's. With the setting for a sync every
-/// N heights on, it says when the next one runs.
+/// of this wallet's, or a sync left one unread. Its record, the amount with it, comes with the private read of an update,
+/// after the delay set in Config (0: at once), or with a sync the user asks for (this banner's Sync now).
 struct PendingBanner: View {
     @EnvironmentObject var model: AppModel
     let coins: Int
     let dust: Int
-    /// With the setting for a sync every N heights on, while following: in how many heights the next sync runs.
+    /// Blocks left before the private read; nil when not known.
     let left: Int?
 
     /// Nil when no coin is incoming.
-    init?(coins: Int, dust: Int, socket: SocketView?) {
+    init?(coins: Int, dust: Int, readIn: Int?) {
         if coins + dust == 0 { return nil }
         self.coins = coins
         self.dust = dust
-        if let socket, socket.state != .stopped, socket.everyHeights > 0 {
-            left = Swift.max(0, socket.everyHeights - socket.sinceSync)
-        } else {
-            left = nil
-        }
+        left = readIn
     }
 
+    /// When its amount comes.
     private var when: String {
-        guard let left else { return "" }
-        return left <= 1 ? "; the next sync runs at the next block" : "; the next sync runs in \(plural(left, "block"))"
+        let its = coins + dust == 1 ? "its amount" : "their amounts"
+        guard let left else { return "Sync now reads \(its)." }
+        if left == 0 { return "the next update reads \(its) privately, or Sync now." }
+        return "an update reads \(its) privately in \(plural(left, "block")), or Sync now at once."
     }
 
     var body: some View {
@@ -293,7 +290,7 @@ struct PendingBanner: View {
                     .joined(separator: " and ")
                 Text(what).font(.headline)
                     .accessibilityIdentifier("pending-what")
-                Text("Seen on the chain by this device's scan; a sync confirms \(coins + dust == 1 ? "it and reads its amount" : "them and reads their amounts")\(when).")
+                Text("Seen on the chain by this device's scan; \(when)")
                     .font(.footnote)
                     .accessibilityIdentifier("pending-when")
                 Button(model.running ? "Syncing…" : "Sync now") { Task { await model.sync() } }

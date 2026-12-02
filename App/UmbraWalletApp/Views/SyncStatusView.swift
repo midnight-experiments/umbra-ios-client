@@ -2,7 +2,8 @@
 // in a popover, a list of rows a finger can read: Last sync (when it ended and how long it took, or the steps under way),
 // KB up, KB down, WebSocket enabled, Files (in step with the WebSocket, put in step, read by their tails, or as the last
 // sync left them), Files' last height, Incoming (the coins the scan found that a sync has not confirmed yet) and Last
-// file check (the last read of the files alone: when, its requests, what it brought down); a problem's message; then
+// update (the last incremental update, apart from the syncs: when, its requests and calls, what it brought down); a
+// problem's message; then
 // Incremental Sync, Full Sync (which drops what was synced, keeps the key and reads everything again) and Details, each a
 // row wide. It scrolls when a large text size makes it taller than the screen. Ported from `syncStatus` of the web
 // wallet's page, whose details show under the pointer.
@@ -185,7 +186,7 @@ struct SyncStatusView: View {
                 Divider()
                 StatusRow(name: "Incoming", value: incomingText(v), id: "status-incoming")
                 Divider()
-                StatusRow(name: "Last file check", value: fileCheckText(state.lastFileCheck), id: "status-file-check")
+                StatusRow(name: "Last update", value: updateText(state.lastUpdate), id: "status-update")
             }
             if !model.error.isEmpty { Message(text: model.error, place: "status") }
             VStack(alignment: .leading, spacing: 12) {
@@ -255,12 +256,14 @@ private func incomingText(_ v: WalletView) -> String {
     return [coins > 0 ? plural(coins, "coin") : "", dust > 0 ? plural(dust, "Dust coin") : ""].filter { !$0.isEmpty }.joined(separator: ", ")
 }
 
-/// The last read of the files alone: when it ended, its requests and what it brought down; its error when it failed.
-private func fileCheckText(_ r: SyncReport?) -> String {
+/// The last incremental update: when it ended, its requests (its PIR calls when it read privately) and what it brought
+/// down; "failed" when it failed.
+private func updateText(_ r: SyncReport?) -> String {
     guard let r else { return "None yet" }
     let joined = "\u{00A0}"
     let ended = (try? millisecondsOf(iso: r.startedAt)).map { isoString(milliseconds: $0 + Int64((r.wallMs ?? r.totals.ms).rounded())) } ?? r.startedAt
-    let what = r.error == nil ? "\(plural(r.totals.requests, "request")), \(kilobytes(r.totals.bytesDown))\(joined)KB down" : "failed"
+    let calls = r.totals.calls > 0 ? " (\(plural(r.totals.calls, "call")))" : ""
+    let what = r.error == nil ? "\(plural(r.totals.requests, "request"))\(calls), \(kilobytes(r.totals.bytesDown))\(joined)KB down" : "failed"
     return "\(clockOf(ended))\(joined)UTC, \(what)"
 }
 

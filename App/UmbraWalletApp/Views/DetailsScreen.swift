@@ -5,9 +5,8 @@
 // was dropped) and the last incremental sync, each phase by phase with its log and every request the server received, or
 // "None yet"; the wallet keeps both apart from its 60 reports and saves them with its data, so they show at a launch
 // before any sync ends. A sync that runs shows its phases in the section of its kind, under the header of the last
-// one. Under them the last file check: the last read of the files alone, between syncs (the tails read while the
-// WebSocket is down or on a return, or a manifest that put the files in step), its requests beside a sync's, held in
-// memory only. Then the WebSocket's card (`SocketCard.swift`); the sizes of the tables and of what is held on the device; the
+// one. Under them the last incremental update, its requests beside a sync's, held in memory only: the files' new bytes and
+// the scan, and the private read of what it found once the delay passed. Then the WebSocket's card (`SocketCard.swift`); the sizes of the tables and of what is held on the device; the
 // scan (which ran last, how the Metal scan was prepared or why it is not used) and its measurement; the ledger
 // parameters of the last sync; and the earlier syncs, the read of where coins were spent among them: the last 4, and a
 // sheet of all of them (`SyncsSheet`). The transfers sent come with sending (phase 8 of the plan).
@@ -27,8 +26,8 @@ struct DetailsScreen: View {
             if let s = model.state {
                 syncSection(s, full: true)
                 syncSection(s, full: false)
-                fileCheckSection(s)
-                SocketCard(socket: s.view.socket)
+                updateSection(s)
+                SocketCard(socket: s.view.socket, readDelay: s.view.readDelay)
                 sizes(s)
                 scan(s)
                 if let p = s.view.parameters { parameters(p) }
@@ -90,14 +89,14 @@ struct DetailsScreen: View {
         }
     }
 
-    /// The last read of the files alone: its kind, time and duration in the header ("None yet" inside), then its phases,
-    /// log and requests, and its totals under it.
+    /// The last incremental update: its time and duration in the header, whether it read privately ("None yet" inside),
+    /// then its phases, log and requests, and its totals under it.
     @ViewBuilder
-    private func fileCheckSection(_ s: WalletState) -> some View {
-        let report = s.lastFileCheck
-        FoldingSection(key: "last-file-check") {
+    private func updateSection(_ s: WalletState) -> some View {
+        let report = s.lastUpdate
+        FoldingSection(key: "last-update") {
             VStack(alignment: .leading, spacing: 2) {
-                Text(report.map { "Last file check, \(ms($0.wallMs ?? $0.totals.ms))" } ?? "Last file check")
+                Text(report.map { "Last update, \(ms($0.wallMs ?? $0.totals.ms))" } ?? "Last update")
                 if let report {
                     Text("\(reportKind(report)), \(clockOf(report.startedAt)) UTC").font(.subheadline.monospacedDigit()).foregroundStyle(.secondary)
                     if let error = report.error { Text("failed: \(error)").font(.subheadline).foregroundStyle(Brand.danger) }
@@ -105,28 +104,29 @@ struct DetailsScreen: View {
             }
         } content: {
             if let report {
-                Text(report.kind == "in step"
-                     ? "The WebSocket was up and the files out of step: one manifest, and the files brought to exactly its counts. No mask, no call."
-                     : "The files' tails, by ranges from the bytes held, and the scan of what they brought. No manifest, no mask, no call.")
+                Text(report.totals.calls > 0
+                     ? "The files' new bytes, the scan, then the private read of what it found once the delay passed: what a sync sends."
+                     : "The files' new bytes and the scan (and one manifest when the files had to get back in step): nothing found to read privately, "
+                        + "no mask, no call.")
                     .font(.footnote).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                PhaseRows(phases: report.phases, totals: report.totals, key: "phase:file-check")
+                PhaseRows(phases: report.phases, totals: report.totals, key: "phase:update")
                 if !report.log.isEmpty {
                     Text(report.log.joined(separator: "\n")).font(.footnote).fixedSize(horizontal: false, vertical: true)
                 }
-                Fold(key: "requests:file-check") {
+                Fold(key: "requests:update") {
                     Text("The \(plural(report.requests.count, "request")) the server received").font(.callout)
                 } content: {
                     ForEach(Array(report.requests.enumerated()), id: \.offset) { _, q in requestRow(q) }
                 }
-                .accessibilityIdentifier("requests-file-check")
+                .accessibilityIdentifier("requests-update")
             } else {
-                Text("None yet").foregroundStyle(.secondary).accessibilityIdentifier("none-file-check")
+                Text("None yet").foregroundStyle(.secondary).accessibilityIdentifier("none-update")
             }
         } footer: {
             if let report {
-                Text("\(plural(report.totals.requests, "request")): \(bytes(report.totals.bytesUp)) up, \(bytes(report.totals.bytesDown)) down, no PIR "
-                    + "call. Between syncs the files are kept current by the WebSocket; while it is down they are read by their tails about every "
-                    + "10 seconds, and files out of step are put in step by one manifest.")
+                Text("\(plural(report.totals.requests, "request")): \(bytes(report.totals.bytesUp)) up, \(bytes(report.totals.bytesDown)) down, of which "
+                    + "\(plural(report.totals.calls, "PIR call")). An update runs on a return after a minute away, after a height the WebSocket "
+                    + "missed, about every 10 seconds while it is down, and after a topic message that held something of this wallet's.")
             }
         }
     }
@@ -236,8 +236,8 @@ func isSpendRead(_ r: SyncReport) -> Bool {
     r.phases.contains { $0.phase.hasPrefix("history") }
 }
 
-/// Whether a report is a sync proper, full or incremental: not the read of where coins were spent, not the files' tails
-/// read alone (`tail reads`) or put in step (`in step`).
+/// Whether a report is a sync proper, full or incremental: not the read of where coins were spent, not an incremental
+/// update (`update`).
 func isSyncProper(_ r: SyncReport) -> Bool {
     (r.kind == "first" || r.kind == "incremental") && !isSpendRead(r)
 }
@@ -247,14 +247,12 @@ func isIncrementalSync(_ r: SyncReport) -> Bool {
     r.kind == "incremental" && !isSpendRead(r)
 }
 
-/// What a report is of: a sync of its kind, the read of where coins were spent, the files' tails, or files put in step.
+/// What a report is of: a sync of its kind, the read of where coins were spent, or an incremental update (one that read
+/// privately named so).
 func reportKind(_ r: SyncReport) -> String {
     if isSpendRead(r) { return "read of where coins were spent" }
-    switch r.kind {
-    case "tail reads": return "tail reads"
-    case "in step": return "files put in step"
-    default: return "\(r.kind) sync"
-    }
+    if r.kind == "update" { return r.totals.calls > 0 ? "update, read privately" : "update" }
+    return "\(r.kind) sync"
 }
 
 /// A report's summary: the scan, and what each half found.
@@ -271,11 +269,11 @@ func reportSummary(_ r: SyncReport) -> String {
 }
 
 /// The reports of the 60 that Details does not show at its top (the last full sync, the last incremental one, the last
-/// file check), newest first, each with its place among the 60.
+/// update), newest first, each with its place among the 60.
 func earlierReports(_ s: WalletState) -> [(index: Int, report: SyncReport)] {
     let full = s.reports.lastIndex { $0.kind == "first" }
     let incremental = s.reports.lastIndex(where: isIncrementalSync)
-    let check = s.reports.lastIndex { $0.kind == "tail reads" || $0.kind == "in step" }
+    let check = s.reports.lastIndex { $0.kind == "update" }
     return s.reports.enumerated().filter { $0.offset != full && $0.offset != incremental && $0.offset != check }.reversed().map { ($0.offset, $0.element) }
 }
 

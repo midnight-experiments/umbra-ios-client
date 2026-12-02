@@ -1,8 +1,9 @@
 // The checks phases 5 and 6 of plan 00067 left open (task 7.0.1), as UI tests on the simulator: Save Changes and Sync
 // with a wallet open, each padding policy, keeping synced data off, the start date, Restore Default Settings, the Copy
 // buttons, Read where coins
-// were spent, a wallet opened from a Zswap seed, the files' tails on a return after a minute (plan 00072, task 6.7: no
-// manifest, mask or call), the background entered in the middle of a sync, and a sync that fails while following.
+// were spent, a wallet opened from a Zswap seed, the incremental update on a return after a minute (plan 00072: with
+// nothing found, no manifest, mask or call), the background entered in the middle of a sync, and a sync that fails while
+// following.
 //
 // They run through the stand-in server (`scripts/stand-in-server.mjs --control`, started by `scripts/ui-test.sh`), whose
 // control routes mark its log, hold a request or close every request of a module while a test runs. No test wallet's
@@ -105,10 +106,12 @@ extension UmbraWalletAppUITests {
         wait(for: [expectation(for: NSPredicate(format: "value == %@", on ? "1" : "0"), evaluatedWith: s)], timeout: 5)
     }
 
-    /// Chooses a padding policy in Config's picker.
+    /// Chooses a padding policy in Config's picker, scrolled to the middle of the screen first (at the foot of the list
+    /// a tap reaches the tab bar's glass instead).
     func choosePadding(_ app: XCUIApplication, _ name: String) {
         let picker = app.buttons["padding-picker"]
         bring(app, picker)
+        centre(app, picker)
         picker.tap()
         let item = app.buttons[name]
         XCTAssertTrue(item.waitForExistence(timeout: 5), "the menu's \(name)")
@@ -263,12 +266,12 @@ extension UmbraWalletAppUITests {
         server.clearText()
         server.tap()
         server.typeText("http://127.0.0.1:1\n")
-        // The interval first: its stepper is disabled once following is off.
+        // The delay before a private read: 2 blocks.
         let stepper = app.steppers.firstMatch
         bring(app, stepper)
         stepper.buttons.element(boundBy: 1).tap()
         stepper.buttons.element(boundBy: 1).tap()
-        XCTAssertTrue(labelled(app, "A sync every 2 heights").waitForExistence(timeout: 5))
+        XCTAssertTrue(labelled(app, "Read what is found after 2 blocks").waitForExistence(timeout: 5))
         choosePadding(app, "full")
         setSwitch(app, "persist-switch", false)
         setSwitch(app, "follow-switch", false)
@@ -304,7 +307,7 @@ extension UmbraWalletAppUITests {
             XCTAssertEqual(a.switches["persist-switch"].value as? String, "1")
             XCTAssertEqual(a.switches["follow-switch"].value as? String, "1")
             XCTAssertEqual(a.switches["start-date-switch"].value as? String, "0")
-            XCTAssertTrue(labelled(a, "No sync on a schedule (0)").exists)
+            XCTAssertTrue(labelled(a, "Read what is found at once (0)").exists)
             XCTAssertTrue(a.staticTexts[Self.paddings[3].text].exists, "pow2")
         }
         checkDefaults(again)
@@ -445,9 +448,10 @@ extension UmbraWalletAppUITests {
 
     // MARK: - the background and the return
 
-    /// Not following: back within a minute, nothing read; back after more than a minute, the files' tails and the scan,
-    /// with no manifest, mask or call (every request a file's), and no sync: Details' last file check is of tail reads.
-    func testTailReadsOnReturnAfterAMinute() throws {
+    /// Not following: back within a minute, nothing read; back after more than a minute, an incremental update: the
+    /// files' tails and the scan, and as the public phrase's scan finds nothing, no manifest, mask or call (every request a
+    /// file's), and no sync: Details' last update is of the return.
+    func testUpdateOnReturnAfterAMinute() throws {
         let app = launch(fixture: false)
         try configureStandIn(app, persist: true, follow: false)
         restore(app, Self.publicPhrase)
@@ -465,13 +469,13 @@ extension UmbraWalletAppUITests {
         app.activate()
         XCTAssertTrue(poll(60) { files() > filesBefore }, "the files' tails on the return")
         Thread.sleep(forTimeInterval: 5)
-        XCTAssertEqual(received("/") - all, files() - filesBefore, "every request on the return a file's: no manifest, mask or call")
+        XCTAssertEqual(received("/") - all, files() - filesBefore, "nothing found: every request on the return a file's, no manifest, mask or call")
         tab(app, "Details")
         let header = syncHeader(app, full: false)
         XCTAssertEqual(header.label, "Last incremental sync", "no sync on the return")
-        let check = app.sectionHeader("last-file-check")
-        app.revealSection("last-file-check")
-        XCTAssertTrue(check.label.contains("tail reads, "), check.label)
+        let check = app.sectionHeader("last-update")
+        app.revealSection("last-update")
+        XCTAssertTrue(check.label.contains("update, "), check.label)
         record("return.txt", "after 70 s\t\(files() - filesBefore) file requests, \(received("/") - all) in all\t\(check.label)")
     }
 

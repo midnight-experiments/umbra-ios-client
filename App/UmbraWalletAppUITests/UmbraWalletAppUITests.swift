@@ -61,7 +61,7 @@ final class UmbraWalletAppUITests: XCTestCase {
     }
 
     /// Restore's field for the words in either state: a secure text field while they are hidden (at each opening of the
-    /// screen; its value is dots), the text view while the eye (`words-eye`) shows them.
+    /// screen; its value is dots), the text editor while the eye (`words-eye`) shows them.
     func wordsField(_ app: XCUIApplication) -> XCUIElement {
         el(app, "mnemonic-field")
     }
@@ -635,7 +635,18 @@ final class UmbraWalletAppUITests: XCTestCase {
         bring(app, app.buttons["send-now"])
         XCTAssertFalse(app.buttons["send-now"].isEnabled)
 
-        // A token whose coin waits for a sync: nothing of it can be sent now.
+        // A comma typed, as a phone's decimal pad gives in many regions: it shows as a dot and is the decimal separator.
+        app.buttons["send-back"].tap()
+        type(app, "send-amount", "1,5")
+        XCTAssertEqual(field(app, "send-amount").value as? String, "1.5")
+        review.tap()
+        XCTAssertTrue(el(app, "review-coins").waitForExistence(timeout: 5))
+        XCTAssertTrue(el(app, "review-amount").label.contains("1.5"), el(app, "review-amount").label)
+        XCTAssertTrue(el(app, "review-change").label.contains("11"), el(app, "review-change").label)
+
+        // A token whose coin waits for a sync: nothing of it can be sent now. Back to the form lies below the review's
+        // first rows: brought into view before it is tapped.
+        bring(app, app.buttons["send-back"])
         app.buttons["send-back"].tap()
         app.buttons["send-token"].tap()
         let eth = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'twETH'")).firstMatch

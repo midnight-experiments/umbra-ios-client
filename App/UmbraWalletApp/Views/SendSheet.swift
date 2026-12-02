@@ -106,7 +106,8 @@ struct SendSheet: View {
                 }
                 Section {
                     HStack {
-                        TextField("0", text: $model.send.amount)
+                        // The decimal pad shows the region's separator, a comma in many: it is written as a dot.
+                        TextField("0", text: Binding(get: { model.send.amount }, set: { model.send.amount = amountTyped($0) }))
                             .keyboardType(.decimalPad)
                             .font(.title3.monospacedDigit())
                             .accessibilityIdentifier("send-amount")

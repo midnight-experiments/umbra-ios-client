@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// Licensed under the Apache License, Version 2.0 only (see NOTICE): the repository's MIT option does not cover this file.
 // The date map: `file/date-map` of a sync module, so a wallet that knows its date downloads each file from that date on
 // instead of from the start. Ported from UmbraDB's `src/private-sync/tables/files/date-map.ts` (the reader, and the
 // writer the server runs, which the vectors are written with).

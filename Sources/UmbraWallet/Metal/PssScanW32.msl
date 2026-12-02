@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// Licensed under the Apache License, Version 2.0 only (see NOTICE): the repository's MIT option does not cover this file.
 // Copied from midnight-experiments/ios-shielded-umbra-sync, `ios/metal/generated/PssScanW32.metal` at commit dcaf0d3
 // (dcaf0d304ebf0bcc910dff541f14b4345c663324; unchanged since ae9e30d): the scan's kernels over a field of 8 limbs of 32
 // bits. It is generated there by `ios/metal/gen-metal.ts` from code that repository does not hold, so the generated file

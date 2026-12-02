@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// Licensed under the Apache License, Version 2.0 only (see NOTICE): the repository's MIT option does not cover this file.
 // The formats of `mod-shielded`'s files and records that a wallet and the server both read: pure functions of bytes.
 // Ported from UmbraDB's `src/private-sync/tables/shielded.ts`, and the nullifier entry and record of `derive.ts`.
 //

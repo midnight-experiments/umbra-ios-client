@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// Licensed under the Apache License, Version 2.0 only (see NOTICE): the repository's MIT option does not cover this file.
 // The `etag` of a public file: what the manifest names for the file and the file route sends as `ETag`. It hashes the
 // file's identity with its content hash (the SHA-256 of its bytes), so a wallet holding the file from its first byte
 // computes it again over its own copy, and a copy of another chain, another ledger era, another module or another file

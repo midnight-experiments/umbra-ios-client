@@ -635,6 +635,15 @@ final class UmbraWalletAppUITests: XCTestCase {
         bring(app, app.buttons["send-now"])
         XCTAssertFalse(app.buttons["send-now"].isEnabled)
 
+        // A comma typed, as a phone's decimal pad gives in many regions: it shows as a dot and is the decimal separator.
+        app.buttons["send-back"].tap()
+        type(app, "send-amount", "1,5")
+        XCTAssertEqual(field(app, "send-amount").value as? String, "1.5")
+        review.tap()
+        XCTAssertTrue(el(app, "review-coins").waitForExistence(timeout: 5))
+        XCTAssertTrue(el(app, "review-amount").label.contains("1.5"), el(app, "review-amount").label)
+        XCTAssertTrue(el(app, "review-change").label.contains("11"), el(app, "review-change").label)
+
         // A token whose coin waits for a sync: nothing of it can be sent now.
         app.buttons["send-back"].tap()
         app.buttons["send-token"].tap()

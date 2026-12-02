@@ -558,8 +558,8 @@ this Mac's server and the node `wss://preprod-rpc.zkdojo.com`:
   it now"), Submit 18.84 s to "finalized in block 3,672,993" (4.6 s to the block). Hash
   `3c735564630cad92729737a12bd3343d1a070f876bc84b4e4cb0c16ee823269f`.
 - The fee, 385,524,859,401,903 specks (0.3855 DUST) from Dust chain 1052, equals the drafts of the same transfer by
-  `umbra-sync` and by the web wallet at height 3,672,939. The app writes it as "0.000000 DUST": a fee under 1 DUST loses
-  its digits in the Build step's note and in Transfers sent.
+  `umbra-sync` and by the web wallet at height 3,672,939. The app wrote it as "0.000000 DUST" in the Build step's note
+  and in Transfers sent; a fee under 1 DUST now keeps its digits ("0.385524 DUST", `dustText`).
 - Test wallet B, read with `umbra-sync`: pssUSD 400 to 401, one new coin of 1 at position 76,119. Test wallet A, in the
   app: an update that read privately showed the coin of 100 spent and the change of 99 at position 76,118 (pssUSD
   3,850 to 3,849) and settled Transfers sent ("A sync saw its coins spent").

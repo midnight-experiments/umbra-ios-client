@@ -439,8 +439,7 @@ func transferProofs(_ r: TransferReview) -> Int {
 
 /// Specks as DUST, 6 decimals, as the web wallet's draft note writes them.
 func dust(_ specks: String) -> String {
-    let digits = specks.count > 15 ? String(specks.dropLast(9)) : "0"
-    return String(format: "%.6f", (Double(digits) ?? 0) / 1e6)
+    dustText(specks: specks)
 }
 
 /// A reason without the full stops at its end, to sit inside a sentence.

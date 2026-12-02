@@ -1,7 +1,7 @@
 // The web wallet's `test/dust.test.ts`, case for case, with the Rust library's ledger functions and tree hash in place
 // of the ledger package and the scan kernel; then the Dust vectors that waited for the ledger's functions (task 2.4 of
 // the plan) as far as they hold what the derivations take, and the pieces the Dust sync adds (the walk, the check of
-// the chains, the stored spend entries, the journal a failed sync rolls back, the view's numbers). Needs no server.
+// the chains, the journal a failed sync rolls back, the view's numbers). Needs no server.
 //
 // What the vectors `dust-spends/walk.json` and `dust-commitment-path/check.json` do not hold: the keys of their test
 // wallets (UmbraDB's test chains make them from fixed Dust seeds, `DustSecretKey.fromSeed`, which the Rust library does
@@ -225,22 +225,6 @@ final class DustTests: XCTestCase {
     }
 
     // MARK: - What the Dust sync adds
-
-    /// The spend entries as stored, read back, and the walk's lookups.
-    func testStoresTheSpendEntriesAndFindsEntriesInThem() throws {
-        var spends = SpendColumns(first: 4096)
-        spends.append(prefixes: [7, 9, 7, 0xffff_ffff], declaredTimes: [1_794_000_000, 1_793_999_990, 1_794_000_100, 0], positions: [7, 8, 20, 21],
-                      fees: [5000, Unsigned128(high: 1, low: 1), .max, .zero])
-        let back = try SpendColumns(bytes: spends.bytes)
-        XCTAssertEqual(back, spends)
-        XCTAssertEqual(spends.bytes.count, 16 + spends.heldBytes)
-        XCTAssertEqual([0, 6, 7, 8, 20, 21].map(spends.firstAbove), [0, 0, 1, 2, 3, 4])
-        XCTAssertEqual(spends.index(of: 7, from: 0), 0)
-        XCTAssertEqual(spends.index(of: 7, from: 1), 2)
-        XCTAssertNil(spends.index(of: 7, from: 3))
-        XCTAssertNil(spends.index(of: 9, from: 9))
-        XCTAssertThrowsError(try SpendColumns(bytes: Array(spends.bytes.dropLast())))
-    }
 
     /// A walk deeper than a thread's stack: a chain of 20,000 spends, each matching the coin before.
     func testWalksAChainDeeperThanAThreadsStack() throws {

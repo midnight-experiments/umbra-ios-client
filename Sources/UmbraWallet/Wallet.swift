@@ -465,7 +465,7 @@ public final class Wallet {
         if let d = dust {
             out += [
                 ("dust: first-coins map", d.map.count),
-                ("dust: spend entries", d.spends.heldBytes),
+                ("dust: spend file", d.spendsFile.count),
                 ("dust: group roots of both trees", d.roots.count + d.generationRoots.count),
                 ("dust: masks", d.masks.heldBytes),
             ]

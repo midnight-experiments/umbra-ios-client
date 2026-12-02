@@ -100,6 +100,10 @@ public struct DustState: Sendable {
 
 /// The Dust half's state in the wallet's property list.
 public struct DustStored: Codable, Sendable {
+    /// The layout of what the Dust half stores: 2 keeps `file/spends` as its bytes. A store without it (an earlier
+    /// build's, which kept the spend entries decoded) is dropped when the wallet is opened, and the Dust half read again.
+    static let currentFormat = 2
+    var format: Int?
     var genesis: String
     var eraFirstHeight: Int
     /// The manifest copy's canonical text.
@@ -109,9 +113,13 @@ public struct DustStored: Codable, Sendable {
     var changesHeld: Int?
     var candidates: [DustCandidate]
     var chains: [DustChain]
+    /// The byte of `file/spends` its stored bytes begin at: the start of the chunk holding entry `start[0]`.
+    var spendsFileStart: Int?
 }
 
-/// The spend file's entries held, one column a value, from entry `first`.
+/// The spend file's entries held, one column a value, from entry `first`: decoded from the file's bytes the wallet
+/// keeps (`DustWallet.spendsFile`), at each start and after each read of the file, then the entries the topic's
+/// messages bring, in memory only. Never stored.
 public struct SpendColumns: Hashable, Sendable {
     public var first: Int
     /// Each entry's 4-byte prefix as a little-endian word.
@@ -129,38 +137,28 @@ public struct SpendColumns: Hashable, Sendable {
     /// The bytes the web wallet counts as held: 4 for a prefix, 8 for a time, 8 for a position and 16 for a fee.
     public var heldBytes: Int { count * (4 + 8 + 8 + 16) }
 
-    /// The columns as stored: the first entry and the count (8 bytes each), then each column whole, little-endian.
-    var bytes: [UInt8] {
-        var out: [UInt8] = []
-        out.reserveCapacity(16 + heldBytes)
-        func put<T: FixedWidthInteger>(_ value: T) { withUnsafeBytes(of: value.littleEndian) { out.append(contentsOf: $0) } }
-        put(UInt64(first))
-        put(UInt64(count))
-        for p in prefixes { put(p) }
-        for t in declaredTimes { put(UInt64(t)) }
-        for p in positions { put(UInt64(p)) }
-        for f in fees {
-            put(f.low)
-            put(f.high)
+    /// The entries of decoded chunks appended at the end, the first chunk's first entry being the next one.
+    mutating func append(chunks: [SpendChunk]) throws {
+        for chunk in chunks {
+            if chunk.first != first + count { throw WalletError("a spend chunk begins at entry \(chunk.first), not \(first + count)") }
+            var words: [UInt32] = []
+            words.reserveCapacity(chunk.count)
+            for i in 0..<chunk.count {
+                let at = i * spendPrefixBytes
+                words.append(UInt32(chunk.prefixes[at]) | UInt32(chunk.prefixes[at + 1]) << 8 | UInt32(chunk.prefixes[at + 2]) << 16
+                    | UInt32(chunk.prefixes[at + 3]) << 24)
+            }
+            append(prefixes: words, declaredTimes: chunk.declaredTimes, positions: chunk.positions, fees: chunk.fees)
         }
-        return out
     }
 
-    init(bytes: [UInt8]) throws {
-        guard bytes.count >= 16 else { throw WalletError("the stored spend entries are \(bytes.count) bytes") }
-        first = Int(Bytes.readLittleEndian(bytes, at: 0, count: 8))
-        let n = Int(Bytes.readLittleEndian(bytes, at: 8, count: 8))
-        guard bytes.count == 16 + n * 36 else { throw WalletError("the stored spend entries are \(bytes.count) bytes for \(n) entries") }
-        var at = 16
-        prefixes = (0..<n).map { i in UInt32(Bytes.readLittleEndian(bytes, at: at + 4 * i, count: 4)) }
-        at += 4 * n
-        declaredTimes = (0..<n).map { i in Int(Bytes.readLittleEndian(bytes, at: at + 8 * i, count: 8)) }
-        at += 8 * n
-        positions = (0..<n).map { i in Int(Bytes.readLittleEndian(bytes, at: at + 8 * i, count: 8)) }
-        at += 8 * n
-        fees = (0..<n).map { i in
-            Unsigned128(high: Bytes.readLittleEndian(bytes, at: at + 16 * i + 8, count: 8), low: Bytes.readLittleEndian(bytes, at: at + 16 * i, count: 8))
-        }
+    /// Keeps the first `n` entries.
+    mutating func keep(_ n: Int) {
+        if n >= count { return }
+        prefixes.removeSubrange(n...)
+        declaredTimes.removeSubrange(n...)
+        positions.removeSubrange(n...)
+        fees.removeSubrange(n...)
     }
 
     /// Entries appended at the end.
@@ -182,12 +180,13 @@ public struct SpendColumns: Hashable, Sendable {
         return low
     }
 
-    /// The first entry at or after `from` whose prefix is `word`, or nil.
-    func index(of word: UInt32, from: Int) -> Int? {
-        if from >= prefixes.count { return nil }
+    /// The first entry at or after `from`, and below `upTo` (all entries by default), whose prefix is `word`, or nil.
+    func index(of word: UInt32, from: Int, upTo: Int? = nil) -> Int? {
+        let end = Swift.min(prefixes.count, upTo ?? prefixes.count)
+        if from >= end { return nil }
         return prefixes.withUnsafeBufferPointer { p in
             var i = Swift.max(0, from)
-            while i < p.count {
+            while i < end {
                 if p[i] == word { return i }
                 i += 1
             }
@@ -216,6 +215,16 @@ public final class DustWallet {
     public var state = DustState()
     /// `file/first-coins` from entry `start.firstCoins`.
     public var map: [UInt8] = []
+    /// `file/spends` as read from the server, from the start of the chunk holding entry `start.spends`: what is stored.
+    public internal(set) var spendsFile: [UInt8] = []
+    /// The byte of `file/spends` that `spendsFile` begins at (0 for a wallet that reads the file from its first entry).
+    public internal(set) var spendsFileStart = 0
+    /// The entries `spendsFile` holds.
+    public internal(set) var spendsFileEntries = 0
+    /// Changed at each change of `spendsFile`, so a save writes it only then.
+    private var spendsFileVersion = 0
+    /// The entries held, decoded from `spendsFile` at each start and after each read of the file, then the entries the
+    /// topic's messages brought (in memory only).
     public var spends = SpendColumns()
     /// `file/paths`: the Dust commitment tree's full groups' roots.
     public var roots: [UInt8] = []
@@ -238,7 +247,34 @@ public final class DustWallet {
     }
 
     public var mapHeld: Int { state.start.firstCoins + map.count / firstCoinMapEntryBytes }
+    /// Entries held in memory: of the file read, and of the topic's messages since.
     public var spendsHeld: Int { spends.first + spends.count }
+    /// Entries of the file's bytes held: where the next read of the file goes on from.
+    public var spendsFileHeld: Int { state.start.spends + spendsFileEntries }
+
+    /// Puts the bytes of `file/spends` read from the start of chunk `k` (`from`, a byte of the file) in place of what the
+    /// copy holds from there, and the entries they hold in place of those in memory from chunk `k`'s first entry. The
+    /// chunks are decoded first: bytes that are not whole chunks from `k` change nothing.
+    func replaceSpends(fromChunk k: Int, at from: Int, bytes: [UInt8]) throws {
+        let chunks = try decodeSpendChunks(bytes, chunk: k)
+        let firstEntry = k * spendChunkEntries
+        let local = from - spendsFileStart
+        guard firstEntry >= state.start.spends, local >= 0, local <= spendsFile.count else {
+            throw WalletError("file/spends from chunk \(k) at byte \(from) is not within the wallet's copy")
+        }
+        let entries = firstEntry - state.start.spends + chunks.reduce(0) { $0 + $1.count }
+        if entries < spendsFileEntries {
+            throw WalletError("file/spends holds \(state.start.spends + entries) entries, fewer than the \(spendsFileHeld) of the wallet's copy")
+        }
+        var columns = spends
+        columns.keep(firstEntry - columns.first)
+        try columns.append(chunks: chunks)
+        spendsFile.removeSubrange(local...)
+        spendsFile += bytes
+        spendsFileEntries = entries
+        spendsFileVersion += 1
+        spends = columns
+    }
 
     public var tree: TreeId { TreeId.dustCommitments(genesis: state.genesis, eraFirstHeight: state.eraFirstHeight) }
     public var generationTree: TreeId { TreeId.dustGenerations(genesis: state.genesis, eraFirstHeight: state.eraFirstHeight) }
@@ -254,6 +290,8 @@ public final class DustWallet {
     struct Snapshot {
         let state: DustState
         let map: [UInt8], roots: [UInt8], generationRoots: [UInt8]
+        let spendsFile: [UInt8]
+        let spendsFileStart: Int, spendsFileEntries: Int, spendsFileVersion: Int
         let spends: SpendColumns
         let masks: MaskStore
         let memo: UpperMemo?
@@ -261,7 +299,8 @@ public final class DustWallet {
     }
 
     func snapshot() -> Snapshot {
-        Snapshot(state: state, map: map, roots: roots, generationRoots: generationRoots, spends: spends, masks: masks, memo: memoHeld, written: written)
+        Snapshot(state: state, map: map, roots: roots, generationRoots: generationRoots, spendsFile: spendsFile, spendsFileStart: spendsFileStart,
+                 spendsFileEntries: spendsFileEntries, spendsFileVersion: spendsFileVersion, spends: spends, masks: masks, memo: memoHeld, written: written)
     }
 
     func restore(_ s: Snapshot) {
@@ -269,15 +308,24 @@ public final class DustWallet {
         map = s.map
         roots = s.roots
         generationRoots = s.generationRoots
+        spendsFile = s.spendsFile
+        spendsFileStart = s.spendsFileStart
+        spendsFileEntries = s.spendsFileEntries
+        spendsFileVersion = s.spendsFileVersion
         spends = s.spends
         masks = s.masks
         memoHeld = s.memo
         written = s.written
     }
 
-    /// Reads what an earlier session stored.
+    /// Reads what an earlier session stored, and decodes the spend file's chunks into memory. A store of an earlier
+    /// layout is dropped: the next sync reads the Dust half again.
     func load() throws {
         guard let stored = stateFile.record.dust else { return }
+        if stored.format != DustStored.currentFormat {
+            try forget()
+            return
+        }
         state.genesis = stored.genesis
         state.eraFirstHeight = stored.eraFirstHeight
         state.manifest = try stored.manifest.map { try parseManifest(.dust, $0) }
@@ -287,10 +335,13 @@ public final class DustWallet {
         state.candidates = stored.candidates
         state.chains = stored.chains
         map = [UInt8](try storage.read("\(prefix)/map") ?? Data())
-        spends = try storage.read("\(prefix)/spends").map { try SpendColumns(bytes: [UInt8]($0)) } ?? SpendColumns(first: state.start.spends)
+        spendsFile = [UInt8](try storage.read("\(prefix)/spends-file") ?? Data())
+        spendsFileStart = stored.spendsFileStart ?? 0
+        spends = try spendColumns(file: spendsFile, first: state.start.spends)
+        spendsFileEntries = spends.count
         roots = [UInt8](try storage.read("\(prefix)/roots") ?? Data())
         generationRoots = [UInt8](try storage.read("\(prefix)/generation-roots") ?? Data())
-        written = ["map": signature(map), "spends": spendsSignature, "roots": signature(roots), "generation-roots": Bytes.sha256Hex(generationRoots)]
+        written = ["map": signature(map), "spends-file": spendsSignature, "roots": signature(roots), "generation-roots": Bytes.sha256Hex(generationRoots)]
         masks = [:]
         for key in try storage.keys(prefix: "\(prefix)/masks/") {
             let name = String(key.dropFirst("\(prefix)/masks/".count))
@@ -299,14 +350,14 @@ public final class DustWallet {
     }
 
     private func signature(_ bytes: [UInt8]) -> String { String(bytes.count) }
-    private var spendsSignature: String { "\(spends.first):\(spends.count)" }
+    private var spendsSignature: String { "\(spendsFileVersion)" }
 
     /// Writes the files that changed, every block of masks, then the state. The appended files are compared by length;
     /// the generation roots, which change in place, by their digest.
     func save() throws {
         let files: [(String, String, () -> [UInt8])] = [
             ("map", signature(map), { self.map }),
-            ("spends", spendsSignature, { self.spends.bytes }),
+            ("spends-file", spendsSignature, { self.spendsFile }),
             ("roots", signature(roots), { self.roots }),
             ("generation-roots", Bytes.sha256Hex(generationRoots), { self.generationRoots }),
         ]
@@ -317,9 +368,10 @@ public final class DustWallet {
         let held = Set(masks.keys.map { "\(prefix)/masks/\($0)" })
         for key in try storage.keys(prefix: "\(prefix)/masks/") where !held.contains(key) { try storage.delete(key) }
         for (name, bytes) in masks { try storage.write("\(prefix)/masks/\(name)", Data(bytes)) }
-        let stored = DustStored(genesis: state.genesis, eraFirstHeight: state.eraFirstHeight, manifest: try state.manifest.map { try writeManifest($0) },
-                                start: [state.start.spends, state.start.firstCoins], scanned: state.scanned, changesHeld: state.changesHeld,
-                                candidates: state.candidates, chains: state.chains)
+        let stored = DustStored(format: DustStored.currentFormat, genesis: state.genesis, eraFirstHeight: state.eraFirstHeight,
+                                manifest: try state.manifest.map { try writeManifest($0) }, start: [state.start.spends, state.start.firstCoins],
+                                scanned: state.scanned, changesHeld: state.changesHeld, candidates: state.candidates, chains: state.chains,
+                                spendsFileStart: spendsFileStart)
         try stateFile.update { $0.dust = stored }
     }
 
@@ -327,6 +379,10 @@ public final class DustWallet {
     func reset() {
         state = DustState()
         map = []
+        spendsFile = []
+        spendsFileStart = 0
+        spendsFileEntries = 0
+        spendsFileVersion += 1
         spends = SpendColumns()
         roots = []
         generationRoots = []
@@ -341,6 +397,15 @@ public final class DustWallet {
         for key in try storage.keys(prefix: "\(prefix)/") { try storage.delete(key) }
         try stateFile.update { $0.dust = nil }
     }
+}
+
+/// The entries of `file/spends`'s bytes as a wallet keeps them, from the start of the chunk holding entry `first` (a
+/// multiple of 4,096), decoded into columns.
+public func spendColumns(file: [UInt8], first: Int) throws -> SpendColumns {
+    var columns = SpendColumns(first: first)
+    if file.isEmpty { return columns }
+    try columns.append(chunks: try decodeSpendChunks(file, chunk: first / spendChunkEntries))
+    return columns
 }
 
 // MARK: - The ledger's values of a chain
@@ -448,10 +513,10 @@ final class Reached {
 /// A walk deeper than any real chain of fees is a loop of chance matches: it stops there.
 let walkDepthLimit = 100_000
 
-/// The walk of one chain from `start` through the spend entries held: every entry after a coin's position whose 4 bytes
-/// are the coin's nullifier's opens a branch. No request is made. `searched` is told of each search: the coin, its
+/// The walk of one chain from `start` through the spend entries held (the first `upTo` of them when given): every entry
+/// after a coin's position whose 4 bytes are the coin's nullifier's opens a branch. No request is made. `searched` is told of each search: the coin, its
 /// word, and the first entry looked at.
-func walk(_ spends: SpendColumns, from start: DustCoin, _ derive: DustDerivation,
+func walk(_ spends: SpendColumns, from start: DustCoin, _ derive: DustDerivation, upTo: Int? = nil,
           searched: ((DustCoin, UInt32, Int) -> Void)? = nil) throws -> Reached {
     struct Frame {
         let coin: DustCoin
@@ -469,7 +534,7 @@ func walk(_ spends: SpendColumns, from start: DustCoin, _ derive: DustDerivation
     var stack = [try frame(start, 0)]
     while true {
         let top = stack.count - 1
-        if let i = spends.index(of: stack[top].word, from: stack[top].from) {
+        if let i = spends.index(of: stack[top].word, from: stack[top].from, upTo: upTo) {
             stack[top].from = i + 1
             let successor = try derive.successor(stack[top].coin, declaredTime: spends.declaredTimes[i], fee: spends.fees[i], position: spends.positions[i])
             stack.append(try frame(successor, stack[top].depth + 1))
@@ -586,7 +651,7 @@ private func dustSyncOnce(_ ctx: SyncContext, _ wallet: DustWallet) async throws
 
     // The public files, from the counts held.
     let mapBefore = wallet.mapHeld
-    let spendsBefore = wallet.spendsHeld
+    let spendsBefore = wallet.spendsFileHeld
     var changeRange: [UInt8] = []
     m = try await meter.phase("dust · files") { note in
         let done = try await withCurrentManifest(client, m) { now in
@@ -600,7 +665,10 @@ private func dustSyncOnce(_ ctx: SyncContext, _ wallet: DustWallet) async throws
                 changeRange += try await client.fileRange("first-coins-changes", start: from, end: changes.entries! * firstCoinChangeBytes,
                                                           etag: changes.etag, align: firstCoinChangeBytes)
             }
-            try await readSpends(client, wallet, now)
+            try await readSpends(client, wallet)
+            if wallet.spendsFileHeld < now.names["spends"]!.entries! {
+                throw WalletError("file/spends gave \(wallet.spendsFileHeld) entries where the manifest names \(now.names["spends"]!.entries!)")
+            }
             let full = try now.groupsOf("paths").fullGroups
             wallet.roots += try await client.fileRange("paths", start: wallet.roots.count, end: full * nodeBytes, etag: now.names["paths"]!.etag,
                                                        align: nodeBytes)
@@ -610,7 +678,7 @@ private func dustSyncOnce(_ ctx: SyncContext, _ wallet: DustWallet) async throws
         if wallet.state.start.firstCoins == 0 { checks.append(try etagCheck("first-coins", wallet.map, done.names["first-coins"]!.etag)) }
         checks.append(try etagCheck("paths", wallet.roots, done.names["paths"]!.etag))
         checks.append(try etagCheck("generation-paths", wallet.generationRoots, done.names["generation-paths"]!.etag))
-        note("first coins \(mapBefore) → \(wallet.mapHeld), spends \(spendsBefore) → \(wallet.spendsHeld), change log +\(changeRange.count / firstCoinChangeBytes), "
+        note("first coins \(mapBefore) → \(wallet.mapHeld), spends \(spendsBefore) → \(wallet.spendsFileHeld), change log +\(changeRange.count / firstCoinChangeBytes), "
              + "group roots \(wallet.roots.count / nodeBytes) and \(wallet.generationRoots.count / nodeBytes); etag checked: \(checks.joined(separator: ", "))")
         return done
     }
@@ -663,11 +731,13 @@ private func dustSyncOnce(_ ctx: SyncContext, _ wallet: DustWallet) async throws
         let root: Reached
     }
     var walked: [Walked] = []
+    // The walk takes the spend entries up to the manifest's count: its calls and paths are of that height.
+    let usable = manifest.names["spends"]!.entries! - wallet.spends.first
     try await meter.phase("dust · walk") { note in
         for (i, chain) in wallet.state.chains.enumerated() {
             let derive = LedgerDerivation(owner: owner, keys: keys, generation: try generationInfo(owner: owner, record: [UInt8](chain.record)),
                                           parameters: parameters)
-            walked.append(Walked(chain: i, candidate: nil, record: [UInt8](chain.record), root: try walk(wallet.spends, from: chain.last, derive)))
+            walked.append(Walked(chain: i, candidate: nil, record: [UInt8](chain.record), root: try walk(wallet.spends, from: chain.last, derive, upTo: usable)))
         }
         for (i, candidate) in wallet.state.candidates.enumerated() {
             guard let record = candidateRecords[candidate.index] else { continue }
@@ -681,10 +751,10 @@ private func dustSyncOnce(_ ctx: SyncContext, _ wallet: DustWallet) async throws
                 wallet.state.candidates[i].tries += 1
                 continue
             }
-            walked.append(Walked(chain: nil, candidate: i, record: record, root: try walk(wallet.spends, from: start, derive)))
+            walked.append(Walked(chain: nil, candidate: i, record: record, root: try walk(wallet.spends, from: start, derive, upTo: usable)))
         }
         let reached = walked.reduce(0) { $0 + $1.root.inOrder.count }
-        note("\(plural(walked.count, "chain")) through \(wallet.spends.count) spend entries: \(plural(reached, "coin")) reached, no request")
+        note("\(plural(walked.count, "chain")) through \(Swift.min(usable, wallet.spends.count)) spend entries: \(plural(reached, "coin")) reached, no request")
     }
 
     // One padded call to `paths` settles every coin the walk reached.
@@ -821,35 +891,47 @@ private func etagCheck(_ name: String, _ bytes: [UInt8], _ etag: String) throws 
     return name
 }
 
-/// Brings the spend entries held to the manifest's count: the index's entry of the chunk holding the next entry, then
-/// `file/spends` from that chunk's start to the end, the entries already held skipped.
-private func readSpends(_ client: ModuleClient, _ wallet: DustWallet, _ m: Manifest) async throws {
-    let entries = m.names["spends"]!.entries!
-    let held = wallet.spendsHeld
-    if entries <= held { return }
+/// Reads `file/spends` from the start of the chunk holding the next entry of the copy's bytes (`dust/spend-file.md`): the
+/// index `spends-chunks` from that chunk's entry by tail, then the spend file from where the index says the chunk starts
+/// to its end, by tail, every range after the first naming the first answer's `ETag` (a block rewrites the chunk still
+/// filling). A `412` reads again from the same chunk. The bytes read take the place of the copy's from that chunk on, and
+/// their entries the place of those in memory. Returns the spend file's tail, or nil when the index has no chunk past
+/// the copy (nothing new).
+@discardableResult
+func readSpends(_ client: ModuleClient, _ wallet: DustWallet) async throws -> FileTail? {
+    let held = wallet.spendsFileHeld
     let chunk = held / spendChunkEntries
-    let chunks = (entries + spendChunkEntries - 1) / spendChunkEntries
-    // The index has no etag: its first ⌈entries / 4,096⌉ entries are the manifest's, and a chunk's start never changes.
-    // Only the entry of the chunk read from is needed: a little-endian u64.
-    let index = try await client.fileRange("spends-chunks", start: chunk * spendIndexEntryBytes, end: chunks * spendIndexEntryBytes, etag: nil,
-                                           align: spendIndexEntryBytes)
-    let start = Bytes.readLittleEndian(index, at: 0, count: 8)
-    if start > UInt64(maxSafeInteger) || (chunk == 0) != (start == 0) { throw WalletError("file/spends-chunks gives chunk \(chunk) the start \(start)") }
-    // The file's length is not in the manifest: each range is asked to the end, and a `416` ends the read.
-    let bytes = try await client.fileFrom("spends", start: Int(start), etag: m.names["spends"]!.etag)
-    for c in try decodeSpendChunks(bytes, chunk: chunk) {
-        let skip = Swift.max(0, held - c.first)
-        if skip >= c.count { continue }
-        var words: [UInt32] = []
-        words.reserveCapacity(c.count - skip)
-        for i in skip..<c.count {
-            let at = i * spendPrefixBytes
-            words.append(UInt32(c.prefixes[at]) | UInt32(c.prefixes[at + 1]) << 8 | UInt32(c.prefixes[at + 2]) << 16 | UInt32(c.prefixes[at + 3]) << 24)
-        }
-        wallet.spends.append(prefixes: words, declaredTimes: Array(c.declaredTimes[skip...]), positions: Array(c.positions[skip...]),
-                             fees: Array(c.fees[skip...]))
+    let index = try await client.fileTail("spends-chunks", from: chunk * spendIndexEntryBytes, align: spendIndexEntryBytes)
+    if index.bytes.isEmpty {
+        // A 416 at the index's entry of the chunk: no chunk past the copy's full ones is opened.
+        if held % spendChunkEntries != 0 { throw WalletError("file/spends-chunks has no entry for chunk \(chunk), which the wallet holds part of") }
+        return nil
     }
-    if wallet.spendsHeld != entries { throw WalletError("file/spends gave \(wallet.spendsHeld) entries where the manifest names \(entries)") }
+    let start = try spendIndexStarts(index.bytes, firstChunk: chunk)[0]
+    // Where the copy holds the chunk: its end when the copy holds no entry of it, else a chunk that begins there.
+    let first = wallet.spendsFile.isEmpty && held == wallet.state.start.spends
+    let local = start - (first ? start : wallet.spendsFileStart)
+    let holdsChunk = held % spendChunkEntries != 0
+    let fits = holdsChunk
+        ? local >= 0 && local < wallet.spendsFile.count && (try? spendChunkEnd(wallet.spendsFile, at: local).first) == chunk * spendChunkEntries
+        : local == wallet.spendsFile.count
+    if !fits { throw WalletError("file/spends-chunks gives chunk \(chunk) the start \(start), not where the wallet's copy holds it") }
+    var attempt = 0
+    while true {
+        do {
+            let tail = try await client.fileTail("spends", from: start, pinned: true)
+            if tail.bytes.isEmpty {
+                if holdsChunk { throw WalletError("file/spends holds no byte from \(start), where the wallet's copy holds chunk \(chunk)") }
+                return tail
+            }
+            if first { wallet.spendsFileStart = start }
+            try wallet.replaceSpends(fromChunk: chunk, at: start, bytes: tail.bytes)
+            return tail
+        } catch is MovedOn where attempt < 8 {
+            // A block rewrote the chunk between two answers: the read starts again from the chunk.
+            attempt += 1
+        }
+    }
 }
 
 /// The generation tree's full groups' roots at the manifest's height. Its entries change in place, so a wallet with no

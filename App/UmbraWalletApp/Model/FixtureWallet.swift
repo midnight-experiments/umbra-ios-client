@@ -147,7 +147,7 @@ final class FixtureWallet: OpenWallet {
                 TableView(module: "mod-dust", name: "paths", records: 199_977, tables: 2, rows: 10_240, cols: 2048, requestBytes: 92_196,
                           answerBytes: 5_700),
             ] : [],
-            held: [("shielded: commitments file", synced ? 2_739_528 : 0), ("dust: spend entries", synced ? 7_128_000 : 0)],
+            held: [("shielded: commitments file", synced ? 2_739_528 : 0), ("dust: spend file", synced ? 1_974_647 : 0)],
             padding: options.sync.padding.rawValue)
         guard following, synced else {
             return WalletState(view: view, reports: reports, lastFull: lastFull, lastIncremental: lastIncremental, synced: synced,

@@ -177,12 +177,14 @@ final class FixtureWallet: OpenWallet {
             ]),
         ]
         let socket = SocketView(url: "ws://127.0.0.1:10540", state: .connected, since: at, topics: ["mod-shielded.generations", "mod-dust.generations"],
-                                frames: 2, bytes: 907, gaps: 0, shieldedHeight: h + 2, dustHeight: h + 2, everyHeights: 5, sinceSync: 2, log: log,
+                                frames: 2, bytes: 907, gaps: 0, shieldedHeight: h + 2, dustHeight: h + 2, inStep: true, tailReads: 0, steps: 0,
+                                everyHeights: 5, sinceSync: 2, log: log,
                                 lastFrame: "{\"type\":\"height\",\"height\":\"\(h + 3)\",\"messages\":[…]} (made up)")
         return WalletView(walletId: v.walletId, server: v.server, network: v.network, addresses: v.addresses, genesis: v.genesis, shieldedHeight: v.shieldedHeight,
                           shieldedBlockTime: v.shieldedBlockTime, entries: v.entries + 3, coins: v.coins, balances: v.balances, pending: 1, dust: v.dust,
                           parameters: v.parameters, prover: v.prover, node: v.node, feeReady: v.feeReady, tables: v.tables, held: v.held, padding: v.padding,
-                          following: FollowingStatus(connected: true, shieldedHeight: h + 2, dustHeight: h + 2, frames: 2, gaps: 0), socket: socket)
+                          following: FollowingStatus(connected: true, inStep: true, shieldedHeight: h + 2, dustHeight: h + 2, frames: 2, gaps: 0),
+                          socket: socket)
     }
 
     func syncNow(progress: (@Sendable ([PhaseCost]) -> Void)?) async -> SyncReport {

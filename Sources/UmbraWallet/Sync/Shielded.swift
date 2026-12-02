@@ -151,11 +151,13 @@ public final class ShieldedWallet {
     public var nullifiersHeld: Int { state.start.nullifiers + nullifiers.count / nullifierEntryBytes }
     public var rootsHeld: Int { roots.count / nodeBytes }
 
-    /// The manifest's height when the files hold exactly its counts (a sync's end, unless its manifest was behind the
+    /// The last sync's manifest's height when the files hold exactly its counts (unless that manifest was behind the
     /// files), else nil: the height the topic's next message must follow.
-    public var filesHeight: Int? {
-        guard let m = state.manifest, commitmentsHeld == m.names["commitments"]?.entries, nullifiersHeld == m.names["nullifiers"]?.entries else { return nil }
-        return m.height
+    public var filesHeight: Int? { state.manifest.flatMap(exactlyAt) }
+
+    /// A manifest's height when the files hold exactly its counts, else nil.
+    public func exactlyAt(_ m: Manifest) -> Int? {
+        commitmentsHeld == m.names["commitments"]?.entries && nullifiersHeld == m.names["nullifiers"]?.entries ? m.height : nil
     }
 
     public var tree: TreeId { TreeId.zswapCommitments(genesis: state.genesis) }
@@ -546,6 +548,31 @@ public func watchShielded(_ ctx: SyncContext, _ wallet: ShieldedWallet) async th
     _ = try await scanNew(ctx, wallet)
     try spendsSince(ctx, wallet, from: before.1)
     return wallet.commitmentsHeld - before.0 + wallet.nullifiersHeld - before.1
+}
+
+/// Puts the files of `mod-shielded` in step with the topic (the socket is up, the files at no known height): one
+/// manifest, the files brought to exactly its counts by closed ranges (no If-Match), the scan of the new entries and the
+/// spends they show; no mask, no call. Returns the manifest's height when the files then hold exactly its counts, else
+/// nil (files past a manifest behind them: tried again later). A wallet with nothing synced reads nothing.
+public func stepShielded(_ ctx: SyncContext, _ wallet: ShieldedWallet) async throws -> Int? {
+    guard wallet.state.manifest != nil, !wallet.state.genesis.isEmpty else { return nil }
+    let manifest = try await ctx.meter.phase("shielded · manifest") { note in
+        let m = try await ctx.client.latestManifest()
+        try checkGenesis(m, expected: ctx.options.expectedGenesis)
+        note("height \(m.height), to put the files in step with the topic")
+        return m
+    }
+    if manifest.genesis != wallet.state.genesis { throw SyncRestart(why: .genesis, message: "the server's genesis is not the copy's") }
+    try servesShielded(manifest)
+    let nullifiersBefore = wallet.nullifiersHeld
+    let brought = try await ctx.meter.phase("shielded · files to the manifest") { note in
+        let brought = try await bringToManifest(ctx.client, wallet, manifest)
+        note(brought.note)
+        return brought.commitments
+    }
+    if brought > 0 { _ = try await scanNew(ctx, wallet) }
+    try spendsSince(ctx, wallet, from: nullifiersBefore)
+    return wallet.exactlyAt(manifest)
 }
 
 /// Compares every coin's nullifier with the nullifier entries from entry `from` on, with no request: a match makes the

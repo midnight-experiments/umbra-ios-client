@@ -21,8 +21,8 @@ final class FollowTests: XCTestCase {
 
     private func wallet(height: Int = 100) throws -> (Wallet, Follow) {
         let wallet = try Wallet.open(server: followServer, secret: followPhrase, storage: MemoryStorage())
-        let follow = wallet.follow(everyHeights: 1000)
-        follow.synced(shielded: height, dust: height)
+        let follow = wallet.follow(everyHeights: 0)
+        wallet.filesAt = (height, height)
         return (wallet, follow)
     }
 
@@ -38,7 +38,7 @@ final class FollowTests: XCTestCase {
         let (wallet, follow) = try wallet()
         follow.holdFrames()
         XCTAssertFalse(follow.received(frame(101, shielded: ["commitments": String(repeating: "11", count: 36), "nullifiers": ""])))
-        XCTAssertEqual(follow.socketView.log.last?.messages.map(\.outcome), [.waitingForTheSync, .waitingForTheSync])
+        XCTAssertEqual(follow.socketView.log.last?.messages.map(\.outcome), [.waitingForTheWallet, .waitingForTheWallet])
         XCTAssertEqual(wallet.shielded.commitments.count, 0, "nothing is appended while the wallet's operation runs")
         follow.releaseFrames()
         XCTAssertEqual(follow.socketView.log.last?.messages.map(\.outcome), [.applied, .applied])
@@ -58,7 +58,8 @@ final class FollowTests: XCTestCase {
         }
         XCTAssertEqual(follow.status.gaps, 4)
         XCTAssertEqual(follow.status.frames, 0, "an unreadable frame is not a height received")
-        XCTAssertEqual(follow.status.shieldedHeight, 100)
+        XCTAssertNil(follow.status.shieldedHeight, "an unreadable frame leaves the files out of step")
+        XCTAssertFalse(follow.inStep)
         XCTAssertEqual(wallet.shielded.commitments.count + wallet.shielded.nullifiers.count + wallet.dust!.spends.count, 0)
     }
 
@@ -127,6 +128,7 @@ final class FollowTests: XCTestCase {
         var sockets: [StandInSocket] = []
         var addresses: [String] = []
         var dues = 0
+        var works = 0
         var changes = 0
         init(_ follow: Follow) { self.follow = follow }
         func run(reconnectSeconds: Double) async {
@@ -135,7 +137,9 @@ final class FollowTests: XCTestCase {
                 let socket = StandInSocket()
                 self.sockets.append(socket)
                 return socket
-            }, reconnectSeconds: reconnectSeconds, syncDue: { self.dues += 1 }, changed: { self.changes += 1 })
+            }, reconnectSeconds: reconnectSeconds, due: { due in
+                if due == .sync { self.dues += 1 } else { self.works += 1 }
+            }, changed: { self.changes += 1 })
         }
         func socket(_ i: Int) -> StandInSocket? { i < sockets.count ? sockets[i] : nil }
         func sent(_ i: Int) -> [String] { sockets[i].sent }
@@ -154,7 +158,7 @@ final class FollowTests: XCTestCase {
     func testTheLoopSubscribesFollowsReconnectsAndStops() async throws {
         let wallet = try Wallet.open(server: followServer, secret: followPhrase, storage: MemoryStorage())
         let follow = wallet.follow(everyHeights: 2)
-        follow.synced(shielded: 100, dust: 100)
+        wallet.filesAt = (100, 100)
         let owner = Owner(follow)
         XCTAssertEqual(Follow.reconnectSeconds, 3)
         let loop = Task { await owner.run(reconnectSeconds: 0.3) }
@@ -189,6 +193,8 @@ final class FollowTests: XCTestCase {
         let second = try XCTUnwrap(reopened)
         second.feed.yield(.opened)
         try await until("subscribed again") { await owner.sent(1).count == 1 }
+        let works = await owner.works
+        XCTAssertEqual(works, 0, "no tail read within its 10 seconds, no step in step")
         // Stop: the socket closes, the loop ends, no other opens.
         await owner.stop()
         await loop.value

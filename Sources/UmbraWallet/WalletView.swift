@@ -276,8 +276,8 @@ extension WalletView {
 
 extension FollowingStatus {
     public var json: JSONValue {
-        .object([("connected", .bool(connected)), ("shieldedHeight", orNull(shieldedHeight)), ("dustHeight", orNull(dustHeight)), ("frames", n(frames)),
-                 ("gaps", n(gaps))])
+        .object([("connected", .bool(connected)), ("inStep", .bool(inStep)), ("shieldedHeight", orNull(shieldedHeight)), ("dustHeight", orNull(dustHeight)),
+                 ("frames", n(frames)), ("gaps", n(gaps))])
     }
 }
 
@@ -299,7 +299,7 @@ extension SocketView {
         .object([
             ("url", s(url)), ("state", s(state.rawValue)), ("since", s(since)), ("topics", .array(topics.map(s))), ("frames", n(frames)),
             ("bytes", n(bytes)), ("gaps", n(gaps)), ("shieldedHeight", orNull(shieldedHeight)), ("dustHeight", orNull(dustHeight)),
-            ("everyHeights", n(everyHeights)), ("sinceSync", n(sinceSync)), ("log", .array(log.map(\.json))), ("lastFrame", s(lastFrame)),
+            ("inStep", .bool(inStep)), ("tailReads", n(tailReads)), ("steps", n(steps)), ("everyHeights", n(everyHeights)), ("sinceSync", n(sinceSync)), ("log", .array(log.map(\.json))), ("lastFrame", s(lastFrame)),
         ])
     }
 }

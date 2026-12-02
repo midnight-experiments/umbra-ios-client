@@ -132,6 +132,11 @@ public final class Wallet {
     private var syncing: Task<SyncReport, Never>?
     /// The following of new heights, while it runs; its owner drives it (`Follow`).
     public private(set) var following: Follow?
+    /// The height the topic's files are at, per half, when known: after a sync or a step that left the files exactly at
+    /// a manifest's counts (`spends` at least them), and after each message applied; nil after a gap, an unreadable
+    /// frame, or tail reads that brought entries. A topic's message applies only when its height is the next one. Kept
+    /// here, not in the follower, so a new following (after the background, Stop and Resync) goes on from it.
+    public internal(set) var filesAt: (shielded: Int?, dust: Int?) = (nil, nil)
     /// The last socket's record, kept after a stop.
     private var stoppedSocket: SocketView?
 
@@ -264,8 +269,12 @@ public final class Wallet {
         var shieldedSummary: ShieldedSummary?
         var dustSummary: DustSummary?
         var undo: [() throws -> Void] = []
+        // The files of a half that passed are at its manifest's height when they hold exactly its counts; a half that
+        // failed went back to what it held before, at the height it was at.
         switch s {
-        case let .success(summary): shieldedSummary = summary
+        case let .success(summary):
+            shieldedSummary = summary
+            filesAt.shielded = shielded.filesHeight
         case let .failure(error):
             errors.append("shielded sync: \(describeError(error))")
             shielded.restore(shieldedBefore)
@@ -274,7 +283,9 @@ public final class Wallet {
         }
         if let d, let dust, let dustBefore {
             switch d {
-            case let .success(summary): dustSummary = summary
+            case let .success(summary):
+                dustSummary = summary
+                filesAt.dust = dust.filesHeight
             case let .failure(error):
                 errors.append("Dust sync: \(describeError(error))")
                 dust.restore(dustBefore)
@@ -360,6 +371,18 @@ public final class Wallet {
         return (s ?? 0, d ?? 0)
     }
 
+    /// Puts the files of the halves named in step with the topic (the socket is up, their files at no known height): each
+    /// half's manifest and its files brought to exactly its counts, the scan; no mask, no call. A half whose files then
+    /// hold exactly its manifest's counts is at its height (`filesAt`); else at none, and tried again later. Its report
+    /// is of kind `in step`.
+    public func step(shielded stepShieldedHalf: Bool, dust stepDustHalf: Bool) async {
+        let (s, d) = await beside("in step",
+                                  shielded: stepShieldedHalf ? { try await stepShielded($0, self.shielded) } : nil,
+                                  dust: stepDustHalf ? { try await stepDust($0, $1) } : nil)
+        if stepShieldedHalf, let s { filesAt.shielded = s }
+        if stepDustHalf, let d { filesAt.dust = d }
+    }
+
     /// Runs file-only work of both halves at the same time, beside the syncs (`watch`, `step`): a meter and a report of
     /// its own (kind `kind`, kept with the reports and as `lastFileCheck`, never as a sync's), and the files and the state
     /// saved after it. A half whose work fails goes back to what it held before, in memory (nothing of it was saved); a
@@ -386,6 +409,7 @@ public final class Wallet {
         case let .failure(error)?:
             if let restart = error as? SyncRestart {
                 log.add("mod-shielded: \(restart.message): what it held is dropped, and its next sync starts from nothing")
+                filesAt.shielded = nil
                 do { try shielded.forget() } catch { errors.append("shielded: \(describeError(error))") }
             } else {
                 shielded.restore(shieldedBefore)
@@ -399,6 +423,7 @@ public final class Wallet {
             case let .failure(error)?:
                 if let restart = error as? SyncRestart {
                     log.add("mod-dust: \(restart.message): what it held is dropped, and its next sync starts from nothing")
+                    filesAt.dust = nil
                     do { try dust.forget() } catch { errors.append("Dust: \(describeError(error))") }
                 } else {
                     if let dustBefore { dust.restore(dustBefore) }
@@ -501,6 +526,7 @@ public final class Wallet {
     /// held in memory stay, and are saved again with the next sync's.
     public func forget() throws {
         stopFollowing()
+        filesAt = (nil, nil)
         try shielded.forget()
         try dust?.forget()
         try stateFile.delete()

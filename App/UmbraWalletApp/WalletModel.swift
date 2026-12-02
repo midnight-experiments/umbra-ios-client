@@ -13,9 +13,10 @@
 //
 // Following new heights: `follow` starts the wallet's `Follow` and its socket's loop on this actor, so the frames and
 // the requests take the wallet in turn. A sync runs on its user's request; the follower asks for one only every N
-// heights, when that setting is on (off by default), and it joins the line of requests. The follower is told of every
-// sync, and holds the frames that arrive during it, or during the files' tails, the read of where coins were spent or
-// the scan's measurement. After each frame the screens are told
+// heights, when that setting is on (off by default), and it joins the line of requests. The follower's own work (one
+// manifest that puts files out of step in step while the socket is up, the files' tails while it is down) joins the
+// line too. The follower is told of every sync, and holds the frames that arrive during it, during its own work, the
+// files' tails of a return, the read of where coins were spent or the scan's measurement. After each frame the screens are told
 // (`onChange`): the whole state when the wallet is idle, the socket's record alone while an operation runs on it (its
 // view is not read then). `unfollow` stops at once, ahead of the line, as the web wallet's Stop WebSocket does.
 
@@ -267,10 +268,10 @@ actor WalletModel {
         follow?.syncStarted()
         syncRunning = true
         busy = true
-        let report = await wallet.syncNow(progress: progress)
+        _ = await wallet.syncNow(progress: progress)
         busy = false
         syncRunning = false
-        if report.error == nil { follow?.synced() } else { follow?.syncFailed() }
+        follow?.synced()
     }
 
     // MARK: - following new heights
@@ -283,7 +284,27 @@ actor WalletModel {
     }
 
     private func runFollow(_ follow: Follow) async {
-        await follow.run(syncDue: { self.followSyncDue() }, changed: { self.publish() })
+        await follow.run(due: { due in
+            switch due {
+            case .sync: self.followSyncDue()
+            case .work: self.followWorkDue(follow)
+            }
+        }, changed: { self.publish() })
+    }
+
+    /// The follower's work (a step, or the tail reads) joins the line of requests; it runs only while that follower is
+    /// the wallet's.
+    private func followWorkDue(_ follow: Follow) {
+        let previous = tail
+        let task = Task { () async -> Void in
+            await previous?.value
+            guard let live = self.live, live.following === follow else { return }
+            self.busy = true
+            await follow.work()
+            self.busy = false
+            self.publish()
+        }
+        tail = Task { await task.value }
     }
 
     private func stopFollowing() {

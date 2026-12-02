@@ -644,7 +644,9 @@ final class UmbraWalletAppUITests: XCTestCase {
         XCTAssertTrue(el(app, "review-amount").label.contains("1.5"), el(app, "review-amount").label)
         XCTAssertTrue(el(app, "review-change").label.contains("11"), el(app, "review-change").label)
 
-        // A token whose coin waits for a sync: nothing of it can be sent now.
+        // A token whose coin waits for a sync: nothing of it can be sent now. Back to the form lies below the review's
+        // first rows: brought into view before it is tapped.
+        bring(app, app.buttons["send-back"])
         app.buttons["send-back"].tap()
         app.buttons["send-token"].tap()
         let eth = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'twETH'")).firstMatch

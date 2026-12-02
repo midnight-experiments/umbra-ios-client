@@ -1,0 +1,110 @@
+# The iOS app "UmbraDB PIR Wallet" and its UI tests, generated with XcodeGen: `xcodegen generate --spec App/project.yml`
+# writes App/UmbraWalletApp.xcodeproj and App/UmbraWalletApp/Info.plist (build outputs, not committed). The app depends
+# on this repository's package (`..`): UmbraWallet, UmbraClient and the Rust library's bindings, PsClient, whose
+# XCFramework `Frameworks/` must be in place first (scripts/test.sh, or the Rust repository's scripts/build-ios.sh and
+# the two copies it makes). scripts/app.sh generates, builds and runs it on a simulator; scripts/ui-test.sh runs its UI
+# tests.
+name: UmbraWalletApp
+options:
+  bundleIdPrefix: local.umbradb
+  deploymentTarget:
+    iOS: "16.0"
+  createIntermediateGroups: true
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    MARKETING_VERSION: "0.1"
+    CURRENT_PROJECT_VERSION: "1"
+    # The Rust library's simulator slice is arm64 only (an Apple-silicon Mac's simulator).
+    EXCLUDED_ARCHS[sdk=iphonesimulator*]: x86_64
+packages:
+  PsClient:
+    path: ..
+targets:
+  UmbraWalletApp:
+    type: application
+    platform: iOS
+    sources:
+      - path: UmbraWalletApp
+      # The transfer fixture's made-up chain (Debug builds only: Release leaves it out below), for the UI tests of sending.
+      - path: ../Tests/UmbraWalletTests/Fixtures/transfer-web-wallet.json
+        buildPhase: resources
+    dependencies:
+      - package: PsClient
+        product: UmbraWallet
+      - package: PsClient
+        product: UmbraClient
+      - package: PsClient
+        product: PsClient
+      - sdk: Security.framework
+    info:
+      path: UmbraWalletApp/Info.plist
+      properties:
+        CFBundleDisplayName: UmbraDB PIR Wallet
+        CFBundleName: UmbraDB PIR Wallet
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        UILaunchScreen: {}
+        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
+        UIApplicationSupportsIndirectInputEvents: true
+        ITSAppUsesNonExemptEncryption: false
+        # Plain HTTP to local addresses only (the simulator reaches the Mac's servers at 127.0.0.1); every other address,
+        # the public Preprod servers among them, over TLS.
+        NSAppTransportSecurity:
+          NSAllowsLocalNetworking: true
+        # What iOS shows when the app first reaches an address of the local network (a server typed in Config).
+        NSLocalNetworkUsageDescription: Syncs this wallet from the UmbraDB server on your local network, set in Config.
+        # The addresses Config starts from, and Restore Default Settings brings back; a person changes them in Config.
+        UmbraDefaultServer: $(UMBRA_DEFAULT_SERVER)
+        UmbraDefaultProver: $(UMBRA_DEFAULT_PROVER)
+        UmbraDefaultNode: $(UMBRA_DEFAULT_NODE)
+        # The two UmbraDB servers Config's Preprod choice offers, one tap each: the public one and this Mac's.
+        UmbraPublicServer: $(UMBRA_PUBLIC_SERVER)
+        UmbraLocalServer: $(UMBRA_LOCAL_SERVER)
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: local.umbradb.pir-wallet
+        PRODUCT_NAME: UmbraWalletApp
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon   # drawn by App/icon/make-icon.swift
+        TARGETED_DEVICE_FAMILY: "1"
+        CODE_SIGN_STYLE: Automatic
+        ENABLE_USER_SCRIPT_SANDBOXING: YES
+        # The public Preprod servers, over TLS: what a phone reaches with no address typed. This Mac's UmbraDB server is
+        # the simulator's (127.0.0.1 is the Mac); a phone cannot reach it. No proof server: the app does not send.
+        UMBRA_PUBLIC_SERVER: https://preprod-umbradb.zkdojo.com
+        UMBRA_PUBLIC_NODE: wss://preprod-rpc.zkdojo.com
+        UMBRA_LOCAL_SERVER: http://127.0.0.1:10540
+        UMBRA_DEFAULT_SERVER: $(UMBRA_PUBLIC_SERVER)
+        UMBRA_DEFAULT_PROVER: ""
+        UMBRA_DEFAULT_NODE: $(UMBRA_PUBLIC_NODE)
+      configs:
+        Release:
+          # The UI tests' transfer fixture is not in a Release build.
+          EXCLUDED_SOURCE_FILE_NAMES: transfer-web-wallet.json
+  UmbraWalletAppUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources:
+      - path: UmbraWalletAppUITests
+    dependencies:
+      - target: UmbraWalletApp
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: local.umbradb.pir-wallet.ui-tests
+        TEST_TARGET_NAME: UmbraWalletApp
+        GENERATE_INFOPLIST_FILE: YES
+        CODE_SIGN_STYLE: Automatic
+schemes:
+  UmbraWalletApp:
+    build:
+      targets:
+        UmbraWalletApp: all
+        UmbraWalletAppUITests: [test]
+    run:
+      config: Debug
+    test:
+      config: Debug
+      targets:
+        - UmbraWalletAppUITests
+    archive:
+      config: Release

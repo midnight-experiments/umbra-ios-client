@@ -17,11 +17,11 @@ extension UmbraWalletAppUITests {
     /// The book's entries as the app holds them (`AddressBook` in the package): public Preprod shielded addresses.
     static let book: [(id: String, name: String, address: String)] = [
         ("address-book-wallet-alice", "Wallet Alice",
-         "mn_shield-addr_preprod1kuuqagackcfemrrkannzv0d3t6yr43wkgf7up4dpdg46k823ld2n2qemrs8dzxkz8pcdshh5xhdg2jnm0a2wtdjmmsea20hsw9263vgzuw8t8"),
-        ("address-book-wallet-bob", "Wallet Bob",
-         "mn_shield-addr_preprod1c634r9jz3tzc49twj0sv8378muj5us52sfefr6g3rl08qd7dxjsajqdpkd32885wjvrjlnwqft3k422vcf03sk0tr9469cum4mrxgnsn8y03j"),
-        ("address-book-wallet-charlie", "Wallet Charlie",
          "mn_shield-addr_preprod12kjg9g5m3semj2gwgepst0ly45j6xmkd8q40kuakx3vz2sag8znwetwl5paffs9dl5hy3ut5gxl7tjdxjwcpncqt6wyz0vfz7ul6hgcxvypya"),
+        ("address-book-wallet-bob", "Wallet Bob",
+         "mn_shield-addr_preprod1kuuqagackcfemrrkannzv0d3t6yr43wkgf7up4dpdg46k823ld2n2qemrs8dzxkz8pcdshh5xhdg2jnm0a2wtdjmmsea20hsw9263vgzuw8t8"),
+        ("address-book-wallet-charlie", "Wallet Charlie",
+         "mn_shield-addr_preprod1c634r9jz3tzc49twj0sv8378muj5us52sfefr6g3rl08qd7dxjsajqdpkd32885wjvrjlnwqft3k422vcf03sk0tr9469cum4mrxgnsn8y03j"),
     ]
 
     /// An address shortened as the app shows it (`shortAddress`): its first 26 characters, "…", its last 8.

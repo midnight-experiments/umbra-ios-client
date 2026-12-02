@@ -56,6 +56,18 @@ extension UmbraWalletAppUITests {
         return digits.first.flatMap { Int($0) } ?? -1
     }
 
+    /// How many requests the stand-in received so far whose path matches the regular expression `match`.
+    func received(match: String) -> Int {
+        let text = control("count?match=\(match.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? match)", method: "GET")
+        let digits = text.split(whereSeparator: { !$0.isNumber })
+        return digits.first.flatMap { Int($0) } ?? -1
+    }
+
+    /// A file's route, as of a height or the latest (the server's height): what an update with nothing found sends.
+    static let fileRoutes = "^/mod-(shielded|dust)/([0-9]+/)?file/"
+    /// A manifest's route, of a height or the latest.
+    static let manifestRoutes = "^/mod-(shielded|dust)/([0-9]+/)?manifest"
+
     /// Appends a line to `CHECKS/<file>`, when `CHECKS` is set.
     func record(_ file: String, _ line: String) {
         guard let folder = ProcessInfo.processInfo.environment["CHECKS"] else { return }
@@ -449,13 +461,13 @@ extension UmbraWalletAppUITests {
     // MARK: - the background and the return
 
     /// Not following: back within a minute, nothing read; back after more than a minute, an incremental update: the
-    /// files' tails and the scan, and as the public phrase's scan finds nothing, no manifest, mask or call (every request a
-    /// file's), and no sync: Details' last update is of the return.
+    /// server's height, every file's missing bytes as of it and the scan, and as the public phrase's scan finds nothing, no
+    /// manifest, mask or call (every request a file's), and no sync: Details' last update is of the return.
     func testUpdateOnReturnAfterAMinute() throws {
         let app = launch(fixture: false)
         try configureStandIn(app, persist: true, follow: false)
         restore(app, Self.publicPhrase)
-        let files = { self.received("/mod-shielded/file/") + self.received("/mod-dust/file/") }
+        let files = { self.received(match: Self.fileRoutes) }
         let all = received("/"), filesBefore = files()
         control("mark", body: "home, back after 15 s")
         XCUIDevice.shared.press(.home)
@@ -494,7 +506,7 @@ extension UmbraWalletAppUITests {
 
         // Following: Incremental Sync, held in its Dust half (the follower starts no sync of its own).
         control("mark", body: "hold while following")
-        control("hold", body: #"{"prefix":"/mod-dust/manifest","ms":20000,"times":1}"#)
+        control("hold", body: #"{"match":"^/mod-dust/[0-9]+/manifest","ms":20000,"times":1}"#)
         let held = { self.control("held", method: "GET").contains(#""waiting":1"#) }
         openStatus(app)
         app.buttons["sync-incremental"].tap()
@@ -518,7 +530,7 @@ extension UmbraWalletAppUITests {
         save(app, expect: "Saved and synced.")
         tab(app, "Wallet")
         control("mark", body: "hold, not following")
-        control("hold", body: #"{"prefix":"/mod-dust/manifest","ms":20000,"times":1}"#)
+        control("hold", body: #"{"match":"^/mod-dust/[0-9]+/manifest","ms":20000,"times":1}"#)
         openStatus(app)
         app.buttons["sync-incremental"].tap()
         XCTAssertTrue(poll(60, held), "a request held")

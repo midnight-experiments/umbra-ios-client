@@ -1,12 +1,12 @@
-// SC-006 of project 00072 (its iOS plan's task 6.10), as a UI test through the stand-in (`scripts/stand-in-server.mjs
-// --topics --control`, started by `scripts/ui-test.sh`): with no request of its user and nothing found by the scan, a
-// wallet sends no mask and no call (a manifest only to get back in step), and in step with the topic nothing at all. The
+// SC-006 of project 00072 (its iOS plan's tasks 6.10 and 6.11), as a UI test through the stand-in
+// (`scripts/stand-in-server.mjs --topics --control`, started by `scripts/ui-test.sh`): with no request of its user and
+// nothing found by the scan, a wallet sends no manifest, mask or call, and in step with the topic nothing at all. The
 // public test phrase (its scan finds nothing on Preprod's new heights) follows its topics with the stand-in's made-up
 // frames off: a minute in step, no request while heights apply; the WebSocket cut for a minute (every socket closed,
-// every new one refused): updates of the files' tails alone, about every 10 seconds; the WebSocket back (a missed
-// height): one update, the tails and one manifest a module, then nothing again. What a wallet's scan finds is read after
-// the delay with a sync's requests: `TopicTests` checks that against a stand-in module. The stand-in's log, marked at each change
-// (`OUT/stand-in.jsonl`), is the record; what the test counted goes to `CHECKS/sc006.txt`.
+// every new one refused): updates of the files alone (the server's height, every file as of it), about every 10
+// seconds; the WebSocket back (a missed height): one update, the same, then nothing again. What a wallet's scan finds is
+// read after the delay with a sync's requests: `TopicTests` checks that against a stand-in module. The stand-in's log,
+// marked at each change (`OUT/stand-in.jsonl`), is the record; what the test counted goes to `CHECKS/sc006.txt`.
 
 import XCTest
 
@@ -24,8 +24,8 @@ extension UmbraWalletAppUITests {
         restore(app, Self.publicPhrase)
         let following = NSPredicate(format: "label ENDSWITH 'following new heights'")
         wait(for: [expectation(for: following, evaluatedWith: app.buttons["sync-status"])], timeout: 90)
-        let files = { self.received("/mod-shielded/file/") + self.received("/mod-dust/file/") }
-        let manifests = { self.received("/mod-shielded/manifest") + self.received("/mod-dust/manifest") }
+        let files = { self.received(match: Self.fileRoutes) }
+        let manifests = { self.received(match: Self.manifestRoutes) }
 
         // In step: a minute, heights applied from the topic, no request.
         Thread.sleep(forTimeInterval: 3)
@@ -38,7 +38,7 @@ extension UmbraWalletAppUITests {
         XCTAssertEqual(sentInStep, 0, "in step: no request")
         XCTAssertGreaterThan(heightAfter, heightBefore, "heights applied from the topic")
 
-        // The WebSocket cut: the files' tails alone, about every 10 seconds.
+        // The WebSocket cut: the files alone, as of the server's height, about every 10 seconds.
         control("mark", body: "SC-006: the WebSocket cut, 60 s")
         let cutAll = received("/"), cutFiles = files()
         control("socket", body: #"{"open":false}"#)
@@ -47,17 +47,17 @@ extension UmbraWalletAppUITests {
         Thread.sleep(forTimeInterval: 60)
         let sentCut = received("/") - cutAll, filesCut = files() - cutFiles
         XCTAssertGreaterThan(filesCut, 0, "tail reads while the socket is down")
-        XCTAssertEqual(sentCut, filesCut, "only the files' tails: no manifest, mask or call")
+        XCTAssertEqual(sentCut, filesCut, "only the files: no manifest, mask or call")
 
-        // Back: the files put in step by one manifest a module, then nothing.
+        // Back: every file as of the server's height, which puts them in step, then nothing.
         control("mark", body: "SC-006: the WebSocket back")
         let backAll = received("/"), backManifests = manifests(), filesAfterCut = files()
         control("socket", body: #"{"open":true}"#)
         wait(for: [expectation(for: following, evaluatedWith: app.buttons["sync-status"])], timeout: 60)
         Thread.sleep(forTimeInterval: 5)
         let sentBack = received("/") - backAll, manifestsBack = manifests() - backManifests
-        XCTAssertLessThanOrEqual(manifestsBack, 2, "one manifest a module out of step")
-        XCTAssertEqual(sentBack - manifestsBack, files() - filesAfterCut, "back: the files' tails and the manifests, no mask, no call")
+        XCTAssertEqual(manifestsBack, 0, "no manifest: the files are in step at the height they were read as of")
+        XCTAssertEqual(sentBack, files() - filesAfterCut, "back: the files alone, no manifest, mask or call")
         control("mark", body: "SC-006: in step again, 30 s")
         let again = received("/")
         Thread.sleep(forTimeInterval: 30)

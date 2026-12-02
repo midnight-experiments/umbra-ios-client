@@ -16,7 +16,10 @@
 //                       same height, a frame of a type the wallet does not know, and a frame of both topics 1,000
 //                       heights ahead with no entries (a gap). None appends a byte to the files a wallet holds.
 // --pin                 the latest manifest of each module stays the one read when the stand-in started (height H), so
-//                       two wallets run one after the other read the same height. Every file is answered as it was at
+//                       two wallets run one after the other read the same height: the latest file route answers with
+//                       `X-Umbra-Height: H` (what a wallet asks the server's height from), and the routes as of H,
+//                       `GET /<module>/H/manifest` and `GET /<module>/H/file/<name>`, are answered as at the pin (the
+//                       routes as of another height are forwarded). Every file is answered as it was at
 //                       H, as the real server answers a range (`206` with `Content-Range` of H's length, `416` with
 //                       `bytes */<H's length>` past its end, `200` whole without a range), with H's `ETag`: a closed
 //                       range (`bytes=N-M`) and an open one (`bytes=N-`, a wallet's tail read) alike. A read with
@@ -32,10 +35,12 @@
 //                       ledger parameters route is answered with what it answered when the stand-in started.
 // --save-pinned DIR     with --pin: writes each pinned manifest's text to DIR/<module>-manifest.json.
 // --second-pin S        with --pin: S seconds after the first pin, the latest manifests (height H2) and their files that
-//                       change in place are pinned too ("pinned again" in the output); then each module's manifest is
-//                       answered H at its 1st, 3rd, 5th… request and H2 at its 2nd, 4th…: two wallets that each sync
-//                       twice, one after the other, both sync at H and then at H2. A file read is answered as at the
-//                       height whose etag its If-Match names. With --save-pinned, H2's manifests go to
+//                       change in place are pinned too ("pinned again" in the output); then the latest file route
+//                       names H at its 1st, 3rd, 5th… request and H2 at its 2nd, 4th… (a wallet asks the server's height
+//                       once a sync), and the latest manifest route the same by its own count: two wallets that each
+//                       sync twice, one after the other, both sync at H and then at H2. The routes as of H and of H2 are
+//                       answered as at each pin; a read of the latest file route with If-Match is answered as at the
+//                       height whose etag it names. With --save-pinned, H2's manifests go to
 //                       DIR/<module>-manifest-2.json.
 // --hold-back-nullifiers K
 //                       with --pin: the pinned `mod-shielded` manifest says `file/nullifiers` holds K entries fewer, with
@@ -43,10 +48,11 @@
 //                       the nullifier file's length at a sync, so the manifest is a coherent one of a height where the
 //                       last K nullifiers were not spent yet: a wallet synced through it, then through a stand-in
 //                       without it, reads those K entries as new.
-// --alternate           with --hold-back-nullifiers: the latest `mod-shielded` manifest is the one held back at the 1st,
-//                       3rd, 5th… request and the whole one at the 2nd, 4th…, and the nullifier file is served at the
-//                       length of the etag a read names: two wallets that each sync twice, one after the other, both see
-//                       the K entries arrive at their second sync.
+// --alternate           with --hold-back-nullifiers: the `mod-shielded` manifest is the one held back after the 1st, 3rd,
+//                       5th… request for the server's height (the latest file route) and the whole one after the 2nd,
+//                       4th…, and the nullifier file is served at that one's length (on the latest route, at the length
+//                       of the etag a read names): two wallets that each sync twice, one after the other, both see the
+//                       K entries arrive at their second sync.
 // --manifest-genesis    every manifest is answered with this genesis instead of the real one.
 // --fail-file NAME      the first K reads of `file/NAME` (any module) are answered `412`, as when the file moves on.
 // --gone-after N        after N requests, every connection is closed without an answer, as when the server is gone.
@@ -55,14 +61,16 @@
 // --control             routes under `/__stand-in/` that a running test calls to change what the wallet sees from then
 //                       on; they are answered by the stand-in and never forwarded:
 //                         POST /__stand-in/mark     the body (text) becomes a line of the log (`method` `MARK`)
-//                         POST /__stand-in/hold     {"prefix", "ms", "times"}: the next `times` requests whose path
-//                                                   starts with `prefix` wait `ms` milliseconds before they are forwarded
+//                         POST /__stand-in/hold     {"prefix" or "match", "ms", "times"}: the next `times` requests whose
+//                                                   path starts with `prefix` (or matches the regular expression
+//                                                   `match`) wait `ms` milliseconds before they are forwarded
 //                         GET  /__stand-in/held     {"waiting", "held"}: requests waiting now, and held so far
-//                         POST /__stand-in/fail     {"prefix"}: every request whose path starts with `prefix` is closed
-//                                                   without an answer, until `clear`
+//                         POST /__stand-in/fail     {"prefix" or "match"}: every request whose path starts with `prefix`
+//                                                   (or matches `match`) is closed without an answer, until `clear`
 //                         POST /__stand-in/clear    ends the holds and failures set
-//                         GET  /__stand-in/count?prefix=P
-//                                                   {"count"}: the requests received so far whose path starts with P
+//                         GET  /__stand-in/count?prefix=P   or   ?match=R
+//                                                   {"count"}: the requests received so far whose path starts with P,
+//                                                   or matches the regular expression R
 //                         POST /__stand-in/socket   {"open"}: false closes every topics socket opened and refuses new
 //                                                   upgrades (the wallet's WebSocket cut), true accepts them again
 //                         POST /__stand-in/made-up  {"on"}: whether --made-up-frames sends its made-up frames from then
@@ -239,11 +247,15 @@ async function pinState(holdBack, suffix) {
 /** With --second-pin: the second pinned state, and how many manifests of each module were answered. */
 let second;
 const manifestsAnswered = new Map();
+/** With --pin: the first pinned state, and the requests of `mod-shielded`'s latest file route so far (each sync's first). */
+let firstState;
+let probes = 0;
 
 if (values.pin) {
   const first = await pinState(Number(values["hold-back-nullifiers"] ?? 0), "");
   for (const [k, v] of first.manifests) pinned.set(k, v);
   for (const [k, v] of first.files) pinnedFiles.set(k, v);
+  firstState = { manifests: pinned, files: pinnedFiles };
   const parameters = await fetch(`${upstream}/core-ledger-parameters/v1/parameters`);
   if (parameters.status === 200) pinnedParameters = Buffer.from(await parameters.arrayBuffer());
   process.stdout.write(`pinned: ${[...pinned].map(([m, p]) => `${m} at ${p.height}`).join(", ")}\n`);
@@ -260,7 +272,16 @@ function record(entry) {
 
 /** With --control: the holds set (`{ prefix, ms, times }`), the prefixes failed, every path received in order, and
  * whether the topics' WebSocket is cut. */
-const control = { holds: [], failing: new Set(), waiting: 0, held: 0, paths: [], socketCut: false, madeUp: true };
+const control = { holds: [], failing: [], waiting: 0, held: 0, paths: [], socketCut: false, madeUp: true };
+/** A control's path test from its `prefix` or its regular expression `match`; null for neither. */
+function matcher(input) {
+  if (typeof input.prefix === "string") return { what: input.prefix, test: (path) => path.startsWith(input.prefix) };
+  if (typeof input.match === "string") {
+    const re = new RegExp(input.match);
+    return { what: input.match, test: (path) => re.test(path) };
+  }
+  return null;
+}
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /** Answers a route under `/__stand-in/`; nothing of it reaches the upstream server. */
@@ -275,19 +296,23 @@ function answerControl(req, path, body, log, answer) {
     case "POST /__stand-in/mark":
       record({ ...log, method: "MARK", note: body.toString("utf8").slice(0, 200) });
       return answer(200, { "content-type": "text/plain" }, Buffer.from("marked"), "control: mark");
-    case "POST /__stand-in/hold":
-      if (typeof input.prefix !== "string" || !Number.isInteger(input.ms) || !Number.isInteger(input.times)) return answer(400, {}, Buffer.from("prefix, ms, times"), "control: bad hold");
-      control.holds.push({ prefix: input.prefix, ms: input.ms, times: input.times });
+    case "POST /__stand-in/hold": {
+      const m = matcher(input);
+      if (m === null || !Number.isInteger(input.ms) || !Number.isInteger(input.times)) return answer(400, {}, Buffer.from("prefix or match, ms, times"), "control: bad hold");
+      control.holds.push({ ...m, ms: input.ms, times: input.times });
       return json({ holds: control.holds.length });
+    }
     case "GET /__stand-in/held":
       return json({ waiting: control.waiting, held: control.held });
-    case "POST /__stand-in/fail":
-      if (typeof input.prefix !== "string") return answer(400, {}, Buffer.from("prefix"), "control: bad fail");
-      control.failing.add(input.prefix);
-      return json({ failing: [...control.failing] });
+    case "POST /__stand-in/fail": {
+      const m = matcher(input);
+      if (m === null) return answer(400, {}, Buffer.from("prefix or match"), "control: bad fail");
+      control.failing.push(m);
+      return json({ failing: control.failing.map((f) => f.what) });
+    }
     case "POST /__stand-in/clear":
       control.holds = [];
-      control.failing.clear();
+      control.failing = [];
       return json({ cleared: true });
     case "POST /__stand-in/socket":
       if (typeof input.open !== "boolean") return answer(400, {}, Buffer.from("open"), "control: bad socket");
@@ -300,8 +325,8 @@ function answerControl(req, path, body, log, answer) {
       control.madeUp = input.on;
       return json({ on: input.on });
     case "GET /__stand-in/count": {
-      const prefix = url.searchParams.get("prefix") ?? "";
-      return json({ count: control.paths.filter((p) => p.startsWith(prefix)).length });
+      const m = matcher({ prefix: url.searchParams.get("prefix") ?? undefined, match: url.searchParams.get("match") ?? undefined }) ?? matcher({ prefix: "" });
+      return json({ count: control.paths.filter((p) => m.test(p)).length });
     }
     default:
       return answer(404, {}, Buffer.from("no such control route"), "control: unknown");
@@ -333,12 +358,12 @@ const server = createServer(async (req, res) => {
   }
   if (values.control) {
     control.paths.push(path);
-    if ([...control.failing].some((prefix) => path.startsWith(prefix))) {
+    if (control.failing.some((f) => f.test(path))) {
       record({ ...log, note: "connection closed: failed by the control route" });
       req.socket.destroy();
       return;
     }
-    const hold = control.holds.find((h) => h.times > 0 && path.startsWith(h.prefix));
+    const hold = control.holds.find((h) => h.times > 0 && h.test(path));
     if (hold !== undefined) {
       hold.times--;
       control.waiting++;
@@ -356,7 +381,17 @@ const server = createServer(async (req, res) => {
   try {
     const module = MODULES.find((m) => path.startsWith(`/${m}/`));
     const manifestRoute = module !== undefined && (path === `/${module}/manifest` || /^\/[a-z-]+\/\d+\/manifest(\?|$)/.test(path));
-    const file = module === undefined ? null : path.match(/^\/[a-z-]+\/file\/([a-z-]+)$/)?.[1] ?? null;
+    // A file on the latest route (what a wallet asks the server's height from), or as of a height.
+    const latestFile = module === undefined ? null : path.match(/^\/[a-z-]+\/file\/([a-z-]+)$/)?.[1] ?? null;
+    const asOf = module === undefined ? null : path.match(/^\/[a-z-]+\/(\d+)\/file\/([a-z-]+)$/);
+    const file = latestFile ?? asOf?.[2] ?? null;
+    const asOfManifest = module === undefined ? null : path.match(/^\/[a-z-]+\/(\d+)\/manifest(\?.*)?$/);
+    // With --pin: the state pinned at a height, and the state of the sync under way (set by its request for the
+    // server's height: H, then H2 in turn with --second-pin), and whether its shielded files are the whole ones.
+    if (values.pin && latestFile !== null && module === "mod-shielded") probes++;
+    const stateAt = (h) => [firstState, second].find((st) => st !== undefined && st.manifests.get(module)?.height === h);
+    const byProbe = () => (second !== undefined && probes % 2 === 0 ? second : firstState);
+    const whole = () => values.alternate && wholeShielded !== undefined && probes % 2 === 0;
     if (file !== null && values["fail-file"] === file && failsLeft > 0) {
       failsLeft--;
       return answer(412, { "content-type": "application/json" }, Buffer.from('{"error":{"code":"precondition-failed","message":"the file moved on"}}'), "412 by the stand-in");
@@ -379,6 +414,18 @@ const server = createServer(async (req, res) => {
       }
       return answer(200, { "content-type": "application/json" }, Buffer.from(withGenesis(p.text)), note);
     }
+    if (values.pin && asOfManifest !== null && pinned.has(module)) {
+      const st = stateAt(Number(asOfManifest[1]));
+      if (st !== undefined) {
+        let p = st.manifests.get(module);
+        let note = `pinned at ${p.height}`;
+        if (module === "mod-shielded" && st === firstState && wholeShielded !== undefined) {
+          if (whole()) p = wholeShielded;
+          note += whole() ? ", whole" : ", nullifiers held back";
+        }
+        return answer(200, { "content-type": "application/json", "x-umbra-height": String(p.height) }, Buffer.from(withGenesis(p.text)), note);
+      }
+    }
     if (values.pin && pinnedParameters !== undefined && path === "/core-ledger-parameters/v1/parameters") {
       return answer(200, { "content-type": "application/json" }, pinnedParameters, "pinned");
     }
@@ -386,40 +433,52 @@ const server = createServer(async (req, res) => {
     if (req.headers["content-type"] !== undefined) headers["content-type"] = req.headers["content-type"];
     if (range !== undefined) headers.range = range;
     if (ifMatch !== undefined) headers["if-match"] = ifMatch;
-    // The pinned state whose etag the read names: the second one's when it is, else the first.
-    let state = { manifests: pinned, files: pinnedFiles };
-    if (second !== undefined && file !== null && ifMatch !== undefined && ifMatch === `"${second.manifests.get(module)?.manifest[file]?.etag}"`) state = second;
+    // The pinned state a file read is answered from: the one of the height it names; on the latest route, the one whose
+    // etag its If-Match names, else the sync's under way. None (forwarded): a height not pinned.
+    let state = null;
+    if (values.pin && file !== null && pinned.has(module)) {
+      if (asOf !== null) state = stateAt(Number(asOf[1])) ?? null;
+      else {
+        state = byProbe();
+        if (second !== undefined && ifMatch !== undefined && ifMatch === `"${second.manifests.get(module)?.manifest[file]?.etag}"`) state = second;
+        if (ifMatch !== undefined && ifMatch === `"${firstState.manifests.get(module)?.manifest[file]?.etag}"`) state = firstState;
+      }
+    }
+    const pinHeight = String(state?.manifests.get(module)?.height ?? "");
     // A range as the core answers it from a file's `length` bytes: `206` with `Content-Range`, `416` past the end, `200`
     // whole without a range; `bytes` are the bytes of the range answered (or all of them for `200`).
     const ranged = (length, etag, note) => {
+      const named = { etag: `"${etag}"`, "x-umbra-height": pinHeight };
       const m = range === undefined ? null : range.match(/^bytes=(\d+)-(\d+)?$/);
-      if (m === null) return { status: 200, headers: { "content-type": "application/octet-stream", etag: `"${etag}"` }, first: 0, last: length - 1, note };
+      if (m === null) return { status: 200, headers: { "content-type": "application/octet-stream", ...named }, first: 0, last: length - 1, note };
       const first = Number(m[1]);
-      if (first >= length) return { status: 416, headers: { "content-type": "application/json", "content-range": `bytes */${length}`, etag: `"${etag}"` }, note: `416: past the pinned length` };
+      if (first >= length) return { status: 416, headers: { "content-type": "application/json", "content-range": `bytes */${length}`, ...named }, note: `416: past the pinned length` };
       const last = Math.min(m[2] === undefined ? length - 1 : Number(m[2]), length - 1, first + FILE_READ_BYTES - 1);
-      return { status: 206, headers: { "content-type": "application/octet-stream", "content-range": `bytes ${first}-${last}/${length}`, etag: `"${etag}"` }, first, last, note };
+      return { status: 206, headers: { "content-type": "application/octet-stream", "content-range": `bytes ${first}-${last}/${length}`, ...named }, first, last, note };
     };
-    const held = values.pin && file !== null ? state.files.get(`${module}/${file}`) : undefined;
+    const held = state !== null ? state.files.get(`${module}/${file}`) : undefined;
     if (held !== undefined) {
       if (ifMatch !== undefined && ifMatch !== `"${held.etag}"`) {
-        return answer(412, { "content-type": "application/json" }, Buffer.from('{"error":{"code":"precondition-failed","message":"the file\'s ETag is not one If-Match names"}}'), "412: not the pinned etag");
+        return answer(412, { "content-type": "application/json", "x-umbra-height": pinHeight }, Buffer.from('{"error":{"code":"precondition-failed","message":"the file\'s ETag is not one If-Match names"}}'), "412: not the pinned etag");
       }
       const a = ranged(held.bytes.length, held.etag, "as at the pin");
       if (a.status === 416) return answer(416, a.headers, Buffer.from('{"error":{"code":"range-not-satisfiable","message":"no byte of the range is in the file"}}'), a.note);
       return answer(a.status, a.headers, held.bytes.subarray(a.first, a.last + 1), a.note);
     }
-    if (values.pin && file !== null && pinned.has(module)) {
+    if (state !== null) {
       let p = state.manifests.get(module);
-      if (module === "mod-shielded" && wholeShielded !== undefined && ifMatch === `"${wholeShielded.manifest[file]?.etag}"`) p = wholeShielded;
+      // The whole shielded manifest's file: named by If-Match, or for the sync under way with --alternate.
+      if (module === "mod-shielded" && wholeShielded !== undefined && state === firstState
+        && (ifMatch === `"${wholeShielded.manifest[file]?.etag}"` || (ifMatch === undefined && whole()))) p = wholeShielded;
       const etag = p.manifest[file]?.etag;
       const length = fileLength(module, p.manifest, file);
-      if (ifMatch !== undefined && ifMatch !== `"${etag}"`) return answer(412, {}, Buffer.alloc(0), "412: not the pinned etag");
+      if (ifMatch !== undefined && ifMatch !== `"${etag}"`) return answer(412, { "x-umbra-height": pinHeight }, Buffer.alloc(0), "412: not the pinned etag");
       if (length !== undefined && etag !== undefined) {
-        // The bytes as they were at the pinned height: the same range of the append-only file, cut at its pinned
-        // length and read without If-Match, answered with the pinned length and etag.
+        // The bytes as they were at the pinned height: the same range of the append-only file on the latest route, cut
+        // at its pinned length and read without If-Match, answered with the pinned length and etag.
         const a = ranged(length, etag, "as at the pin");
         if (a.status === 416) return answer(416, a.headers, Buffer.from('{"error":{"code":"range-not-satisfiable","message":"no byte of the range is in the file"}}'), a.note);
-        const r = await fetch(`${upstream}${path}`, { headers: { range: `bytes=${a.first}-${a.last}` } });
+        const r = await fetch(`${upstream}/${module}/file/${file}`, { headers: { range: `bytes=${a.first}-${a.last}` } });
         const bytes = Buffer.from(await r.arrayBuffer());
         if (r.status !== 206 || bytes.length !== a.last - a.first + 1) return answer(502, {}, Buffer.alloc(0), `upstream answered ${r.status}, ${bytes.length} bytes, for bytes ${a.first}-${a.last}`);
         return answer(a.status, a.headers, bytes, a.note);
@@ -429,7 +488,7 @@ const server = createServer(async (req, res) => {
     let bytes = Buffer.from(await response.arrayBuffer());
     if (manifestRoute && response.status === 200) bytes = Buffer.from(withGenesis(bytes.toString("utf8")));
     const out = {};
-    for (const name of ["content-type", "content-range", "retry-after", "etag"]) {
+    for (const name of ["content-type", "content-range", "retry-after", "etag", "x-umbra-height"]) {
       const value = response.headers.get(name);
       if (value !== null) out[name] = value;
     }

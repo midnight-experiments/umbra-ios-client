@@ -31,7 +31,7 @@ extension UmbraWalletAppUITests {
         let app = launch(fixture: false)
         try configureStandIn(app, persist: false, follow: false)
         control("mark", body: "first sync, held at the commitments file and at the ledger parameters")
-        control("hold", body: #"{"prefix":"/mod-shielded/file/commitments","ms":12000,"times":1}"#)
+        control("hold", body: #"{"match":"^/mod-shielded/[0-9]+/file/commitments","ms":12000,"times":1}"#)
         control("hold", body: #"{"prefix":"/core-ledger-parameters/","ms":12000,"times":1}"#)
         openPublicPhrase(app)
 

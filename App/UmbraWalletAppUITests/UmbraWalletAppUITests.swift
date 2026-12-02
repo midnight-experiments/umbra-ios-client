@@ -393,7 +393,7 @@ final class UmbraWalletAppUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["shielded · scan"].waitForExistence(timeout: 5))
         XCTAssertTrue(el(app, "requests-full").exists)
         el(app, "requests-full").tap()
-        XCTAssertTrue(app.staticTexts["GET /mod-shielded/manifest"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["GET /mod-shielded/3652800/manifest"].waitForExistence(timeout: 5))
         app.openSection("scan")
         app.reveal(app.buttons["measure-scan"])
         app.buttons["measure-scan"].tap()

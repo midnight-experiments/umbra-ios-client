@@ -241,8 +241,9 @@ struct SyncStatusView: View {
     }
 }
 
-/// What keeps the files current now: the WebSocket in step (the next height applies, nothing is sent), a manifest
-/// putting them in step, the tails read every 10 seconds while the socket is down, or nothing (not following).
+/// What keeps the files current now: the WebSocket in step (the next height applies, nothing is sent), an update reading
+/// every file as of one height to put them in step, the tails read every 10 seconds while the socket is down, or nothing
+/// (not following).
 private func filesText(_ v: WalletView) -> String {
     guard let follow = v.following else { return v.socket?.state == .stopped ? "As the last sync left them" : "Read by syncs only" }
     if follow.connected { return follow.inStep ? "In step with the WebSocket" : "Being put in step" }

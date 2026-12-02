@@ -184,8 +184,8 @@ extension UmbraWalletAppUITests {
             // timeout), or about 120 s at the largest size, where the checks scroll through eight rows: a request times out
             // after 60 s and is sent again (twice at most), so the first two are held 61 s each and the third is answered.
             control("mark", body: "status: a sync held\(suffix)")
-            control("hold", body: size == nil ? #"{"prefix":"/mod-shielded/manifest","ms":58000,"times":1}"#
-                : #"{"prefix":"/mod-shielded/manifest","ms":61000,"times":2}"#)
+            control("hold", body: size == nil ? #"{"match":"^/mod-shielded/[0-9]+/manifest","ms":58000,"times":1}"#
+                : #"{"match":"^/mod-shielded/[0-9]+/manifest","ms":61000,"times":2}"#)
             tab(app, "Wallet")
             openStatus(app)
             app.buttons["sync-incremental"].tap()

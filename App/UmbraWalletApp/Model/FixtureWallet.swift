@@ -88,17 +88,21 @@ final class FixtureWallet: OpenWallet {
             p.note = note
             phases.append(p)
         }
-        phase("shielded · manifest", requests: 1, calls: 0, up: 0, down: 2_400, ms: 6, note: "height \(Self.height)")
+        phase("height", requests: 1, calls: 0, up: 0, down: 0, ms: 1, note: "the server at \(Self.height): every file is read as of height \(Self.height)")
         phase("shielded · files", requests: 2, calls: 0, up: 0, down: 3_170_000, ms: 20, note: "76,098 entries")
         phase("shielded · scan", requests: 0, calls: 0, up: 0, down: 0, ms: 1_238, note: "5 candidates")
+        phase("shielded · manifest", requests: 1, calls: 0, up: 0, down: 2_400, ms: 6, note: "height \(Self.height)")
         phase("shielded · read coins", requests: 1, calls: 1, up: 482_736, down: 45_600, ms: 97, note: "5 coins settled")
         phase("dust · walk", requests: 0, calls: 0, up: 0, down: 0, ms: 8, note: "2 chains")
         phase("parameters", requests: 1, calls: 0, up: 0, down: 700, ms: 1, note: "shieldedRootTtl 1209600 s")
         let requests = [
-            RequestLog(phase: "shielded · manifest", method: "GET", path: "mod-shielded/manifest", status: 200, bytesUp: 0, bytesDown: 2_400, ms: 3),
-            RequestLog(phase: "shielded · files", method: "GET", path: "mod-shielded/file/commitments", status: 206, bytesUp: 0, bytesDown: 2_740_000, ms: 9),
-            RequestLog(phase: "shielded · files", method: "GET", path: "mod-shielded/file/nullifiers", status: 206, bytesUp: 0, bytesDown: 430_000, ms: 4),
-            RequestLog(phase: "shielded · read coins", method: "POST", path: "mod-shielded/query/commitments?counts=8", status: 200,
+            RequestLog(phase: "height", method: "GET", path: "mod-shielded/file/commitments", status: 416, bytesUp: 0, bytesDown: 0, ms: 1),
+            RequestLog(phase: "shielded · files", method: "GET", path: "mod-shielded/\(Self.height)/file/commitments", status: 206, bytesUp: 0, bytesDown: 2_740_000,
+                       ms: 9),
+            RequestLog(phase: "shielded · files", method: "GET", path: "mod-shielded/\(Self.height)/file/nullifiers", status: 206, bytesUp: 0, bytesDown: 430_000,
+                       ms: 4),
+            RequestLog(phase: "shielded · manifest", method: "GET", path: "mod-shielded/\(Self.height)/manifest", status: 200, bytesUp: 0, bytesDown: 2_400, ms: 3),
+            RequestLog(phase: "shielded · read coins", method: "POST", path: "mod-shielded/\(Self.height)/query/commitments?counts=8", status: 200,
                        bytesUp: 482_736, bytesDown: 45_600, ms: 40),
             RequestLog(phase: "parameters", method: "GET", path: "core-ledger-parameters/v1/parameters", status: 200, bytesUp: 0, bytesDown: 700, ms: 1),
         ]

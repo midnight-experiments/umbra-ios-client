@@ -105,9 +105,10 @@ struct DetailsScreen: View {
         } content: {
             if let report {
                 Text(report.totals.calls > 0
-                     ? "The files' new bytes, the scan, then the private read of what it found once the delay passed: what a sync sends."
-                     : "The files' new bytes and the scan (and one manifest when the files had to get back in step): nothing found to read privately, "
-                        + "no mask, no call.")
+                     ? "Every file's new bytes as of one height, the scan, then the private read of what it found once the delay passed, at that "
+                        + "height: what a sync sends."
+                     : "Every file's new bytes as of one height (a topic message's, else the server's), and the scan: nothing found to read "
+                        + "privately, no manifest, no mask, no call.")
                     .font(.footnote).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 PhaseRows(phases: report.phases, totals: report.totals, key: "phase:update")
                 if !report.log.isEmpty {

@@ -46,9 +46,10 @@ struct SocketCard: View {
             return "Stopped: no new height reaches the wallet. Resync reads what is missing from the files by byte ranges, then opens the WebSocket again."
         }
         return "In step, each new height's public entries arrive here, are appended to the files held and scanned, and the wallet sends nothing "
-            + "unless they hold something of its own. Out of step (a gap, a reconnect), an update reads the files' tails and one manifest brings them "
-            + "to its counts; while the socket is down, an update reads the tails about every 10 seconds. What is found is read privately after the "
-            + "delay set in Config."
+            + "unless they hold something of its own. Out of step (a gap, a reconnect), an update reads every file's missing bytes as of one "
+            + "height, the missed message's or else the server's, and the files are in step at it; while the socket is down, an update does so "
+            + "about every 10 seconds, as of the server's height. What is found is read privately after the delay set in Config, at the height "
+            + "the files are at."
     }
 
     var body: some View {
@@ -66,7 +67,7 @@ struct SocketCard: View {
                 Pair(name: "Received in all", value: bytes(k.bytes))
                 Pair(name: "Files at height", value: "shielded \(k.shieldedHeight.map(int) ?? "–"), Dust \(k.dustHeight.map(int) ?? "–")",
                      valueID: "socket-heights")
-                Pair(name: "Files", value: k.inStep ? "in step: the next height applies" : "out of step: read by their tails, or put in step by a manifest",
+                Pair(name: "Files", value: k.inStep ? "in step: the next height applies" : "out of step: an update reads them as of one height",
                      valueID: "socket-files")
                 Pair(name: "Gaps", value: int(k.gaps), valueID: "socket-gaps")
                 Pair(name: "Updates while down, to get in step", value: "\(int(k.tailReads)), \(int(k.steps))", valueID: "socket-checks")
@@ -149,7 +150,8 @@ struct FrameRow: View {
             ForEach(Array(cells.enumerated()), id: \.offset) { _, cell in Pair(name: cell.0, value: cell.1) }
             if frame.messages.isEmpty {
                 Text(frame.type == "subscribed"
-                     ? "The server took the subscription. A height that follows the files' applies; after a reconnect an update puts the files in step."
+                     ? "The server took the subscription. A height that follows the files' applies; after a reconnect an update reads every file as "
+                        + "of the server's height, which puts them in step."
                      : "A frame with no topic message.")
                     .font(.footnote).foregroundStyle(.secondary)
             }

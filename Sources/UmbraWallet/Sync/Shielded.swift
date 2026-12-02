@@ -126,6 +126,11 @@ public final class ShieldedWallet {
     public var masks: MaskStore = [:]
     /// The group records read, by group.
     public var groups: [Int: GroupRecord] = [:]
+    /// The running content hashes of the files held from byte 0 (`commitments` and `nullifiers` when not held from a
+    /// date's pointer, the group roots always), caught up at each check.
+    var commitmentsHash = RunningHash()
+    var nullifiersHash = RunningHash()
+    var rootsHash = RunningHash()
     private var memoHeld: UpperMemo?
 
     public let storage: Storage
@@ -147,6 +152,11 @@ public final class ShieldedWallet {
 
     public var tree: TreeId { TreeId.zswapCommitments(genesis: state.genesis) }
 
+    /// The `etag` context of one of `mod-shielded`'s files: the wallet's genesis, era 0.
+    func context(_ name: String) -> FileEtagContext {
+        FileEtagContext(genesis: state.genesis, era: 0, module: SyncModule.shielded.rawValue, name: name)
+    }
+
     func memo() throws -> UpperMemo {
         if let m = memoHeld, m.tree == tree.name { return m }
         let m = try UpperMemo(tree: tree)
@@ -161,13 +171,14 @@ public final class ShieldedWallet {
         let commitments: [UInt8], nullifiers: [UInt8], roots: [UInt8]
         let masks: MaskStore
         let groups: [Int: GroupRecord]
+        let hashes: [RunningHash]
         let memo: UpperMemo?
         let written: [String: Int]
     }
 
     func snapshot() -> Snapshot {
-        Snapshot(state: state, commitments: commitments, nullifiers: nullifiers, roots: roots, masks: masks, groups: groups, memo: memoHeld,
-                 written: written)
+        Snapshot(state: state, commitments: commitments, nullifiers: nullifiers, roots: roots, masks: masks, groups: groups,
+                 hashes: [commitmentsHash, nullifiersHash, rootsHash], memo: memoHeld, written: written)
     }
 
     func restore(_ s: Snapshot) {
@@ -177,6 +188,7 @@ public final class ShieldedWallet {
         roots = s.roots
         masks = s.masks
         groups = s.groups
+        (commitmentsHash, nullifiersHash, rootsHash) = (s.hashes[0], s.hashes[1], s.hashes[2])
         memoHeld = s.memo
         written = s.written
     }
@@ -225,6 +237,7 @@ public final class ShieldedWallet {
         roots = []
         masks = [:]
         groups = [:]
+        (commitmentsHash, nullifiersHash, rootsHash) = (RunningHash(), RunningHash(), RunningHash())
         memoHeld = nil
         written = [:]
     }
@@ -289,7 +302,10 @@ private func syncOnce(_ ctx: SyncContext, _ wallet: ShieldedWallet) async throws
     // A wallet with a start date, at its first sync: the date map, read whole, gives where each file starts.
     if first, let date = options.startDate, let dateMap = m.names["date-map"], wallet.commitments.isEmpty, wallet.nullifiers.isEmpty {
         try await meter.phase("shielded · date map") { note in
-            let map = try decodeDateMap(try await client.fileWhole("date-map", etag: dateMap.etag))
+            let bytes = try await client.fileWhole("date-map", etag: dateMap.etag)
+            var hash = RunningHash()
+            _ = try etagCheck("date-map", bytes, wallet.context("date-map"), &hash, dateMap.etag)
+            let map = try decodeDateMap(bytes)
             let (commitments, nullifiers) = try startPointer(map, date: date, stepBackDays: options.stepBackDays)
             wallet.state.start = (commitments, nullifiers)
             wallet.state.scanned = commitments
@@ -323,11 +339,15 @@ private func syncOnce(_ ctx: SyncContext, _ wallet: ShieldedWallet) async throws
                                                                etag: paths.etag, align: nodeBytes)
                 }
             }
-            // A file held whole hashes to the manifest's etag; a file held from a date's pointer cannot be checked so.
+            // A file held from byte 0 hashes to the manifest's etag; a file held from a date's pointer cannot be checked so.
             var checks: [String] = []
-            if wallet.state.start.commitments == 0 { checks.append(try etagCheck("commitments", wallet.commitments, done.names["commitments"]!.etag)) }
-            if wallet.state.start.nullifiers == 0 { checks.append(try etagCheck("nullifiers", wallet.nullifiers, done.names["nullifiers"]!.etag)) }
-            if let paths = done.names["paths"] { checks.append(try etagCheck("paths", wallet.roots, paths.etag)) }
+            if wallet.state.start.commitments == 0 {
+                checks.append(try etagCheck("commitments", wallet.commitments, wallet.context("commitments"), &wallet.commitmentsHash, done.names["commitments"]!.etag))
+            }
+            if wallet.state.start.nullifiers == 0 {
+                checks.append(try etagCheck("nullifiers", wallet.nullifiers, wallet.context("nullifiers"), &wallet.nullifiersHash, done.names["nullifiers"]!.etag))
+            }
+            if let paths = done.names["paths"] { checks.append(try etagCheck("paths", wallet.roots, wallet.context("paths"), &wallet.rootsHash, paths.etag)) }
             note("commitments \(heldBefore) → \(wallet.commitmentsHeld), nullifiers \(nullifiersHeldBefore) → \(wallet.nullifiersHeld), "
                  + "group roots \(wallet.rootsHeld); etag checked: \(checks.isEmpty ? "none (files held from a date)" : checks.joined(separator: ", "))")
             return done
@@ -506,9 +526,10 @@ private func syncOnce(_ ctx: SyncContext, _ wallet: ShieldedWallet) async throws
                            newCandidates: found, settled: settled, dropped: dropped, pending: wallet.state.candidates.count, first: first)
 }
 
-private func etagCheck(_ name: String, _ bytes: [UInt8], _ etag: String) throws -> String {
-    let digest = Bytes.sha256Hex(bytes)
-    if digest != etag { throw WalletError("file/\(name) as read does not hash to the manifest's etag (\(digest) against \(etag))") }
+/// Checks a copy held from byte 0 against a manifest's `etag`, with its running hash.
+func etagCheck(_ name: String, _ bytes: [UInt8], _ context: FileEtagContext, _ hash: inout RunningHash, _ etag: String) throws -> String {
+    let computed = try fileEtag(context, contentHash: hash.digest(bytes))
+    if computed != etag { throw WalletError("file/\(name) as read does not hash to the manifest's etag (\(computed) against \(etag))") }
     return name
 }
 

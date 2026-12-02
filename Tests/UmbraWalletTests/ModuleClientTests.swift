@@ -60,6 +60,8 @@ final class ModuleClientTests: XCTestCase {
         var file: [UInt8]
         var limit: Int
         var ignoreRange = false
+        /// The `ETag` of the file's bytes: their SHA-256 unless a test gives the file's etag.
+        var etagOf: ([UInt8]) -> String = TailServer.tag
         /// Called after each answer, with the number of answers so far: a block may land.
         var after: ((TailServer, Int) -> Void)?
         private(set) var answers = 0
@@ -76,7 +78,7 @@ final class ModuleClientTests: XCTestCase {
                 answers += 1
                 after?(self, answers)
             }
-            let tag = TailServer.tag(file)
+            let tag = etagOf(file)
             var headers = ["etag": "\"\(tag)\""]
             if let match = request.headers["If-Match"], match != "\"\(tag)\"" { return HTTPResponse(status: 412, headers: headers, body: Data()) }
             if ignoreRange { return HTTPResponse(status: 200, headers: headers, body: Data(file)) }

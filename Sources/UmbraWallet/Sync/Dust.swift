@@ -231,6 +231,12 @@ public final class DustWallet {
     /// `file/generation-paths`: the generation tree's full groups' roots, as at the copy's height.
     public var generationRoots: [UInt8] = []
     public var masks: MaskStore = [:]
+    /// The running content hashes of the files held from byte 0: the first-coins map (when not held from a date's
+    /// pointer), the group roots of the commitment tree, and the spend file's full chunks (its bytes up to the chunk a
+    /// read begins at, which never change after).
+    var mapHash = RunningHash()
+    var rootsHash = RunningHash()
+    var spendsHash = RunningHash()
     private var memoHeld: UpperMemo?
 
     public let storage: Storage
@@ -277,6 +283,11 @@ public final class DustWallet {
     }
 
     public var tree: TreeId { TreeId.dustCommitments(genesis: state.genesis, eraFirstHeight: state.eraFirstHeight) }
+
+    /// The `etag` context of one of `mod-dust`'s files: the wallet's genesis and ledger era.
+    func context(_ name: String) -> FileEtagContext {
+        FileEtagContext(genesis: state.genesis, era: state.eraFirstHeight, module: SyncModule.dust.rawValue, name: name)
+    }
     public var generationTree: TreeId { TreeId.dustGenerations(genesis: state.genesis, eraFirstHeight: state.eraFirstHeight) }
 
     func memo() throws -> UpperMemo {
@@ -294,13 +305,15 @@ public final class DustWallet {
         let spendsFileStart: Int, spendsFileEntries: Int, spendsFileVersion: Int
         let spends: SpendColumns
         let masks: MaskStore
+        let hashes: [RunningHash]
         let memo: UpperMemo?
         let written: [String: String]
     }
 
     func snapshot() -> Snapshot {
         Snapshot(state: state, map: map, roots: roots, generationRoots: generationRoots, spendsFile: spendsFile, spendsFileStart: spendsFileStart,
-                 spendsFileEntries: spendsFileEntries, spendsFileVersion: spendsFileVersion, spends: spends, masks: masks, memo: memoHeld, written: written)
+                 spendsFileEntries: spendsFileEntries, spendsFileVersion: spendsFileVersion, spends: spends, masks: masks,
+                 hashes: [mapHash, rootsHash, spendsHash], memo: memoHeld, written: written)
     }
 
     func restore(_ s: Snapshot) {
@@ -314,6 +327,7 @@ public final class DustWallet {
         spendsFileVersion = s.spendsFileVersion
         spends = s.spends
         masks = s.masks
+        (mapHash, rootsHash, spendsHash) = (s.hashes[0], s.hashes[1], s.hashes[2])
         memoHeld = s.memo
         written = s.written
     }
@@ -387,6 +401,7 @@ public final class DustWallet {
         roots = []
         generationRoots = []
         masks = [:]
+        (mapHash, rootsHash, spendsHash) = (RunningHash(), RunningHash(), RunningHash())
         memoHeld = nil
         written = [:]
     }
@@ -638,7 +653,10 @@ private func dustSyncOnce(_ ctx: SyncContext, _ wallet: DustWallet) async throws
     // A wallet with a start date, at its first sync: the date map, read whole, gives where each file starts.
     if first, let date = options.startDate, let dateMap = m.names["date-map"], wallet.map.isEmpty, wallet.spends.count == 0 {
         try await meter.phase("dust · date map") { note in
-            let map = try decodeDateMap(try await client.fileWhole("date-map", etag: dateMap.etag))
+            let bytes = try await client.fileWhole("date-map", etag: dateMap.etag)
+            var hash = RunningHash()
+            _ = try etagCheck("date-map", bytes, wallet.context("date-map"), &hash, dateMap.etag)
+            let map = try decodeDateMap(bytes)
             let (spends, firstCoins) = try startPointer(map, date: date, stepBackDays: options.stepBackDays)
             // The spend file is read from the start of the chunk holding the pointer's entry.
             let chunkStart = spends / spendChunkEntries * spendChunkEntries
@@ -653,6 +671,8 @@ private func dustSyncOnce(_ ctx: SyncContext, _ wallet: DustWallet) async throws
     let mapBefore = wallet.mapHeld
     let spendsBefore = wallet.spendsFileHeld
     var changeRange: [UInt8] = []
+    var spendsWord: String?
+    let identity: () async throws -> Void = { try await dustIdentity(client, wallet) }
     m = try await meter.phase("dust · files") { note in
         let done = try await withCurrentManifest(client, m) { now in
             let fc = now.names["first-coins"]!
@@ -665,7 +685,10 @@ private func dustSyncOnce(_ ctx: SyncContext, _ wallet: DustWallet) async throws
                 changeRange += try await client.fileRange("first-coins-changes", start: from, end: changes.entries! * firstCoinChangeBytes,
                                                           etag: changes.etag, align: firstCoinChangeBytes)
             }
-            try await readSpends(client, wallet)
+            if let read = try await readSpends(client, wallet, identity: identity) {
+                try wallet.apply(read)
+                spendsWord = read.word
+            }
             if wallet.spendsFileHeld < now.names["spends"]!.entries! {
                 throw WalletError("file/spends gave \(wallet.spendsFileHeld) entries where the manifest names \(now.names["spends"]!.entries!)")
             }
@@ -675,9 +698,14 @@ private func dustSyncOnce(_ ctx: SyncContext, _ wallet: DustWallet) async throws
             try await readGenerationRoots(client, wallet, copy, now)
         }
         var checks: [String] = []
-        if wallet.state.start.firstCoins == 0 { checks.append(try etagCheck("first-coins", wallet.map, done.names["first-coins"]!.etag)) }
-        checks.append(try etagCheck("paths", wallet.roots, done.names["paths"]!.etag))
-        checks.append(try etagCheck("generation-paths", wallet.generationRoots, done.names["generation-paths"]!.etag))
+        if wallet.state.start.firstCoins == 0 {
+            checks.append(try etagCheck("first-coins", wallet.map, wallet.context("first-coins"), &wallet.mapHash, done.names["first-coins"]!.etag))
+        }
+        if let word = spendsWord { checks.append(word) }
+        checks.append(try etagCheck("paths", wallet.roots, wallet.context("paths"), &wallet.rootsHash, done.names["paths"]!.etag))
+        var generation = RunningHash()
+        checks.append(try etagCheck("generation-paths", wallet.generationRoots, wallet.context("generation-paths"), &generation,
+                                    done.names["generation-paths"]!.etag))
         note("first coins \(mapBefore) → \(wallet.mapHeld), spends \(spendsBefore) → \(wallet.spendsFileHeld), change log +\(changeRange.count / firstCoinChangeBytes), "
              + "group roots \(wallet.roots.count / nodeBytes) and \(wallet.generationRoots.count / nodeBytes); etag checked: \(checks.joined(separator: ", "))")
         return done
@@ -885,23 +913,56 @@ private func dustSyncOnce(_ ctx: SyncContext, _ wallet: DustWallet) async throws
                        pending: wallet.state.candidates.count, first: first)
 }
 
-private func etagCheck(_ name: String, _ bytes: [UInt8], _ etag: String) throws -> String {
-    let digest = Bytes.sha256Hex(bytes)
-    if digest != etag { throw WalletError("file/\(name) as read does not hash to the manifest's etag (\(digest) against \(etag))") }
-    return name
+/// A read of `file/spends` (`readSpends`), applied to the wallet by `DustWallet.apply`.
+struct SpendsRead {
+    /// The chunk the bytes begin at, and the file's byte where it starts.
+    let chunk: Int
+    let at: Int
+    let bytes: [UInt8]
+    /// The running hash of the copy's full chunks after the read.
+    let hash: RunningHash
+    let checked: Bool
+    /// For the sync's note.
+    let word: String
+}
+
+extension DustWallet {
+    /// Applies a read of the spend file: its bytes take the copy's place from the chunk it begins at.
+    func apply(_ read: SpendsRead) throws {
+        if spendsFile.isEmpty && spendsFileHeld == state.start.spends { spendsFileStart = read.at }
+        try replaceSpends(fromChunk: read.chunk, at: read.at, bytes: read.bytes)
+        spendsHash = read.hash
+    }
+}
+
+/// Throws `SyncRestart` when the latest `mod-dust` manifest is of another chain or ledger era than the wallet's: what a
+/// file that does not hash to its `ETag`, or is shorter than held, is first asked.
+func dustIdentity(_ client: ModuleClient, _ wallet: DustWallet) async throws {
+    let latest = try await client.latestManifest()
+    if latest.genesis != wallet.state.genesis { throw SyncRestart(why: .genesis, message: "the server's genesis is not the copy's") }
+    if latest.eraFirstHeight != wallet.state.eraFirstHeight {
+        throw SyncRestart(why: .era, message: "a new ledger era starts at \(latest.eraFirstHeight.map(String.init) ?? "undefined")")
+    }
 }
 
 /// Reads `file/spends` from the start of the chunk holding the next entry of the copy's bytes (`dust/spend-file.md`): the
 /// index `spends-chunks` from that chunk's entry by tail, then the spend file from where the index says the chunk starts
 /// to its end, by tail, every range after the first naming the first answer's `ETag` (a block rewrites the chunk still
-/// filling). A `412` reads again from the same chunk. The bytes read take the place of the copy's from that chunk on, and
-/// their entries the place of those in memory. Returns the spend file's tail, or nil when the index has no chunk past
-/// the copy (nothing new).
-@discardableResult
-func readSpends(_ client: ModuleClient, _ wallet: DustWallet) async throws -> FileTail? {
+/// filling). A `412` reads again from the same chunk. A copy held from the file's first entry is checked: its full
+/// chunks' running hash and the bytes read give the file's `etag`, compared with the answer's; on a difference
+/// `identity` is asked, then the file is read whole again. Nothing of the wallet changes here. Nil when the index has no
+/// chunk past the copy, or the server's file is shorter than the copy (nothing new).
+func readSpends(_ client: ModuleClient, _ wallet: DustWallet, identity: () async throws -> Void) async throws -> SpendsRead? {
     let held = wallet.spendsFileHeld
     let chunk = held / spendChunkEntries
-    let index = try await client.fileTail("spends-chunks", from: chunk * spendIndexEntryBytes, align: spendIndexEntryBytes)
+    let context = wallet.state.start.spends == 0 ? wallet.context("spends") : nil
+    let index: FileTail
+    do {
+        index = try await client.fileTail("spends-chunks", from: chunk * spendIndexEntryBytes, align: spendIndexEntryBytes)
+    } catch is FileShorterThanHeld {
+        try await identity()
+        return nil
+    }
     if index.bytes.isEmpty {
         // A 416 at the index's entry of the chunk: no chunk past the copy's full ones is opened.
         if held % spendChunkEntries != 0 { throw WalletError("file/spends-chunks has no entry for chunk \(chunk), which the wallet holds part of") }
@@ -916,22 +977,41 @@ func readSpends(_ client: ModuleClient, _ wallet: DustWallet) async throws -> Fi
         ? local >= 0 && local < wallet.spendsFile.count && (try? spendChunkEnd(wallet.spendsFile, at: local).first) == chunk * spendChunkEntries
         : local == wallet.spendsFile.count
     if !fits { throw WalletError("file/spends-chunks gives chunk \(chunk) the start \(start), not where the wallet's copy holds it") }
-    var attempt = 0
-    while true {
-        do {
-            let tail = try await client.fileTail("spends", from: start, pinned: true)
-            if tail.bytes.isEmpty {
-                if holdsChunk { throw WalletError("file/spends holds no byte from \(start), where the wallet's copy holds chunk \(chunk)") }
-                return tail
+    func pinnedTail(from: Int) async throws -> FileTail {
+        var attempt = 0
+        while true {
+            do {
+                return try await client.fileTail("spends", from: from, pinned: true)
+            } catch is MovedOn where attempt < 8 {
+                // A block rewrote the chunk between two answers: the read starts again from the chunk.
+                attempt += 1
             }
-            if first { wallet.spendsFileStart = start }
-            try wallet.replaceSpends(fromChunk: chunk, at: start, bytes: tail.bytes)
-            return tail
-        } catch is MovedOn where attempt < 8 {
-            // A block rewrote the chunk between two answers: the read starts again from the chunk.
-            attempt += 1
         }
     }
+    let tail: FileTail
+    do {
+        tail = try await pinnedTail(from: start)
+    } catch is FileShorterThanHeld {
+        try await identity()
+        return nil
+    }
+    if tail.bytes.isEmpty {
+        if holdsChunk { throw WalletError("file/spends holds no byte from \(start), where the wallet's copy holds chunk \(chunk)") }
+        return nil
+    }
+    var hash = wallet.spendsHash
+    guard let context else { return SpendsRead(chunk: chunk, at: start, bytes: tail.bytes, hash: hash, checked: false, word: "spends not checked (held from a date)") }
+    guard let etag = tail.etag else { return SpendsRead(chunk: chunk, at: start, bytes: tail.bytes, hash: hash, checked: false, word: "spends not checked (no ETag)") }
+    if try fileEtag(context, contentHash: hash.digest(wallet.spendsFile, upTo: local, then: tail.bytes)) == etag {
+        return SpendsRead(chunk: chunk, at: start, bytes: tail.bytes, hash: hash, checked: true, word: "spends")
+    }
+    // A difference: the copy is kept; another chain or era starts the sync again, else the file is read whole again.
+    try await identity()
+    let whole = try await pinnedTail(from: 0)
+    guard let wholeEtag = whole.etag, try fileEtag(context, bytes: whole.bytes) == wholeEtag else {
+        throw WalletError("file/spends read whole does not hash to its ETag")
+    }
+    return SpendsRead(chunk: 0, at: 0, bytes: whole.bytes, hash: RunningHash(), checked: true, word: "spends read whole again (the copy did not hash to the ETag)")
 }
 
 /// The generation tree's full groups' roots at the manifest's height. Its entries change in place, so a wallet with no

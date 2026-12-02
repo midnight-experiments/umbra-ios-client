@@ -74,6 +74,7 @@ final class SpendFileTests: XCTestCase {
         init(entries: Int, limit: Int = 1 << 20) {
             let made = testSpendFile(entries: entries)
             spends = TailServer(file: made.file, limit: limit)
+            spends.etagOf = SpendFileTests.spendsEtag
             index = TailServer(file: made.index, limit: limit)
         }
 
@@ -91,9 +92,29 @@ final class SpendFileTests: XCTestCase {
         }
     }
 
+    /// The test chain's genesis and era, which the wallet's copy is of.
+    static let genesis = String(repeating: "0d", count: 32)
+    static let era = 2
+
+    /// The spend file's etag on the test chain.
+    static func spendsEtag(_ bytes: [UInt8]) -> String {
+        try! fileEtag(genesis: genesis, era: era, module: "mod-dust", name: "spends", bytes: bytes)
+    }
+
     private func dustWallet(_ storage: Storage = MemoryStorage()) throws -> DustWallet {
         let file = try WalletStateFile(storage: storage, key: "wallet/w/s/wallet.plist")
-        return DustWallet(storage: storage, prefix: "wallet/w/s/dust", stateFile: file)
+        let wallet = DustWallet(storage: storage, prefix: "wallet/w/s/dust", stateFile: file)
+        wallet.state.genesis = SpendFileTests.genesis
+        wallet.state.eraFirstHeight = SpendFileTests.era
+        return wallet
+    }
+
+    /// A read of the spend file, applied; the manifest is never asked (no difference expected).
+    @discardableResult
+    private func readSpends(_ client: ModuleClient, _ wallet: DustWallet) async throws -> SpendsRead? {
+        let read = try await UmbraWallet.readSpends(client, wallet, identity: { XCTFail("no manifest expected") })
+        if let read { try wallet.apply(read) }
+        return read
     }
 
     func testTheTestEncoderWritesChunksTheDecoderReads() throws {
@@ -130,9 +151,9 @@ final class SpendFileTests: XCTestCase {
         let transport = routes.transport
         let client = ModuleClient(base: "http://stand-in", module: .dust, transport: transport, meter: Meter())
         let wallet = try dustWallet()
-        let tail = try await readSpends(client, wallet)
+        let read = try await readSpends(client, wallet)
         XCTAssertEqual(wallet.spendsFile, routes.spends.file)
-        XCTAssertEqual(tail?.etag, TailServer.tag(routes.spends.file))
+        XCTAssertEqual(read?.checked, true, "held from the first entry: checked against the ETag")
         XCTAssertEqual(wallet.spendsFileHeld, 9000)
         XCTAssertEqual(wallet.spends.positions, testSpends(0..<9000).map(\.position))
         XCTAssertEqual(transport.sent.map { "\($0.url.lastPathComponent) \($0.headers["Range"]!)" }, ["spends-chunks bytes=0-", "spends bytes=0-"])
@@ -184,6 +205,7 @@ final class SpendFileTests: XCTestCase {
         routes.grow(to: 7000)
         let chunkOne = try spendIndexStarts(routes.index.file)[1]
         let fresh = TailServer(file: routes.spends.file, limit: 20_000)
+        fresh.etagOf = SpendFileTests.spendsEtag
         fresh.after = { s, n in if n == 1 { s.file = testSpendFile(entries: 7100).file } }
         let index = routes.index
         let transport = StandInTransport { request, _ in request.url.path.hasSuffix("/file/spends-chunks") ? index.answer(request) : fresh.answer(request) }

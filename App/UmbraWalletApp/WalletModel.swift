@@ -129,12 +129,13 @@ extension Wallet: OpenWallet {
 }
 
 extension WalletView {
-    /// The same view with the following's status and the socket's record replaced.
+    /// The same view with the following's status and the socket's record replaced; every other field kept (the delay and
+    /// the blocks left before a private read, the transfers sent among them).
     func with(following: FollowingStatus?, socket: SocketView?) -> WalletView {
         WalletView(walletId: walletId, server: server, network: network, addresses: addresses, genesis: genesis, shieldedHeight: shieldedHeight,
                    shieldedBlockTime: shieldedBlockTime, entries: entries, coins: coins, balances: balances, pending: pending, dust: dust,
                    parameters: parameters, prover: prover, node: node, feeReady: feeReady, tables: tables, held: held, padding: padding,
-                   following: following, socket: socket, sent: sent)
+                   following: following, socket: socket, readDelay: readDelay, readIn: readIn, sent: sent)
     }
 }
 

@@ -7,8 +7,16 @@
 //
 // What following new heights changes (a frame, a sync the follower asked for) reaches the screens through the model's
 // `onChange`; of the states that arrive, the latest made is kept. The WebSocket closes when the app leaves the
-// foreground and opens again, after a sync, when it returns.
+// foreground and opens again when it returns.
 //
+// A sync, which reads the manifests and the masks and makes the PIR calls whatever the scan found, runs on the user's
+// request: opening the wallet (at launch, Restore, Create), unlocking it (the device locked while the app was away, then
+// unlocked: the return syncs), Incremental Sync and Full Sync in the status's list, Sync now on the incoming banner,
+// Resync on the WebSocket card, Config's Save Changes and Sync. Every other update is the wallet's incremental path
+// (`Wallet.update`): the files' missing bytes, the scan, and the private read of what it found once Config's delay has
+// passed: a return after a minute or more away runs it here; the follower runs it for a missed height and while the
+// socket is down, and a topic message in step brings its bytes.
+
 // The scan on the GPU (`MetalScan`) is made here, once: its kernels are compiled at launch off the main thread when
 // Config chooses Metal, and it is told whether the app is in the foreground (iOS refuses GPU work from the background;
 // a scan asked for then runs on the CPU's cores). In Debug builds the UI tests' launch arguments can take the Metal
@@ -104,10 +112,17 @@ final class AppModel: ObservableObject {
     let metal: MetalScan
     /// Whether the app is in the foreground, as the scan asks it from the wallet's thread.
     private let foreground = ForegroundFlag()
-    private var lastSync = Date.distantPast
     private var refresher: Timer?
-    /// The interval of the following the app closed when it left the foreground: on return, a sync, then the socket.
-    private var resumeFollowing: Int?
+    /// Whether the app followed new heights when it left the foreground: on return, the socket again.
+    private var resumeFollowing = false
+    /// When the app last left the foreground; nil while it is in it.
+    private var backgroundedAt: Date?
+    /// Whether the device locked (its protected data became unavailable) since the app was last active: the return is
+    /// then the wallet unlocked, and syncs as an opening does.
+    private var lockedSinceActive = false
+
+    /// How long the app must have been away for its return to run an incremental update.
+    static let returnAfterSeconds: Double = 60
 
     init() {
         var fixture = false
@@ -134,6 +149,10 @@ final class AppModel: ObservableObject {
                 Task { @MainActor in self?.take(next) }
             }
             await self.launch(fixture: fixture)
+        }
+        // The device locked: the next return to the app is the wallet unlocked.
+        NotificationCenter.default.addObserver(forName: UIApplication.protectedDataWillBecomeUnavailableNotification, object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor in self?.lockedSinceActive = true }
         }
     }
 
@@ -225,9 +244,11 @@ final class AppModel: ObservableObject {
             }
             let next = try await model.handle(request, phases: report)
             take(next)
-            if case .sync = request { lastSync = Date() }
             switch request {
-            case .sync, .history:
+            case .sync:
+                // The sync's own report: the topic's tail reads may have added theirs since.
+                if let failed = next?.reports.last(where: { isSyncProper($0) })?.error { error = failed }
+            case .history:
                 if let failed = next?.reports.last?.error { error = failed }
             default:
                 break
@@ -256,7 +277,7 @@ final class AppModel: ObservableObject {
             }
         }
         await run("Syncing…", .sync)
-        if c.follow { await run("", .follow(everyHeights: c.every)) }
+        if c.follow { await run("", .follow) }
     }
 
     /// OK on the Restore screen: the words typed open the wallet; an invalid phrase is refused before anything is
@@ -329,10 +350,10 @@ final class AppModel: ObservableObject {
     func fullSync() async {
         guard let s = state else { return }
         notice = ""
-        let every = s.view.following == nil ? nil : (s.view.socket?.everyHeights ?? config.every)
+        let follows = s.view.following != nil
         guard await run("Deleting what was synced…", .forget(walletId: s.view.walletId)) else { return }
         await run("Syncing…", .sync)
-        if let every { await run("", .follow(everyHeights: every)) }
+        if follows { await run("", .follow) }
     }
 
     /// Logout: the wallet closes, everything stored for it on this device is deleted (what each server it synced from
@@ -369,25 +390,31 @@ final class AppModel: ObservableObject {
         if let next = try? await model.handle(.view), busy.isEmpty { take(next) }
     }
 
-    /// Coming back to the app. When it followed new heights as it left: a sync of what is missing, then the socket again
-    /// (whatever the sync's outcome: a server back later is reached again through the socket's own sync). Otherwise, a
-    /// minute or more after the last sync, a sync as at launch; not after Stop WebSocket, as the web wallet's.
+    /// Coming back to the app. The device locked meanwhile: the wallet was unlocked, and syncs as at an opening. Else,
+    /// after a minute or more away, an incremental update (the files' tails, the scan, the private read of what it found
+    /// once the delay has passed); not after Stop WebSocket, which asks for nothing on its own until Resync, nor while a
+    /// request runs. Under a minute: nothing read. Then the socket again when the wallet followed as it left.
     func becameActive() async {
+        let away = backgroundedAt.map { Date().timeIntervalSince($0) }
+        let unlocked = lockedSinceActive
+        backgroundedAt = nil
+        lockedSinceActive = false
         guard let s = state else { return }
-        if let every = resumeFollowing {
-            resumeFollowing = nil
+        let follows = resumeFollowing
+        resumeFollowing = false
+        if unlocked {
             await run("Syncing…", .sync)
-            await run("", .follow(everyHeights: every))
-            return
+        } else if let away, away >= Self.returnAfterSeconds, busy.isEmpty, s.view.socket?.state != .stopped || follows {
+            await run("Updating…", .update)
         }
-        guard busy.isEmpty, s.view.following == nil, s.view.socket?.state != .stopped, Date().timeIntervalSince(lastSync) >= 60 else { return }
-        await run("Syncing…", .sync)
+        if follows { await run("", .follow) }
     }
 
     /// Leaving the foreground: a socket does not live in the background, so following stops, to start again on return.
     func enteredBackground() async {
-        guard let s = state, s.view.following != nil, let socket = s.view.socket else { return }
-        resumeFollowing = socket.everyHeights
+        backgroundedAt = Date()
+        guard let s = state, s.view.following != nil else { return }
+        resumeFollowing = true
         if let next = try? await model.handle(.unfollow) { take(next) }
     }
 
@@ -399,7 +426,7 @@ final class AppModel: ObservableObject {
     /// Resync: what is missing first, by byte ranges from the counts held; the socket opens again after a sync that
     /// passed.
     func resync() async {
-        if await run("Syncing…", .sync) { await run("", .follow(everyHeights: config.every)) }
+        if await run("Syncing…", .sync) { await run("", .follow) }
     }
 
     func startRefreshing() {
@@ -419,7 +446,7 @@ final class AppModel: ObservableObject {
     /// Save Changes (and Sync, with a wallet open): the configuration typed becomes the one in effect; an open wallet
     /// moves to it with the keys it holds.
     func applyConfig() async {
-        draft.every = max(0, draft.every)
+        draft.delay = max(0, draft.delay)
         config = draft
         config.save()
         notice = ""
@@ -431,7 +458,7 @@ final class AppModel: ObservableObject {
         guard await run("Applying the configuration…", .configure(server: c.serverTrimmed, options: c.walletOptions, persist: c.persist, scanner: c.scanner))
         else { return }
         guard await run("Syncing…", .sync) else { return }
-        await run("", c.follow ? .follow(everyHeights: c.every) : .unfollow)
+        await run("", c.follow ? .follow : .unfollow)
         notice = "Saved and synced."
     }
 
@@ -516,8 +543,9 @@ final class AppModel: ObservableObject {
 
     var view: WalletView? { state?.view }
 
-    /// The last sync proper that passed: a read of where coins were spent is a report too, and not a sync.
-    var lastSyncReport: SyncReport? { state?.reports.last { !isSpendRead($0) && $0.error == nil } }
+    /// The last sync proper that passed: a read of where coins were spent, the tail reads and a step are reports too,
+    /// and not syncs.
+    var lastSyncReport: SyncReport? { state?.reports.last { isSyncProper($0) && $0.error == nil } }
 
     var running: Bool { !busy.isEmpty }
 

@@ -393,7 +393,7 @@ final class UmbraWalletAppUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["shielded · scan"].waitForExistence(timeout: 5))
         XCTAssertTrue(el(app, "requests-full").exists)
         el(app, "requests-full").tap()
-        XCTAssertTrue(app.staticTexts["GET /mod-shielded/manifest"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["GET /mod-shielded/3652800/manifest"].waitForExistence(timeout: 5))
         app.openSection("scan")
         app.reveal(app.buttons["measure-scan"])
         app.buttons["measure-scan"].tap()
@@ -522,16 +522,16 @@ final class UmbraWalletAppUITests: XCTestCase {
         f.typeText(text)
     }
 
-    /// The banner of coins seen and not fetched while following with a sync every 5 heights (the fixture's made-up
-    /// following: 2 heights received since the last sync), and the status while following.
+    /// The banner of incoming coins while following with a delay of 5 blocks before a private read (the fixture's made-up
+    /// following: the coin found 2 heights ago), and the status while following.
     func testPendingBannerWhileFollowing() {
         let app = XCUIApplication()
         app.launchArguments = ["-UmbraUITestReset", "-UmbraUITestFixture", "-UmbraUITestFixtureFollowing"]
         app.launch()
         let when = app.staticTexts["pending-when"]
         XCTAssertTrue(when.waitForExistence(timeout: 20))
-        XCTAssertEqual(when.label, "Seen on the chain; its amount arrives with the next fetch, in 3 blocks.")
-        XCTAssertTrue(app.staticTexts["1 new coin not fetched yet"].exists)
+        XCTAssertEqual(when.label, "Seen on the chain by this device's scan; an update reads its amount privately in 3 blocks, or Sync now at once.")
+        XCTAssertEqual(app.staticTexts["pending-what"].label, "1 incoming coin")
         let status = app.buttons["sync-status"]
         XCTAssertTrue(status.label.hasPrefix("Height 3,652,802"), status.label)
         XCTAssertTrue(status.label.hasSuffix("following new heights"), status.label)

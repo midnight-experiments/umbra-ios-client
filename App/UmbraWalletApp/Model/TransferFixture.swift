@@ -118,7 +118,7 @@ final class TransferFixtureWallet: OpenWallet {
 
     func currentState(version: Int, scanSetup: String?) throws -> WalletState {
         WalletState(view: try wallet.view(at: now), reports: reports, lastFull: reports.last { $0.kind == "first" },
-                    lastIncremental: reports.last { $0.kind == "incremental" }, synced: wallet.synced,
+                    lastIncremental: reports.last { $0.kind == "incremental" }, lastUpdate: nil, synced: wallet.synced,
                     scanner: "cpu (transfer fixture)", scanSetup: nil, scanMeasurements: [], version: version)
     }
 
@@ -170,6 +170,9 @@ final class TransferFixtureWallet: OpenWallet {
         progress?(report.phases)
         return report
     }
+
+    /// Nothing is read: the fixture sends no request, and has no update between its syncs.
+    func updateFiles() async {}
 
     func readSpends() async -> SyncReport { await syncNow(progress: nil) }
 

@@ -1,7 +1,7 @@
 // The wallet's model: one actor that owns the open wallet and takes the requests of the web wallet's `src/worker.ts`
-// (open, configure, sync, history, measure the scan, view, follow, unfollow, close, forget), and Logout's (the wallet
-// closed, then everything stored for it deleted), one at a time in the order they came, and answers each with the state
-// the screens draw.
+// (open, configure, sync, history, measure the scan, view, follow, unfollow, close, forget), an incremental update
+// (`update`), and Logout's (the wallet closed, then everything stored for it deleted), one at a time in the order they
+// came, and answers each with the state the screens draw.
 //
 // The secret reaches it once, at open, and is not kept here: the keys stay in the Rust library behind the wallet's
 // `WalletKeys`, and the Keychain holds the secret (`KeyStore`). A move to another server or other options
@@ -16,9 +16,10 @@
 // (`TransferModel`).
 //
 // Following new heights: `follow` starts the wallet's `Follow` and its socket's loop on this actor, so the frames and
-// the requests take the wallet in turn. The syncs the follower asks for (when the subscription is taken, and every N
-// heights) join the line of requests; the follower is told of every sync, and holds the frames that arrive during it,
-// or during the read of where coins were spent or the scan's measurement. After each frame the screens are told
+// the requests take the wallet in turn. A sync runs on its user's request. The follower's own work, an incremental update
+// (the files' tails, the scan, a manifest to get back in step, the private read of what was found once the wallet's
+// delay has passed), joins the line of requests. The follower is told of every sync, and holds the frames that arrive
+// during it, during its own work, a return's update, the read of where coins were spent or the scan's measurement. After each frame the screens are told
 // (`onChange`): the whole state when the wallet is idle, the socket's record alone while an operation runs on it (its
 // view is not read then). `unfollow` stops at once, ahead of the line, as the web wallet's Stop WebSocket does.
 
@@ -33,10 +34,13 @@ enum WalletRequest: Sendable {
     /// Moves the open wallet to another server or other options, with the keys it holds: no secret is given again.
     case configure(server: String, options: WalletOptions, persist: Bool, scanner: String)
     case sync
+    /// An incremental update (the return to the app after a minute away): the files' tails, the scan, and the private
+    /// read of what it found once the wallet's delay has passed.
+    case update
     case history
     case measureScan
     case view
-    case follow(everyHeights: Int)
+    case follow
     case unfollow
     case close
     /// Drops everything synced for the open wallet, the wallet `walletId`: what it holds, and every store Application
@@ -54,6 +58,8 @@ struct WalletState: Sendable {
     /// than all of them) and saved with the wallet's data, so they show at a launch before any sync ends.
     let lastFull: SyncReport?
     let lastIncremental: SyncReport?
+    /// The last incremental update, in memory only.
+    let lastUpdate: SyncReport?
     let synced: Bool
     let scanner: String
     /// How the Metal scan was prepared at this launch, or why it is not used.
@@ -65,7 +71,7 @@ struct WalletState: Sendable {
     /// The same state with the following's status and the socket's record of a later moment.
     func with(following: FollowingStatus?, socket: SocketView?, version: Int) -> WalletState {
         WalletState(view: view.with(following: following, socket: socket), reports: reports, lastFull: lastFull, lastIncremental: lastIncremental,
-                    synced: synced, scanner: scanner, scanSetup: scanSetup, scanMeasurements: scanMeasurements, version: version)
+                    lastUpdate: lastUpdate, synced: synced, scanner: scanner, scanSetup: scanSetup, scanMeasurements: scanMeasurements, version: version)
     }
 }
 
@@ -73,6 +79,8 @@ struct WalletState: Sendable {
 protocol OpenWallet: AnyObject {
     func currentState(version: Int, scanSetup: String?) throws -> WalletState
     func syncNow(progress: (@Sendable ([PhaseCost]) -> Void)?) async -> SyncReport
+    /// An incremental update: the files' tails, the scan, the private read once due.
+    func updateFiles() async
     func readSpends() async -> SyncReport
     func timeScan() async throws
     func forgetData() throws
@@ -96,11 +104,14 @@ protocol OpenWallet: AnyObject {
 
 extension Wallet: OpenWallet {
     func currentState(version: Int, scanSetup: String?) throws -> WalletState {
-        WalletState(view: try view(), reports: reports, lastFull: lastFullSync, lastIncremental: lastIncrementalSync, synced: synced,
+        WalletState(view: try view(), reports: reports, lastFull: lastFullSync, lastIncremental: lastIncrementalSync, lastUpdate: lastUpdate,
+                    synced: synced,
                     scanner: scanner.name, scanSetup: scanSetup, scanMeasurements: scanMeasurements, version: version)
     }
 
     func syncNow(progress: (@Sendable ([PhaseCost]) -> Void)?) async -> SyncReport { await sync(progress: progress) }
+
+    func updateFiles() async { await update(readFiles: true) }
 
     func readSpends() async -> SyncReport { await readSpendPlaces() }
 
@@ -145,9 +156,6 @@ actor WalletModel {
     private var followLoop: Task<Void, Never>?
     /// Whether an operation that suspends runs on the wallet: its view is not read meanwhile.
     private var busy = false
-    /// Whether a sync runs, or one the follower asked for waits in line: another it asks for joins it.
-    private var syncRunning = false
-    private var followSyncQueued = false
     private var changed: (@Sendable (WalletState) -> Void)?
     /// The scan on the GPU, with the CPU's cores as its fallback; its `cpu` alone when Config chooses the CPU.
     let metal: MetalScan
@@ -225,6 +233,15 @@ actor WalletModel {
         case .sync:
             try await sync(progress: phases)
             return try state()
+        case .update:
+            guard let wallet else { throw ModelError(description: "no wallet is open") }
+            let follow = live?.following
+            follow?.holdFrames()
+            busy = true
+            await wallet.updateFiles()
+            busy = false
+            follow?.releaseFrames()
+            return try state()
         case .history:
             guard let wallet else { throw ModelError(description: "no wallet is open") }
             let follow = live?.following
@@ -247,8 +264,8 @@ actor WalletModel {
             return try state()
         case .view:
             return try state()
-        case let .follow(everyHeights):
-            startFollowing(everyHeights)
+        case .follow:
+            startFollowing()
             return try state()
         case .unfollow:
             stopFollowing()
@@ -288,53 +305,43 @@ actor WalletModel {
         guard let wallet else { throw ModelError(description: "no wallet is open") }
         let follow = live?.following
         follow?.syncStarted()
-        syncRunning = true
         busy = true
-        let report = await wallet.syncNow(progress: progress)
+        _ = await wallet.syncNow(progress: progress)
         busy = false
-        syncRunning = false
-        if report.error == nil { follow?.synced() } else { follow?.syncFailed() }
+        follow?.synced()
     }
 
     // MARK: - following new heights
 
-    private func startFollowing(_ everyHeights: Int) {
+    private func startFollowing() {
         stopFollowing()
         guard let live else { return }
-        let follow = live.follow(everyHeights: Swift.max(0, everyHeights))
+        let follow = live.follow()
         followLoop = Task { await self.runFollow(follow) }
     }
 
     private func runFollow(_ follow: Follow) async {
-        await follow.run(syncDue: { self.followSyncDue() }, changed: { self.publish() })
+        await follow.run(due: { self.followWorkDue(follow) }, changed: { self.publish() })
+    }
+
+    /// The follower's work (an update) joins the line of requests; it runs only while that follower is the wallet's.
+    private func followWorkDue(_ follow: Follow) {
+        let previous = tail
+        let task = Task { () async -> Void in
+            await previous?.value
+            guard let live = self.live, live.following === follow else { return }
+            self.busy = true
+            await follow.work()
+            self.busy = false
+            self.publish()
+        }
+        tail = Task { await task.value }
     }
 
     private func stopFollowing() {
         live?.stopFollowing()
         followLoop?.cancel()
         followLoop = nil
-    }
-
-    /// The follower asks for a sync: it joins the line of requests, unless one runs or waits there already.
-    private func followSyncDue() {
-        if syncRunning || followSyncQueued { return }
-        followSyncQueued = true
-        Task {
-            _ = try? await self.handleFollowSync()
-        }
-    }
-
-    private func handleFollowSync() async throws {
-        let previous = tail
-        let task = Task { () async throws -> Void in
-            await previous?.value
-            self.followSyncQueued = false
-            guard self.wallet != nil else { return }
-            try await self.sync(progress: nil)
-        }
-        tail = Task { _ = try? await task.value }
-        try await task.value
-        publish()
     }
 
     /// Tells the screens what following changed: the whole state while the wallet is idle, the socket alone otherwise.

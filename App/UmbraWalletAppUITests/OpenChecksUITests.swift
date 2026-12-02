@@ -1,8 +1,9 @@
 // The checks phases 5 and 6 of plan 00067 left open (task 7.0.1), as UI tests on the simulator: Save Changes and Sync
 // with a wallet open, each padding policy, keeping synced data off, the start date, Restore Default Settings, the Copy
 // buttons, Read where coins
-// were spent, a wallet opened from a Zswap seed, the sync on return after a minute, the background entered in the middle
-// of a sync, and a sync that fails while following.
+// were spent, a wallet opened from a Zswap seed, the incremental update on a return after a minute (plan 00072: with
+// nothing found, no manifest, mask or call), the background entered in the middle of a sync, and a sync that fails while
+// following.
 //
 // They run through the stand-in server (`scripts/stand-in-server.mjs --control`, started by `scripts/ui-test.sh`), whose
 // control routes mark its log, hold a request or close every request of a module while a test runs. No test wallet's
@@ -54,6 +55,18 @@ extension UmbraWalletAppUITests {
         let digits = text.split(whereSeparator: { !$0.isNumber })
         return digits.first.flatMap { Int($0) } ?? -1
     }
+
+    /// How many requests the stand-in received so far whose path matches the regular expression `match`.
+    func received(match: String) -> Int {
+        let text = control("count?match=\(match.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? match)", method: "GET")
+        let digits = text.split(whereSeparator: { !$0.isNumber })
+        return digits.first.flatMap { Int($0) } ?? -1
+    }
+
+    /// A file's route, as of a height or the latest (the server's height): what an update with nothing found sends.
+    static let fileRoutes = "^/mod-(shielded|dust)/([0-9]+/)?file/"
+    /// A manifest's route, of a height or the latest.
+    static let manifestRoutes = "^/mod-(shielded|dust)/([0-9]+/)?manifest"
 
     /// Appends a line to `CHECKS/<file>`, when `CHECKS` is set.
     func record(_ file: String, _ line: String) {
@@ -108,10 +121,12 @@ extension UmbraWalletAppUITests {
         wait(for: [expectation(for: NSPredicate(format: "value == %@", on ? "1" : "0"), evaluatedWith: s)], timeout: 5)
     }
 
-    /// Chooses a padding policy in Config's picker.
+    /// Chooses a padding policy in Config's picker, scrolled to the middle of the screen first (at the foot of the list
+    /// a tap reaches the tab bar's glass instead).
     func choosePadding(_ app: XCUIApplication, _ name: String) {
         let picker = app.buttons["padding-picker"]
         bring(app, picker)
+        centre(app, picker)
         picker.tap()
         let item = app.buttons[name]
         XCTAssertTrue(item.waitForExistence(timeout: 5), "the menu's \(name)")
@@ -266,12 +281,12 @@ extension UmbraWalletAppUITests {
         server.clearText()
         server.tap()
         server.typeText("http://127.0.0.1:1\n")
-        // The interval first: its stepper is disabled once following is off.
+        // The delay before a private read: 2 blocks.
         let stepper = app.steppers.firstMatch
         bring(app, stepper)
         stepper.buttons.element(boundBy: 1).tap()
         stepper.buttons.element(boundBy: 1).tap()
-        XCTAssertTrue(labelled(app, "A sync every 2 heights").waitForExistence(timeout: 5))
+        XCTAssertTrue(labelled(app, "Read what is found after 2 blocks").waitForExistence(timeout: 5))
         choosePadding(app, "full")
         setSwitch(app, "persist-switch", false)
         setSwitch(app, "follow-switch", false)
@@ -310,7 +325,7 @@ extension UmbraWalletAppUITests {
             bring(a, a.switches["persist-switch"])
             XCTAssertEqual(a.switches["persist-switch"].value as? String, "1")
             XCTAssertEqual(a.switches["follow-switch"].value as? String, "1")
-            XCTAssertTrue(labelled(a, "A sync at every new height (0)").exists)
+            XCTAssertTrue(labelled(a, "Read what is found at once (0)").exists)
             XCTAssertTrue(a.staticTexts[Self.paddings[3].text].exists, "pow2")
         }
         checkDefaults(again)
@@ -356,7 +371,7 @@ extension UmbraWalletAppUITests {
     }
 
     /// A wallet opened from a Zswap seed: it syncs its shielded half, says it has no Dust key, has the shielded address
-    /// alone (the one `umbra-sync` derives), and follows new heights without a failed sync.
+    /// alone (the one `umbra-sync` derives), and follows new heights with no sync of its own (only the first, the open's).
     func testZswapSeedWallet() throws {
         let app = launch(fixture: false)
         try useStandIn(app)
@@ -372,7 +387,7 @@ extension UmbraWalletAppUITests {
         XCTAssertFalse(app.staticTexts["address-unshielded"].exists)
         XCTAssertFalse(app.staticTexts["address-dust"].exists)
         app.buttons["Done"].tap()
-        // Following: the shielded topic only; a few heights and their syncs, none failed.
+        // Following: the shielded topic only; a few heights, and no sync but the open's.
         tab(app, "Details")
         let state = app.sectionHeader("socket")
         app.revealSection("socket")
@@ -381,8 +396,8 @@ extension UmbraWalletAppUITests {
         XCTAssertTrue(poll(90) { statusHeight(app) >= start + 2 }, "two heights followed")
         let full = syncHeader(app, full: true).label, header = syncHeader(app, full: false).label
         XCTAssertFalse(full.contains("failed: "), full)
-        XCTAssertFalse(header.contains("failed: "), header)
-        record("seed.txt", "\(full)\t\(header)\t\(syncFooter(app, full: false))")
+        XCTAssertEqual(header, "Last incremental sync", "no sync of the follower's own")
+        record("seed.txt", "\(full)\t\(header)\t\(syncFooter(app, full: true))")
     }
 
     /// Receive's three Copy buttons: what each puts on the pasteboard is the address shown (pasted back on the Restore
@@ -451,31 +466,38 @@ extension UmbraWalletAppUITests {
 
     // MARK: - the background and the return
 
-    /// Not following: back within a minute of the last sync, no sync; back after more than a minute, a sync.
-    func testSyncOnReturnAfterAMinute() throws {
+    /// Not following: back within a minute, nothing read; back after more than a minute, an incremental update: the
+    /// server's height, every file's missing bytes as of it and the scan, and as the public phrase's scan finds nothing, no
+    /// manifest, mask or call (every request a file's), and no sync: Details' last update is of the return.
+    func testUpdateOnReturnAfterAMinute() throws {
         let app = launch(fixture: false)
         try configureStandIn(app, persist: true, follow: false)
         restore(app, Self.publicPhrase)
-        let manifests = received("/mod-shielded/manifest")
+        let files = { self.received(match: Self.fileRoutes) }
+        let all = received("/"), filesBefore = files()
         control("mark", body: "home, back after 15 s")
         XCUIDevice.shared.press(.home)
         Thread.sleep(forTimeInterval: 15)
         app.activate()
         Thread.sleep(forTimeInterval: 8)
-        XCTAssertEqual(received("/mod-shielded/manifest"), manifests, "no sync within a minute of the last")
+        XCTAssertEqual(received("/"), all, "nothing read within a minute")
         control("mark", body: "home, back after 70 s")
         XCUIDevice.shared.press(.home)
         Thread.sleep(forTimeInterval: 70)
         app.activate()
-        XCTAssertTrue(poll(60) { received("/mod-shielded/manifest") > manifests }, "a sync on the return")
-        waitForSynced(app)
+        XCTAssertTrue(poll(60) { files() > filesBefore }, "the files' tails on the return")
+        Thread.sleep(forTimeInterval: 5)
+        XCTAssertEqual(received("/") - all, files() - filesBefore, "nothing found: every request on the return a file's, no manifest, mask or call")
         tab(app, "Details")
         let header = syncHeader(app, full: false)
-        XCTAssertTrue(header.label.hasPrefix("Last incremental sync, "), header.label)
-        record("return.txt", "after 70 s\t\(header.label)")
+        XCTAssertEqual(header.label, "Last incremental sync", "no sync on the return")
+        let check = app.sectionHeader("last-update")
+        app.revealSection("last-update")
+        XCTAssertTrue(check.label.contains("update, "), check.label)
+        record("return.txt", "after 70 s\t\(files() - filesBefore) file requests, \(received("/") - all) in all\t\(check.label)")
     }
 
-    /// The background entered while a sync waits for an answer the stand-in holds (the Dust half's first request, 20 s),
+    /// The background entered while Incremental Sync waits for an answer the stand-in holds (the Dust manifest, 20 s),
     /// with and without following: the app returns after the hold ended, and the wallet ends synced, unchanged, and
     /// following again when it followed.
     func testBackgroundDuringSync() throws {
@@ -488,10 +510,12 @@ extension UmbraWalletAppUITests {
         let following = NSPredicate(format: "label ENDSWITH 'following new heights'")
         wait(for: [expectation(for: following, evaluatedWith: app.buttons["sync-status"])], timeout: 60)
 
-        // Following: the next sync (the follower's, at the next height) is held in its Dust half.
+        // Following: Incremental Sync, held in its Dust half (the follower starts no sync of its own).
         control("mark", body: "hold while following")
-        control("hold", body: #"{"prefix":"/mod-dust/manifest","ms":20000,"times":1}"#)
+        control("hold", body: #"{"match":"^/mod-dust/[0-9]+/manifest","ms":20000,"times":1}"#)
         let held = { self.control("held", method: "GET").contains(#""waiting":1"#) }
+        openStatus(app)
+        app.buttons["sync-incremental"].tap()
         XCTAssertTrue(poll(60, held), "a request held")
         control("mark", body: "home during the held sync")
         XCUIDevice.shared.press(.home)
@@ -512,7 +536,7 @@ extension UmbraWalletAppUITests {
         save(app, expect: "Saved and synced.")
         tab(app, "Wallet")
         control("mark", body: "hold, not following")
-        control("hold", body: #"{"prefix":"/mod-dust/manifest","ms":20000,"times":1}"#)
+        control("hold", body: #"{"match":"^/mod-dust/[0-9]+/manifest","ms":20000,"times":1}"#)
         openStatus(app)
         app.buttons["sync-incremental"].tap()
         XCTAssertTrue(poll(60, held), "a request held")
@@ -536,8 +560,9 @@ extension UmbraWalletAppUITests {
         return (rows.allElementsBoundByIndex.map(\.label) + (all.exists ? [all.label] : [])).joined(separator: " | ")
     }
 
-    /// While following, the Dust routes close every connection: the follower's syncs fail, the wallet keeps what it
-    /// showed and keeps following; once they answer again, the next sync passes and the files reach the heights missed.
+    /// While following, the Dust routes close every connection: Incremental Sync fails, the wallet keeps what it showed
+    /// and keeps following (the follower starts no sync of its own); once they answer again, the next Incremental Sync
+    /// passes and the files go on with the heights.
     func testSyncFailsWhileFollowing() throws {
         let app = launch(fixture: false)
         try useStandIn(app)
@@ -548,6 +573,8 @@ extension UmbraWalletAppUITests {
         tab(app, "Details")
         control("mark", body: "Dust routes failing")
         control("fail", body: #"{"prefix":"/mod-dust/"}"#)
+        openStatus(app)
+        app.buttons["sync-incremental"].tap()
         // The failure shows in the header of the last incremental sync.
         let header = syncHeader(app, full: false)
         wait(for: [expectation(for: NSPredicate(format: "label CONTAINS 'failed: '"), evaluatedWith: header)], timeout: 90)
@@ -562,6 +589,8 @@ extension UmbraWalletAppUITests {
         tab(app, "Details")
         control("mark", body: "Dust routes answer again")
         control("clear")
+        openStatus(app)
+        app.buttons["sync-incremental"].tap()
         app.revealSection("last-incremental")
         wait(for: [expectation(for: NSPredicate(format: "NOT (label CONTAINS 'failed: ')"), evaluatedWith: header)], timeout: 90)
         XCTAssertTrue(poll(60) { statusHeight(app) > heightAtFailure }, "the files moved on")

@@ -183,13 +183,14 @@ struct ConfigScreen: View {
             VStack(alignment: .leading, spacing: 12) {
                 Toggle("Follow new heights", isOn: $model.draft.follow)
                     .accessibilityIdentifier("follow-switch")
-                Stepper(value: $model.draft.every, in: 0...1000) {
-                    Text(model.draft.every <= 1 ? "A sync at every new height (\(model.draft.every))" : "A sync every \(int(model.draft.every)) heights")
+                Stepper(value: $model.draft.delay, in: 0...1000) {
+                    Text(model.draft.delay == 0 ? "Read what is found at once (0)" : "Read what is found after \(plural(model.draft.delay, "block"))")
                 }
-                .disabled(!model.draft.follow)
-                Text("0 syncs at every new height, so a coin shows as soon as its block does. Each sync makes its PIR calls whatever the height "
-                     + "brought: a longer interval uploads less and shows new coins later. The WebSocket closes when the app leaves the foreground; on "
-                     + "return the wallet syncs, then opens it again.")
+                .accessibilityIdentifier("delay-stepper")
+                Text("When an update finds something of this wallet's in the new bytes (a coin, a Dust chain that moved), it shows as incoming, "
+                     + "and the wallet reads it privately (the manifest, the masks that changed, the calls) after this many blocks; 0, the default, "
+                     + "reads it at once. With nothing found an update sends no call. Incremental Sync reads everything at once. The WebSocket closes "
+                     + "when the app leaves the foreground; after a minute away the wallet updates on return.")
                     .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
             .padding(.vertical, 4)

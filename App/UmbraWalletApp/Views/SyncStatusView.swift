@@ -1,13 +1,17 @@
 // The sync's status at the top of every screen: a dot and the height the wallet's files are at. A tap shows its details
-// in a popover, a list of rows a finger can read: Last sync (when it ended and how long it took, or the step under way),
-// KB up, KB down, WebSocket enabled and Files' last height; a problem's message; then Incremental Sync, Full Sync (which
-// drops what was synced, keeps the key and reads everything again) and Details, each a row wide. It scrolls when a large
-// text size makes it taller than the screen. Ported from `syncStatus` of the web wallet's page, whose details show under
-// the pointer.
+// in a popover, a list of rows a finger can read: Last sync (when it ended and how long it took, or the steps under way),
+// KB up, KB down, WebSocket enabled, Files (in step with the WebSocket, put in step, read by their tails, or as the last
+// sync left them), Files' last height, Incoming (the coins the scan found that a sync has not confirmed yet) and Last
+// update (the last incremental update, apart from the syncs: when, its requests and calls, what it brought down); a
+// problem's message; then
+// Incremental Sync, Full Sync (which drops what was synced, keeps the key and reads everything again) and Details, each a
+// row wide. It scrolls when a large text size makes it taller than the screen. Ported from `syncStatus` of the web
+// wallet's page, whose details show under the pointer.
 //
-// The dot, as the web wallet's: the problem's colour; beating during a sync; filled green while new heights arrive;
-// hollow and amber while following waits for its socket; hollow while nothing follows new heights. The height is the
-// one the files are at: the last height applied while following, else the last sync's.
+// The dot, as the web wallet's: the problem's colour; beating during a sync; filled green while new heights arrive and
+// apply (in step); hollow and amber while following waits for its socket or puts its files in step; hollow while nothing
+// follows new heights. The height is the one the files are at: the last height applied while following, else the last
+// sync's.
 //
 // On iOS 26 the system draws a bubble (a glass capsule) around a bar's item, and the label's own bounds are all the room
 // it has there: the label has padding of its own at both ends, so the dot at the start and the height's last digit at the
@@ -95,13 +99,16 @@ struct SyncStatusView: View {
         if let kind = DebugStatus.kind { return kind }
         #endif
         let follow = model.state?.view.following
-        return !model.error.isEmpty ? .danger : model.running ? .busy : follow?.connected == true ? .live : follow != nil ? .waiting : .off
+        return !model.error.isEmpty ? .danger : model.running ? .busy : follow.map { $0.connected && $0.inStep } == true ? .live
+            : follow != nil ? .waiting : .off
     }
 
     private var about: String {
         let follow = model.state?.view.following
-        return !model.error.isEmpty ? "a problem" : model.running ? "syncing"
-            : follow?.connected == true ? "following new heights" : follow != nil ? "not connected" : "not following"
+        guard model.error.isEmpty else { return "a problem" }
+        if model.running { return "syncing" }
+        guard let follow else { return "not following" }
+        return follow.connected ? (follow.inStep ? "following new heights" : "putting the files in step") : "not connected, reading the files' tails"
     }
 
     private struct Dot: View {
@@ -173,7 +180,13 @@ struct SyncStatusView: View {
                 StatusRow(name: "WebSocket enabled", value: v.following.map { $0.connected ? "Yes, connected" : "Yes, connecting" } ?? "No",
                           id: "status-socket")
                 Divider()
+                StatusRow(name: "Files", value: filesText(v), id: "status-files")
+                Divider()
                 StatusRow(name: "Files' last height", value: height(state).map(int) ?? "–", id: "status-height")
+                Divider()
+                StatusRow(name: "Incoming", value: incomingText(v), id: "status-incoming")
+                Divider()
+                StatusRow(name: "Last update", value: updateText(state.lastUpdate), id: "status-update")
             }
             if !model.error.isEmpty { Message(text: model.error, place: "status") }
             VStack(alignment: .leading, spacing: 12) {
@@ -218,13 +231,41 @@ struct SyncStatusView: View {
     /// joined by a space no line breaks at, so a large text size never leaves "s" or "UTC" alone on a line.
     private func lastSyncText(_ last: SyncReport?) -> String {
         if model.running {
-            return model.phases.last.map { SyncProgress.words($0.phase) } ?? "Starting"
+            // Every phase under way, the shielded half's first: the two halves run at once.
+            return SyncProgress(phases: model.phases, dust: model.hasDust).step
         }
         guard let last else { return "Not synced yet" }
         let ended = (try? millisecondsOf(iso: last.startedAt)).map { isoString(milliseconds: $0 + Int64(last.totals.ms.rounded())) }
         let joined = "\u{00A0}"
         return "\(ended.map(clockOf) ?? clockOf(last.startedAt))\(joined)UTC, \(ms(last.totals.ms).replacingOccurrences(of: " ", with: joined))"
     }
+}
+
+/// What keeps the files current now: the WebSocket in step (the next height applies, nothing is sent), an update reading
+/// every file as of one height to put them in step, the tails read every 10 seconds while the socket is down, or nothing
+/// (not following).
+private func filesText(_ v: WalletView) -> String {
+    guard let follow = v.following else { return v.socket?.state == .stopped ? "As the last sync left them" : "Read by syncs only" }
+    if follow.connected { return follow.inStep ? "In step with the WebSocket" : "Being put in step" }
+    return "Tails read every 10\u{00A0}s"
+}
+
+/// The coins the scan found that a sync has not confirmed yet.
+private func incomingText(_ v: WalletView) -> String {
+    let coins = v.pending, dust = v.dust?.pending ?? 0
+    if coins + dust == 0 { return "None" }
+    return [coins > 0 ? plural(coins, "coin") : "", dust > 0 ? plural(dust, "Dust coin") : ""].filter { !$0.isEmpty }.joined(separator: ", ")
+}
+
+/// The last incremental update: when it ended, its requests (its PIR calls when it read privately) and what it brought
+/// down; "failed" when it failed.
+private func updateText(_ r: SyncReport?) -> String {
+    guard let r else { return "None yet" }
+    let joined = "\u{00A0}"
+    let ended = (try? millisecondsOf(iso: r.startedAt)).map { isoString(milliseconds: $0 + Int64((r.wallMs ?? r.totals.ms).rounded())) } ?? r.startedAt
+    let calls = r.totals.calls > 0 ? " (\(plural(r.totals.calls, "call")))" : ""
+    let what = r.error == nil ? "\(plural(r.totals.requests, "request"))\(calls), \(kilobytes(r.totals.bytesDown))\(joined)KB down" : "failed"
+    return "\(clockOf(ended))\(joined)UTC, \(what)"
 }
 
 /// A name and its value in the status's popover, side by side with the value at the right; one under the other at the

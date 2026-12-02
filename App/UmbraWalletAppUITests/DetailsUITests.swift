@@ -9,7 +9,7 @@ import XCTest
 extension UmbraWalletAppUITests {
     /// The sections of Details, top to bottom, as the fixture wallet shows them (it has ledger parameters); the transfers
     /// sent and the prover (plan 00068) are last.
-    static let detailsSections = ["last-full", "last-incremental", "socket", "sizes", "scan", "parameters", "transfers", "prover"]
+    static let detailsSections = ["last-full", "last-incremental", "last-update", "socket", "sizes", "scan", "parameters", "transfers", "prover"]
 
     /// Incremental syncs from the status's popover, one after the other (the fixture's takes 0.3 s).
     func syncAgain(_ app: XCUIApplication, times: Int) {
@@ -54,6 +54,10 @@ extension UmbraWalletAppUITests {
         XCTAssertTrue(app.staticTexts["none-incremental"].waitForExistence(timeout: 5))
         XCTAssertEqual(app.staticTexts["none-incremental"].label, "None yet")
         app.closeSection("last-incremental")
+        app.openSection("last-update")
+        XCTAssertTrue(app.staticTexts["none-update"].waitForExistence(timeout: 5))
+        XCTAssertEqual(app.staticTexts["none-update"].label, "None yet")
+        app.closeSection("last-update")
         app.openSection("socket")
         XCTAssertTrue(app.buttons["socket-resync"].waitForExistence(timeout: 5), "the fixture does not follow")
         app.closeSection("socket")

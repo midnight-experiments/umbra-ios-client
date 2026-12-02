@@ -1,5 +1,6 @@
-// The status's popover (plan 00067, task 7.0.12), as UI tests on the simulator: its five rows read against the fixture
-// wallet (Last sync, KB up, KB down, WebSocket enabled, Files' last height), Incremental Sync, Full Sync (a full sync, and
+// The status's popover (plan 00067, task 7.0.12; plan 00072, task 6.9), as UI tests on the simulator: its eight rows read
+// against the fixture wallet (Last sync, KB up, KB down, WebSocket enabled, Files, Files' last height, Incoming, Last
+// update), Incremental Sync, Full Sync (a full sync, and
 // the wallet still open) and Details; the popover at the largest accessibility text size, every row and button inside
 // the screen; through the stand-in, during a sync held at its first request (both sync buttons disabled, the step under
 // way in the first row) and with a problem (every Dust request closed: its message), on the Wallet, Details and Config
@@ -15,7 +16,7 @@ extension UmbraWalletAppUITests {
     static let largestText = "UICTContentSizeCategoryAccessibilityXXXL"
 
     /// A row's value in the status's popover: `status-last-sync`, `status-up`, `status-down`, `status-socket`,
-    /// `status-height`.
+    /// `status-files`, `status-height`, `status-incoming`, `status-update`.
     func statusValue(_ app: XCUIApplication, _ id: String) -> String {
         el(app, id).value as? String ?? ""
     }
@@ -54,24 +55,39 @@ extension UmbraWalletAppUITests {
         XCTAssertTrue(screen.contains(list.frame), "the popover inside the screen \(what): \(list.frame)")
         XCTAssertLessThanOrEqual(list.frame.width, 350, "the popover's width \(what)")
         var rows: [String] = []
-        for id in ["status-last-sync", "status-up", "status-down", "status-socket", "status-height", "sync-incremental", "sync-full", "status-details"] {
+        for id in ["status-last-sync", "status-up", "status-down", "status-socket", "status-files", "status-height", "status-incoming", "status-update",
+                   "sync-incremental", "sync-full", "status-details"] {
             let e = el(app, id)
-            // Short drags that put the element's top near the list's top (a swipe moves it past a row this tall).
-            for _ in 0..<6 where !(e.exists && list.frame.insetBy(dx: -0.5, dy: -0.5).contains(e.frame)) {
+            // A row being drawn again has no frame for a moment (a null rectangle, which `contains` takes as inside).
+            let placed = { e.exists && !e.frame.isNull && !e.frame.isInfinite && !e.frame.isEmpty }
+            let inside = { placed() && list.frame.insetBy(dx: -0.5, dy: -0.5).contains(e.frame) }
+            // Drags of just the distance that brings the element inside: up by what overflows the list's foot, down by
+            // what lies above its top (a swipe moves a row this tall past the list). A row not placed lies below the
+            // rows checked before it: up by half the list.
+            // A `while`: a `for … where` would ask the element 10 times even once it is inside, which slows the checks
+            // past the sync held for them.
+            var drags = 0
+            while drags < 10, !inside() {
+                drags += 1
                 let top = list.frame.minY + 24, bottom = list.frame.maxY - 24
-                let from = e.frame.minY > top ? min(e.frame.minY, bottom) : top
-                let to = e.frame.minY > top ? top : min(bottom, top + (top - e.frame.minY))
+                let needed = !placed() ? -(bottom - top) / 2
+                    : e.frame.maxY > list.frame.maxY ? -(e.frame.maxY - list.frame.maxY + 12) : list.frame.minY - e.frame.minY + 12
+                // At least 48 points: a shorter drag is not taken as a scroll.
+                let shift = needed < 0 ? min(needed, -48) : max(needed, 48)
+                let from = shift < 0 ? bottom : top
+                let to = max(top, min(bottom, from + shift))
                 app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: list.frame.midX, dy: from))
                     .press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: list.frame.midX, dy: to)))
             }
             XCTAssertTrue(e.exists, "\(id) \(what)")
-            XCTAssertTrue(list.frame.insetBy(dx: -0.5, dy: -0.5).contains(e.frame), "\(id) inside the popover \(what): \(e.frame) in \(list.frame)")
-            rows.append("\(id) \(Int(e.frame.minX)),\(Int(e.frame.minY)) \(Int(e.frame.width))×\(Int(e.frame.height))")
+            XCTAssertTrue(inside(), "\(id) inside the popover \(what): \(e.frame) in \(list.frame)")
+            let f = e.frame
+            rows.append(!(f.isNull || f.isInfinite) ? "\(id) \(Int(f.minX)),\(Int(f.minY)) \(Int(f.width))×\(Int(f.height))" : "\(id) not placed")
         }
         record("status.txt", "fits \(what)\tpopover \(list.frame)\t\(rows.joined(separator: "; "))")
     }
 
-    /// The fixture wallet: the five rows, then Incremental Sync, Full Sync and Details.
+    /// The fixture wallet: the eight rows, then Incremental Sync, Full Sync and Details.
     func testStatusPopover() throws {
         let app = launch(fixture: true)
         XCTAssertTrue(el(app, "token-twUSDC").waitForExistence(timeout: 20))
@@ -81,7 +97,10 @@ extension UmbraWalletAppUITests {
         XCTAssertEqual(statusValue(app, "status-up"), "482.7")
         XCTAssertEqual(statusValue(app, "status-down"), "3,218.7")
         XCTAssertEqual(statusValue(app, "status-socket"), "No")
+        XCTAssertEqual(statusValue(app, "status-files"), "Read by syncs only")
         XCTAssertEqual(statusValue(app, "status-height"), "3,652,800")
+        XCTAssertEqual(statusValue(app, "status-incoming"), "None")
+        XCTAssertEqual(statusValue(app, "status-update"), "None yet")
         XCTAssertTrue(app.staticTexts["Deletes what is synced on this device, keeps the key, and reads everything again"].exists)
         XCTAssertTrue(app.buttons["sync-incremental"].isEnabled)
         XCTAssertTrue(app.buttons["sync-full"].isEnabled)
@@ -136,14 +155,16 @@ extension UmbraWalletAppUITests {
             try statusOnEachScreen(app, name) {
                 record("status.txt", "\(name)\t\(statusValue(app, "status-last-sync")) | \(statusValue(app, "status-socket"))")
                 XCTAssertEqual(statusValue(app, "status-socket"), "Yes, connected")
+                XCTAssertEqual(statusValue(app, "status-files"), "In step with the WebSocket")
                 XCTAssertEqual(statusValue(app, "status-height"), "3,652,802")
+                XCTAssertEqual(statusValue(app, "status-incoming"), "1 coin")
                 statusFits(app, name)
             }
             app.terminate()
         }
     }
 
-    /// Through the stand-in, not following: a sync held at its manifest (both sync buttons disabled, the step under way)
+    /// Through the stand-in, not following: a sync held at its manifest (both sync buttons disabled, the steps under way)
     /// and a sync whose Dust requests are closed (its message), on each screen, at the default and the largest text size.
     func testStatusPopoverDuringASyncAndAProblem() throws {
         // Set up at the default size (Config's fields are reached without scrolling); the largest size is a new launch,
@@ -161,9 +182,12 @@ extension UmbraWalletAppUITests {
             }
             let suffix = size == nil ? "" : "-large"
 
-            // During a sync, held at its first request: 45 s, or 150 s at the largest size, where the checks scroll.
+            // During a sync, held at its manifest (after the files' tails and the scan): 58 s (under the request's 60 s
+            // timeout), or about 120 s at the largest size, where the checks scroll through eight rows: a request times out
+            // after 60 s and is sent again (twice at most), so the first two are held 61 s each and the third is answered.
             control("mark", body: "status: a sync held\(suffix)")
-            control("hold", body: #"{"prefix":"/mod-shielded/manifest","ms":"# + (size == nil ? "45000" : "150000") + #","times":1}"#)
+            control("hold", body: size == nil ? #"{"match":"^/mod-shielded/[0-9]+/manifest","ms":58000,"times":1}"#
+                : #"{"match":"^/mod-shielded/[0-9]+/manifest","ms":61000,"times":2}"#)
             tab(app, "Wallet")
             openStatus(app)
             app.buttons["sync-incremental"].tap()

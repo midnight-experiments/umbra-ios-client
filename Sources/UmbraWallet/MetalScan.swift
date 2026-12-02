@@ -23,10 +23,9 @@ import UmbraClient
 
 /// A known scan, for the check of a GPU scanner before it is used: the commitments file of UmbraDB's fixture chain (15
 /// entries, one of zeros), the encryption secret of that chain's wallet A as the scan takes it (a public test value, no
-/// real wallet's), and the entries that match. Copied from `scan/webgpu/self-test.ts` of
-/// midnight-experiments/universal-gpu-reinspire-client (commit db18c89), which took it from UmbraDB's vectors
-/// (`test/private-sync/vectors/commitments-file/fixture-chain.json` and `scan.json`); `MetalScanTests` checks it
-/// against the copy of those vectors in this repository.
+/// real wallet's), and the entries that match. Taken from UmbraDB's vectors at `ee3a27cb`
+/// (`test/private-sync/vectors/commitments-file/fixture-chain.json` and `scan.json`), which draw the chain's outputs
+/// again at each build; `MetalScanTests` checks it against the copy of those vectors in this repository.
 public struct KnownScan: Sendable {
     public let file: [UInt8]
     public let secret: [UInt8]
@@ -41,15 +40,15 @@ public struct KnownScan: Sendable {
     public static let fixtureChain = KnownScan(
         // Constant hex, checked by the tests: `try!` cannot fail.
         file: try! Bytes.fromHex(
-            "7b3dc658713672bde5f25ebeb14f8a7c7c29c90f6a6bb891735d64a0b2cff65733f7bf283e24b7f8f1402ec8c037b8438e200094bb783629d176f9a8"
-                + "1795d1d5da79b13e0843371ee19689fb2beb9e30713d3c0ad7af52a377a91eed15e2c4cc75a30803e1c1d55d009d72903599c7fac3b6d10e12e722ff3f"
-                + "6868300241d2eeea716ef97ea3ae43ce8d07a2d92e2020f42ece68f8e5e6649c51c8d61c88a4854edd2e071ea4be90214609b44f7ce79c17df79e50000"
-                + "0000000000000000000000000000000000000000000000000000000000000000000038fc5252cf8db4eac6f84e7d1995728ce355ac95d9343acf2677"
-                + "6e039241901e80053d41201d51bd449821b3adb778c5012b37f3d50d146c5e56530b988c6957fad3da20837c8bc645162edb64dddb2bda575f9ca72516"
-                + "6f23463ff63021f290fc8a0e0f0bf53459ad0db2add164fc82005f3e003cf8d7bdd6516a364bb9f04289b8156e18f7cd5c0e303253e27a7893eff5e2d1"
-                + "af3d9e8db8a0aae035ff4d967cf523701a654e6dabd81dcdaddecc0fcdb374e3284e103b56d4a8011b1ea21ca86a32f6d5556f9fc5723a103a9eefe5a9"
-                + "2a451427ca47300a1843589dee1f70e8b492b14b9b6f3762968108594e2f8120469e61dbdb4258c967f22b20120ec341f7acc39742ac80a216636aa0d2"
-                + "6389c1ad52df07a2237f88e0d60c2cdbca7afc5d0f05c1ed5387965196b63c31099d60a9addef81ded8dfd6706e7d1b919d4183264f2"),
+            "aa81fc5113c42caaa86c130965da6bf477872173651627fb18c2a3b20b29834a7d09fe5ae186fc0ebd4cd0b7c6e5de1b71e9a08dbeb3f18bc829c2fd"
+                + "d0662a8415f8e3bdec79a4b4366a892e310893d7a1cd48d1ab7c827eca0fc5318855e674f257c8813fe66ce209d640123b51f2d75e5a50e46c90c09c"
+                + "318f19d71fc052929c2674dbd1b9ae1b7039b0ada78aeda8f38b053525f8e23fd0888ae1c2e49bdd095188242053b836288ab1a28b459b4236d9cc0d"
+                + "000000000000000000000000000000000000000000000000000000000000000000000000da09ca942ce9a69a2a9965af89c0e91645cc65a63476cc7b"
+                + "6bbb2eb047144fb37a42ca9759d72c2e590b7750381de8a8da8df7797acba486bf417f87217219aca60325ed15730f64a16cafcac77640f90ef629ee"
+                + "4dbb427fafb6bc68cda3a093356c687385d5b6cd9f9976a155c966a73b475a86dad91dc6edf391e0c73f1884728533deb7471adfbb06fbecd706974b"
+                + "6cf48ed9c2ffa82d2747621a320109429b78dcbc16992fa7cf6f8aa9a4733939bea8373d0be1b9e253a5c58f7ec11bc20f733faf4bb68f093e45e257"
+                + "ebda3669115ef3ac427c3b67c59be932ad04ab75ff5ca22601b49952ccde4badad0774bd8dfa7dd65f4806163f953d49306d4059d7c545fd44de57e8"
+                + "1e840a0dfb64c18624dfa69f8855afe1fbe409174d093003d6c6d956e3fda03490ebfc788314fe8340c933be010a6cda2e449ea26fbc05d25636ba42"),
         secret: try! Bytes.fromHex("47ac7cd5413691919882b7c33ddb57f7852cbacdfedb76231c51aa191d96f101"),
         matches: [0, 1, 2, 6, 8, 9, 11, 12, 13])
 }

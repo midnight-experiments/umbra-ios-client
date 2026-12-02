@@ -6,8 +6,8 @@
 // test vectors, not a secret), so its addresses are real addresses of that phrase; everything else (positions,
 // commitments, values, heights, requests) is invented, and no request is sent. It does not follow new heights: no
 // socket is opened for it. Launched with `-UmbraUITestFixtureFollowing` too, it shows a made-up following instead (a
-// socket's record connected with a sync every 5 heights, 2 of them received since the last, and one coin seen and not
-// fetched), for the pending banner's "in N blocks" and the status while following.
+// socket's record connected, a delay of 5 blocks before a private read, and one coin found 2 heights ago and waiting
+// for it), for the incoming banner's "in N blocks" and the status while following.
 //
 // Its coins are made up, so it cannot build a transfer: the Send sheet's review works, and Send now says why it goes no
 // further. The UI tests of sending use the transfer fixture (`TransferFixture.swift`), whose chain is made up too but
@@ -93,17 +93,21 @@ final class FixtureWallet: OpenWallet {
             p.note = note
             phases.append(p)
         }
-        phase("shielded · manifest", requests: 1, calls: 0, up: 0, down: 2_400, ms: 6, note: "height \(Self.height)")
+        phase("height", requests: 1, calls: 0, up: 0, down: 0, ms: 1, note: "the server at \(Self.height): every file is read as of height \(Self.height)")
         phase("shielded · files", requests: 2, calls: 0, up: 0, down: 3_170_000, ms: 20, note: "76,098 entries")
         phase("shielded · scan", requests: 0, calls: 0, up: 0, down: 0, ms: 1_238, note: "5 candidates")
+        phase("shielded · manifest", requests: 1, calls: 0, up: 0, down: 2_400, ms: 6, note: "height \(Self.height)")
         phase("shielded · read coins", requests: 1, calls: 1, up: 482_736, down: 45_600, ms: 97, note: "5 coins settled")
         phase("dust · walk", requests: 0, calls: 0, up: 0, down: 0, ms: 8, note: "2 chains")
         phase("parameters", requests: 1, calls: 0, up: 0, down: 700, ms: 1, note: "shieldedRootTtl 1209600 s")
         let requests = [
-            RequestLog(phase: "shielded · manifest", method: "GET", path: "mod-shielded/manifest", status: 200, bytesUp: 0, bytesDown: 2_400, ms: 3),
-            RequestLog(phase: "shielded · files", method: "GET", path: "mod-shielded/file/commitments", status: 206, bytesUp: 0, bytesDown: 2_740_000, ms: 9),
-            RequestLog(phase: "shielded · files", method: "GET", path: "mod-shielded/file/nullifiers", status: 206, bytesUp: 0, bytesDown: 430_000, ms: 4),
-            RequestLog(phase: "shielded · read coins", method: "POST", path: "mod-shielded/query/commitments?counts=8", status: 200,
+            RequestLog(phase: "height", method: "GET", path: "mod-shielded/file/commitments", status: 416, bytesUp: 0, bytesDown: 0, ms: 1),
+            RequestLog(phase: "shielded · files", method: "GET", path: "mod-shielded/\(Self.height)/file/commitments", status: 206, bytesUp: 0, bytesDown: 2_740_000,
+                       ms: 9),
+            RequestLog(phase: "shielded · files", method: "GET", path: "mod-shielded/\(Self.height)/file/nullifiers", status: 206, bytesUp: 0, bytesDown: 430_000,
+                       ms: 4),
+            RequestLog(phase: "shielded · manifest", method: "GET", path: "mod-shielded/\(Self.height)/manifest", status: 200, bytesUp: 0, bytesDown: 2_400, ms: 3),
+            RequestLog(phase: "shielded · read coins", method: "POST", path: "mod-shielded/\(Self.height)/query/commitments?counts=8", status: 200,
                        bytesUp: 482_736, bytesDown: 45_600, ms: 40),
             RequestLog(phase: "parameters", method: "GET", path: "core-ledger-parameters/v1/parameters", status: 200, bytesUp: 0, bytesDown: 700, ms: 1),
         ]
@@ -152,18 +156,19 @@ final class FixtureWallet: OpenWallet {
                 TableView(module: "mod-dust", name: "paths", records: 199_977, tables: 2, rows: 10_240, cols: 2048, requestBytes: 92_196,
                           answerBytes: 5_700),
             ] : [],
-            held: [("shielded: commitments file", synced ? 2_739_528 : 0), ("dust: spend entries", synced ? 7_128_000 : 0)],
+            held: [("shielded: commitments file", synced ? 2_739_528 : 0), ("dust: spend file", synced ? 1_974_647 : 0)],
             padding: options.sync.padding.rawValue)
         guard following, synced else {
-            return WalletState(view: view, reports: reports, lastFull: lastFull, lastIncremental: lastIncremental, synced: synced,
+            return WalletState(view: view, reports: reports, lastFull: lastFull, lastIncremental: lastIncremental, lastUpdate: nil, synced: synced,
                                scanner: "cpu (fixture)", scanSetup: nil, scanMeasurements: measurements, version: version)
         }
-        return WalletState(view: followingView(view), reports: reports, lastFull: lastFull, lastIncremental: lastIncremental, synced: synced,
+        return WalletState(view: followingView(view), reports: reports, lastFull: lastFull, lastIncremental: lastIncremental, lastUpdate: nil,
+                           synced: synced,
                            scanner: "cpu (fixture)", scanSetup: nil, scanMeasurements: measurements, version: version)
     }
 
-    /// The view with a made-up following: connected, a sync every 5 heights, 2 heights received since the last, and one
-    /// coin seen in a height's entries and not fetched yet.
+    /// The view with a made-up following: connected, a delay of 5 blocks, and one coin found in a height's entries 2
+    /// heights ago, read privately in 3 blocks.
     private func followingView(_ v: WalletView) -> WalletView {
         let at = isoString(milliseconds: currentMilliseconds())
         func message(_ topic: String, _ height: Int, _ entries: [(String, Int)], _ outcome: SocketOutcome) -> SocketMessageView {
@@ -182,12 +187,13 @@ final class FixtureWallet: OpenWallet {
             ]),
         ]
         let socket = SocketView(url: "ws://127.0.0.1:10540", state: .connected, since: at, topics: ["mod-shielded.generations", "mod-dust.generations"],
-                                frames: 2, bytes: 907, gaps: 0, shieldedHeight: h + 2, dustHeight: h + 2, everyHeights: 5, sinceSync: 2, log: log,
+                                frames: 2, bytes: 907, gaps: 0, shieldedHeight: h + 2, dustHeight: h + 2, inStep: true, tailReads: 0, steps: 0, log: log,
                                 lastFrame: "{\"type\":\"height\",\"height\":\"\(h + 3)\",\"messages\":[…]} (made up)")
         return WalletView(walletId: v.walletId, server: v.server, network: v.network, addresses: v.addresses, genesis: v.genesis, shieldedHeight: v.shieldedHeight,
                           shieldedBlockTime: v.shieldedBlockTime, entries: v.entries + 3, coins: v.coins, balances: v.balances, pending: 1, dust: v.dust,
                           parameters: v.parameters, prover: v.prover, node: v.node, feeReady: v.feeReady, tables: v.tables, held: v.held, padding: v.padding,
-                          following: FollowingStatus(connected: true, shieldedHeight: h + 2, dustHeight: h + 2, frames: 2, gaps: 0), socket: socket)
+                          following: FollowingStatus(connected: true, inStep: true, shieldedHeight: h + 2, dustHeight: h + 2, frames: 2, gaps: 0),
+                          socket: socket, readDelay: 5, readIn: 3)
     }
 
     func syncNow(progress: (@Sendable ([PhaseCost]) -> Void)?) async -> SyncReport {
@@ -199,6 +205,9 @@ final class FixtureWallet: OpenWallet {
         progress?(r.phases)
         return r
     }
+
+    /// Nothing is read: the fixture sends no request.
+    func updateFiles() async {}
 
     func readSpends() async -> SyncReport {
         let r = report

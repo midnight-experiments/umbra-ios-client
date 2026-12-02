@@ -1,9 +1,11 @@
 // How far a first sync has come, for a screen that has nothing else to show while it runs: the phases a first sync runs
-// in their order (the meter's names, as `syncShielded`, `syncDust` and `Wallet.sync` start them), the share of them
-// finished, and the phase under way in words a person reads. A wallet with no Dust half (opened from a Zswap seed, or
-// with Dust off) runs no Dust phase, and none is counted. A phase that is not in the list keeps the place of the phase
-// it belongs to: the date map's is the files' (it is read before them), and the manifest read again after a long scan
-// is the manifest's; `notBehind` keeps the share from going back then, or when a sync starts again.
+// (the meter's names, as `updateShielded`, `updateDust` and `Wallet.sync` start them), the share of them finished, and
+// the phases under way in words a person reads. The shielded and the Dust halves run at the same time, so their phases
+// interleave: the share counts the phases of the list that have ended, each name once (a sync that starts again, or
+// reads its files again at a newer height, repeats its phases), and the words name every phase under way, the shielded
+// half's first. A wallet with no Dust half (opened from a Zswap seed, or with Dust off) runs no Dust phase, and none is
+// counted. A phase that is not in the list (the server's height, the date map, the Dust's generation roots) is named
+// while it runs and counts nothing; `notBehind` keeps the share from going back.
 
 import Foundation
 
@@ -19,11 +21,11 @@ public struct SyncProgress: Equatable, Sendable {
     public var fraction: Double { total == 0 ? 0 : min(1, Double(done) / Double(total)) }
 
     public static let shieldedPhases = [
-        "shielded · manifest", "shielded · files", "shielded · scan", "shielded · masks", "shielded · read coins",
-        "shielded · spends", "shielded · paths", "shielded · save",
+        "shielded · files", "shielded · scan", "shielded · spends", "shielded · manifest", "shielded · masks",
+        "shielded · read coins", "shielded · paths", "shielded · save",
     ]
     public static let dustPhases = [
-        "dust · manifest", "dust · files", "dust · scan", "dust · masks", "dust · read first coins", "dust · walk",
+        "dust · files", "dust · scan", "dust · manifest", "dust · masks", "dust · read first coins", "dust · walk",
         "dust · check chains", "dust · generation paths", "dust · save",
     ]
 
@@ -31,12 +33,6 @@ public struct SyncProgress: Equatable, Sendable {
     public static func phases(dust: Bool) -> [String] {
         shieldedPhases + (dust ? dustPhases : []) + ["parameters"]
     }
-
-    /// The phases that are not in the list, and the phase whose place each takes.
-    static let places = [
-        "shielded · date map": "shielded · files",
-        "dust · date map": "dust · files",
-    ]
 
     /// Before a sync's first phase.
     public static func starting(dust: Bool) -> SyncProgress {
@@ -49,8 +45,8 @@ public struct SyncProgress: Equatable, Sendable {
         self.step = step
     }
 
-    /// Where a sync whose phases so far are `phases` (in the order they started, the last one under way unless its
-    /// time is set) has come.
+    /// Where a sync whose phases so far are `phases` (in the order they started; a phase whose time is set has ended,
+    /// the others are under way) has come.
     public init(phases: [PhaseCost], dust: Bool) {
         let list = Self.phases(dust: dust)
         total = list.count
@@ -59,21 +55,10 @@ public struct SyncProgress: Equatable, Sendable {
             step = "Starting"
             return
         }
-        step = Self.words(last.phase)
-        // The last phase of the list that the sync has reached: the one under way, or the last known one before it.
-        for i in phases.indices.reversed() {
-            let phase = phases[i]
-            if let place = list.firstIndex(of: phase.phase) {
-                // The last phase, ended with no other started after it (at the sync's end): it is finished too.
-                done = place + (i == phases.count - 1 && phase.ms > 0 ? 1 : 0)
-                return
-            }
-            if let stands = Self.places[phase.phase], let place = list.firstIndex(of: stands) {
-                done = place
-                return
-            }
-        }
-        done = 0
+        done = Set(phases.filter { $0.ms > 0 }.map(\.phase)).intersection(list).count
+        let running = phases.filter { $0.ms == 0 }
+        let named = running.isEmpty ? [last] : running.filter { $0.phase.hasPrefix("shielded") } + running.filter { !$0.phase.hasPrefix("shielded") }
+        step = named.map { Self.words($0.phase) }.joined(separator: "; ")
     }
 
     /// This progress, never behind `earlier`: a bar that only moves forward.
@@ -85,6 +70,7 @@ public struct SyncProgress: Equatable, Sendable {
     /// A phase in the words a person reads; a phase not known here by its own name.
     public static func words(_ phase: String) -> String {
         switch phase {
+        case "height": return "Asking the server its height"
         case "shielded · manifest": return "Asking the server what it holds"
         case "shielded · date map": return "Finding where the start date begins"
         case "shielded · files": return "Reading the commitments file"
@@ -95,6 +81,7 @@ public struct SyncProgress: Equatable, Sendable {
         case "shielded · paths": return "Reading the coins' paths in the tree"
         case "shielded · save": return "Saving the coins"
         case "dust · manifest": return "Asking the server what it holds of the Dust"
+        case "dust · generation roots": return "Reading the Dust's generation roots"
         case "dust · date map": return "Finding where the start date begins in the Dust"
         case "dust · files": return "Reading the Dust files"
         case "dust · scan": return "Finding this wallet's Dust"

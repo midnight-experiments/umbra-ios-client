@@ -44,7 +44,7 @@ struct WalletScreen: View {
     private func walletSections(_ s: WalletState) -> some View {
         let v = s.view
         let row = Color.white.opacity(0.1)
-        if let banner = PendingBanner(coins: v.pending, dust: v.dust?.pending ?? 0, socket: v.socket) {
+        if let banner = PendingBanner(coins: v.pending, dust: v.dust?.pending ?? 0, readIn: v.readIn) {
             banner.listRowBackground(Color.white.opacity(0.16))
         }
         if !model.newWords.isEmpty {
@@ -257,37 +257,41 @@ struct WelcomeSections: View {
     }
 }
 
-/// The banner of coins the wallet knows of and has not fetched: their records come with the next sync's PIR call.
+/// The banner of incoming coins: the scan of a height's entries (a topic's message, or the files' tails) found an output
+/// of this wallet's, or a sync left one unread. Its record, the amount with it, comes with the private read of an update,
+/// after the delay set in Config (0: at once), or with a sync the user asks for (this banner's Sync now).
 struct PendingBanner: View {
     @EnvironmentObject var model: AppModel
     let coins: Int
     let dust: Int
-    /// While following with a sync every N heights: in how many heights the next fetch is due.
+    /// Blocks left before the private read; nil when not known.
     let left: Int?
 
-    /// Nil when there is nothing to announce: no coin waits, or the wallet follows with a sync at every height (the next
-    /// block fetches them).
-    init?(coins: Int, dust: Int, socket: SocketView?) {
+    /// Nil when no coin is incoming.
+    init?(coins: Int, dust: Int, readIn: Int?) {
         if coins + dust == 0 { return nil }
-        let following = socket.map { $0.state != .stopped } ?? false
-        if following, let socket, socket.everyHeights <= 1 { return nil }
         self.coins = coins
         self.dust = dust
-        left = following ? socket.map { Swift.max(0, $0.everyHeights - $0.sinceSync) } : nil
+        left = readIn
     }
 
+    /// When its amount comes.
     private var when: String {
-        guard let left else { return "" }
-        return left <= 1 ? ", at the next block" : ", in \(plural(left, "block"))"
+        let its = coins + dust == 1 ? "its amount" : "their amounts"
+        guard let left else { return "Sync now reads \(its)." }
+        if left == 0 { return "the next update reads \(its) privately, or Sync now." }
+        return "an update reads \(its) privately in \(plural(left, "block")), or Sync now at once."
     }
 
     var body: some View {
         Section {
             VStack(alignment: .leading, spacing: 8) {
-                let what = [coins > 0 ? plural(coins, "new coin") : "", dust > 0 ? plural(dust, "new Dust coin") : ""].filter { !$0.isEmpty }
+                let what = [coins > 0 ? plural(coins, "incoming coin") : "", dust > 0 ? plural(dust, "incoming Dust coin") : ""].filter { !$0.isEmpty }
                     .joined(separator: " and ")
-                Text("\(what) not fetched yet").font(.headline)
-                Text("Seen on the chain; \(coins + dust == 1 ? "its amount arrives" : "their amounts arrive") with the next fetch\(when).").font(.footnote)
+                Text(what).font(.headline)
+                    .accessibilityIdentifier("pending-what")
+                Text("Seen on the chain by this device's scan; \(when)")
+                    .font(.footnote)
                     .accessibilityIdentifier("pending-when")
                 Button(model.running ? "Syncing…" : "Sync now") { Task { await model.sync() } }
                     .buttonStyle(.borderedProminent).tint(.white).foregroundStyle(Brand.blue)

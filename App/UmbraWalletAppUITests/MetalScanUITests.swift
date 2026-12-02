@@ -137,7 +137,7 @@ extension UmbraWalletAppUITests {
         let app = launch(fixture: false)
         try configureStandIn(app, persist: false, follow: false)
         control("mark", body: "hold the commitments file, home")
-        control("hold", body: #"{"prefix":"/mod-shielded/file/commitments","ms":20000,"times":1}"#)
+        control("hold", body: #"{"match":"^/mod-shielded/[0-9]+/file/commitments","ms":20000,"times":1}"#)
         app.buttons["restore-wallet"].tap()
         let field = app.textViews["mnemonic-field"]
         XCTAssertTrue(field.waitForExistence(timeout: 5))

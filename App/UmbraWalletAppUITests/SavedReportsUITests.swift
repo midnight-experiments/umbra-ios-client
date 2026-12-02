@@ -30,7 +30,7 @@ extension UmbraWalletAppUITests {
 
         // A new launch: its sync waits at the manifest while both headers are read.
         control("mark", body: "relaunch, the launch's sync held")
-        control("hold", body: #"{"prefix":"/mod-shielded/manifest","ms":40000,"times":1}"#)
+        control("hold", body: #"{"match":"^/mod-shielded/[0-9]+/manifest","ms":40000,"times":1}"#)
         app.terminate()
         let again = XCUIApplication()
         again.launch()

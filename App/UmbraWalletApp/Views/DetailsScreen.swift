@@ -5,7 +5,8 @@
 // was dropped) and the last incremental sync, each phase by phase with its log and every request the server received, or
 // "None yet"; the wallet keeps both apart from its 60 reports and saves them with its data, so they show at a launch
 // before any sync ends. A sync that runs shows its phases in the section of its kind, under the header of the last
-// one. Then the WebSocket's card (`SocketCard.swift`); the sizes of the tables and of what is held on the device; the
+// one. Under them the last incremental update, its requests beside a sync's, held in memory only: the files' new bytes and
+// the scan, and the private read of what it found once the delay passed. Then the WebSocket's card (`SocketCard.swift`); the sizes of the tables and of what is held on the device; the
 // scan (which ran last, how the Metal scan was prepared or why it is not used) and its measurement; the ledger
 // parameters of the last sync; and the earlier syncs, the read of where coins were spent among them: the last 4, and a
 // sheet of all of them (`SyncsSheet`). Then the transfers sent (`TransfersSection.swift`), and the prover
@@ -26,7 +27,8 @@ struct DetailsScreen: View {
             if let s = model.state {
                 syncSection(s, full: true)
                 syncSection(s, full: false)
-                SocketCard(socket: s.view.socket)
+                updateSection(s)
+                SocketCard(socket: s.view.socket, readDelay: s.view.readDelay)
                 sizes(s)
                 scan(s)
                 if let p = s.view.parameters { parameters(p) }
@@ -86,6 +88,49 @@ struct DetailsScreen: View {
                     + "which \(plural(report.totals.calls, "PIR call")). The files and masks are the same for every wallet, read by ranges that "
                     + "follow from the manifests alone. Each call carries encrypted requests the server cannot read, the wallet's own padded with "
                     + "dummies (\(s.view.padding)): the server sees how many requests each table got, never which rows.")
+            }
+        }
+    }
+
+    /// The last incremental update: its time and duration in the header, whether it read privately ("None yet" inside),
+    /// then its phases, log and requests, and its totals under it.
+    @ViewBuilder
+    private func updateSection(_ s: WalletState) -> some View {
+        let report = s.lastUpdate
+        FoldingSection(key: "last-update") {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(report.map { "Last update, \(ms($0.wallMs ?? $0.totals.ms))" } ?? "Last update")
+                if let report {
+                    Text("\(reportKind(report)), \(clockOf(report.startedAt)) UTC").font(.subheadline.monospacedDigit()).foregroundStyle(.secondary)
+                    if let error = report.error { Text("failed: \(error)").font(.subheadline).foregroundStyle(Brand.danger) }
+                }
+            }
+        } content: {
+            if let report {
+                Text(report.totals.calls > 0
+                     ? "Every file's new bytes as of one height, the scan, then the private read of what it found once the delay passed, at that "
+                        + "height: what a sync sends."
+                     : "Every file's new bytes as of one height (a topic message's, else the server's), and the scan: nothing found to read "
+                        + "privately, no manifest, no mask, no call.")
+                    .font(.footnote).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                PhaseRows(phases: report.phases, totals: report.totals, key: "phase:update")
+                if !report.log.isEmpty {
+                    Text(report.log.joined(separator: "\n")).font(.footnote).fixedSize(horizontal: false, vertical: true)
+                }
+                Fold(key: "requests:update") {
+                    Text("The \(plural(report.requests.count, "request")) the server received").font(.callout)
+                } content: {
+                    ForEach(Array(report.requests.enumerated()), id: \.offset) { _, q in requestRow(q) }
+                }
+                .accessibilityIdentifier("requests-update")
+            } else {
+                Text("None yet").foregroundStyle(.secondary).accessibilityIdentifier("none-update")
+            }
+        } footer: {
+            if let report {
+                Text("\(plural(report.totals.requests, "request")): \(bytes(report.totals.bytesUp)) up, \(bytes(report.totals.bytesDown)) down, of which "
+                    + "\(plural(report.totals.calls, "PIR call")). An update runs on a return after a minute away, after a height the WebSocket "
+                    + "missed, about every 10 seconds while it is down, and after a topic message that held something of this wallet's.")
             }
         }
     }
@@ -195,14 +240,23 @@ func isSpendRead(_ r: SyncReport) -> Bool {
     r.phases.contains { $0.phase.hasPrefix("history") }
 }
 
+/// Whether a report is a sync proper, full or incremental: not the read of where coins were spent, not an incremental
+/// update (`update`).
+func isSyncProper(_ r: SyncReport) -> Bool {
+    (r.kind == "first" || r.kind == "incremental") && !isSpendRead(r)
+}
+
 /// Whether a report is an incremental sync proper: not a full one, not the read of where coins were spent.
 func isIncrementalSync(_ r: SyncReport) -> Bool {
     r.kind == "incremental" && !isSpendRead(r)
 }
 
-/// What a report is of: a sync of its kind, or the read of where coins were spent.
+/// What a report is of: a sync of its kind, the read of where coins were spent, or an incremental update (one that read
+/// privately named so).
 func reportKind(_ r: SyncReport) -> String {
-    isSpendRead(r) ? "read of where coins were spent" : "\(r.kind) sync"
+    if isSpendRead(r) { return "read of where coins were spent" }
+    if r.kind == "update" { return r.totals.calls > 0 ? "update, read privately" : "update" }
+    return "\(r.kind) sync"
 }
 
 /// A report's summary: the scan, and what each half found.
@@ -218,12 +272,13 @@ func reportSummary(_ r: SyncReport) -> String {
     return text
 }
 
-/// The reports of the 60 that Details does not show at its top (the last full sync and the last incremental one),
-/// newest first, each with its place among the 60.
+/// The reports of the 60 that Details does not show at its top (the last full sync, the last incremental one, the last
+/// update), newest first, each with its place among the 60.
 func earlierReports(_ s: WalletState) -> [(index: Int, report: SyncReport)] {
     let full = s.reports.lastIndex { $0.kind == "first" }
     let incremental = s.reports.lastIndex(where: isIncrementalSync)
-    return s.reports.enumerated().filter { $0.offset != full && $0.offset != incremental }.reversed().map { ($0.offset, $0.element) }
+    let check = s.reports.lastIndex { $0.kind == "update" }
+    return s.reports.enumerated().filter { $0.offset != full && $0.offset != incremental && $0.offset != check }.reversed().map { ($0.offset, $0.element) }
 }
 
 /// An earlier sync, folded: its kind and time, its duration, calls and bytes, whether it failed; on a tap, its summary

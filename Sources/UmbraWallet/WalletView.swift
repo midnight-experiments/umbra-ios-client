@@ -173,6 +173,10 @@ public struct WalletView: Sendable {
     public let following: FollowingStatus?
     /// The WebSocket to the topics and what it brought: nil until one is opened; kept, as stopped, after a stop.
     public let socket: SocketView?
+    /// The delay, in blocks, before an update reads privately what was found; and the blocks left before that read
+    /// (0: due), nil when nothing waits.
+    public let readDelay: Int
+    public let readIn: Int?
     /// The transfers sent, oldest first.
     public let sent: [SentTransfer]
 
@@ -180,7 +184,7 @@ public struct WalletView: Sendable {
                 shieldedBlockTime: String?, entries: Int, coins: [CoinView], balances: [(type: String, value: String)], pending: Int,
                 dust: DustView?, parameters: JSONValue?, prover: String?, node: String?, feeReady: Bool, tables: [TableView],
                 held: [(what: String, bytes: Int)], padding: String, following: FollowingStatus? = nil, socket: SocketView? = nil,
-                sent: [SentTransfer] = []) {
+                readDelay: Int = 0, readIn: Int? = nil, sent: [SentTransfer] = []) {
         self.walletId = walletId
         self.server = server
         self.network = network
@@ -202,6 +206,8 @@ public struct WalletView: Sendable {
         self.padding = padding
         self.following = following
         self.socket = socket
+        self.readDelay = readDelay
+        self.readIn = readIn
         self.sent = sent
     }
 }
@@ -256,7 +262,8 @@ extension TableView {
 
 extension WalletView {
     public var json: JSONValue {
-        .object([
+        let readInValue: JSONValue = readIn.map(n) ?? .null
+        return .object([
             ("walletId", s(walletId)), ("server", s(server)), ("network", s(network)),
             ("addresses", .object([("shielded", s(addresses.shielded)), ("unshielded", orNull(addresses.unshielded)), ("dust", orNull(addresses.dust))])),
             ("genesis", orNull(genesis)),
@@ -274,14 +281,16 @@ extension WalletView {
             ("padding", s(padding)),
             ("following", following?.json ?? .null),
             ("socket", socket?.json ?? .null),
+            ("readDelay", n(readDelay)),
+            ("readIn", readInValue),
         ])
     }
 }
 
 extension FollowingStatus {
     public var json: JSONValue {
-        .object([("connected", .bool(connected)), ("shieldedHeight", orNull(shieldedHeight)), ("dustHeight", orNull(dustHeight)), ("frames", n(frames)),
-                 ("gaps", n(gaps))])
+        .object([("connected", .bool(connected)), ("inStep", .bool(inStep)), ("shieldedHeight", orNull(shieldedHeight)), ("dustHeight", orNull(dustHeight)),
+                 ("frames", n(frames)), ("gaps", n(gaps))])
     }
 }
 
@@ -303,7 +312,7 @@ extension SocketView {
         .object([
             ("url", s(url)), ("state", s(state.rawValue)), ("since", s(since)), ("topics", .array(topics.map(s))), ("frames", n(frames)),
             ("bytes", n(bytes)), ("gaps", n(gaps)), ("shieldedHeight", orNull(shieldedHeight)), ("dustHeight", orNull(dustHeight)),
-            ("everyHeights", n(everyHeights)), ("sinceSync", n(sinceSync)), ("log", .array(log.map(\.json))), ("lastFrame", s(lastFrame)),
+            ("inStep", .bool(inStep)), ("tailReads", n(tailReads)), ("steps", n(steps)), ("log", .array(log.map(\.json))), ("lastFrame", s(lastFrame)),
         ])
     }
 }

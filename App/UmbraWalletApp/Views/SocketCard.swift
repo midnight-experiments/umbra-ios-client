@@ -1,8 +1,8 @@
 // The WebSocket's card of the Details screen and the sheet of every frame its log keeps, as the web wallet's
 // (`socketCard`, `frameRows` and `framesSheet` in `src/ui/main.ts`). The card is a section that starts folded, its
 // header the socket's state (`FoldingSection`); inside, the socket's state and since when, its address and
-// topics, the heights received, the characters received in all, the heights the files are at, the gaps, the schedule
-// of the syncs; the last 4 frames, newest first, each folded with its messages' outcomes and their entries' sizes; a
+// topics, the heights received, the characters received in all, the heights the files are at, whether they are in step,
+// the gaps, the updates made while it was down and to put the files in step, the delay before a private read; the last 4 frames, newest first, each folded with its messages' outcomes and their entries' sizes; a
 // button that opens all of them; the last frame as received. Stop WebSocket closes it; Resync syncs what is missing by
 // byte ranges, then opens it again. Everything here is public data, the same for every wallet.
 
@@ -15,6 +15,8 @@ let framesShown = 4
 struct SocketCard: View {
     @EnvironmentObject var model: AppModel
     let socket: SocketView?
+    /// The delay, in blocks, before what is found is read privately.
+    let readDelay: Int
 
     private var state: SocketState { socket?.state ?? .stopped }
 
@@ -43,7 +45,11 @@ struct SocketCard: View {
         if state == .stopped {
             return "Stopped: no new height reaches the wallet. Resync reads what is missing from the files by byte ranges, then opens the WebSocket again."
         }
-        return "Each new height's public entries arrive here and are appended to the files held; the PIR calls stay on the schedule."
+        return "In step, each new height's public entries arrive here, are appended to the files held and scanned, and the wallet sends nothing "
+            + "unless they hold something of its own. Out of step (a gap, a reconnect), an update reads every file's missing bytes as of one "
+            + "height, the missed message's or else the server's, and the files are in step at it; while the socket is down, an update does so "
+            + "about every 10 seconds, as of the server's height. What is found is read privately after the delay set in Config, at the height "
+            + "the files are at."
     }
 
     var body: some View {
@@ -61,14 +67,11 @@ struct SocketCard: View {
                 Pair(name: "Received in all", value: bytes(k.bytes))
                 Pair(name: "Files at height", value: "shielded \(k.shieldedHeight.map(int) ?? "–"), Dust \(k.dustHeight.map(int) ?? "–")",
                      valueID: "socket-heights")
+                Pair(name: "Files", value: k.inStep ? "in step: the next height applies" : "out of step: an update reads them as of one height",
+                     valueID: "socket-files")
                 Pair(name: "Gaps", value: int(k.gaps), valueID: "socket-gaps")
-                if k.state != .stopped {
-                    if k.everyHeights <= 1 {
-                        Pair(name: "Fetching every block", value: "as each arrives")
-                    } else {
-                        Pair(name: "Fetching every \(int(k.everyHeights)) blocks", value: "next in \(plural(Swift.max(0, k.everyHeights - k.sinceSync), "block"))")
-                    }
-                }
+                Pair(name: "Updates while down, to get in step", value: "\(int(k.tailReads)), \(int(k.steps))", valueID: "socket-checks")
+                Pair(name: "Reading what is found", value: readDelay == 0 ? "at once" : "after \(plural(readDelay, "block"))", valueID: "socket-schedule")
             }
             Text(note).font(.footnote).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             if state == .stopped {
@@ -146,7 +149,10 @@ struct FrameRow: View {
         } content: {
             ForEach(Array(cells.enumerated()), id: \.offset) { _, cell in Pair(name: cell.0, value: cell.1) }
             if frame.messages.isEmpty {
-                Text(frame.type == "subscribed" ? "The server took the subscription; a sync by ranges follows it." : "A frame with no topic message.")
+                Text(frame.type == "subscribed"
+                     ? "The server took the subscription. A height that follows the files' applies; after a reconnect an update reads every file as "
+                        + "of the server's height, which puts them in step."
+                     : "A frame with no topic message.")
                     .font(.footnote).foregroundStyle(.secondary)
             }
         }

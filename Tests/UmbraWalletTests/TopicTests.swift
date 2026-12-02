@@ -320,6 +320,7 @@ final class TopicTests: XCTestCase {
         })
         XCTAssertEqual(heights, [5, 6, 7, 8, 9, 10], "the server's height, then five moves")
         XCTAssertEqual(w.state.filesHeight, 2, "the files as they were")
+        XCTAssertEqual(wallet.filesAt.shielded, 2, "the topic's next message is the one after the files' own height")
         XCTAssertEqual(w.commitments, module.file("commitments", at: 2))
     }
 

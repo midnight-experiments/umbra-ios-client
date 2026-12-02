@@ -332,7 +332,6 @@ public final class Wallet {
         }
         var alive: Set<Half> = dust == nil ? [.shielded] : [.shielded, .dust]
         var privateDone: Set<Half> = []
-        var atTarget: Set<Half> = []
         var mismatched: Set<Half> = []
         var tails = readFiles
         var moves = 0
@@ -365,7 +364,6 @@ public final class Wallet {
         }
         while !alive.isEmpty {
             // (1) and (2): every file's missing bytes as of T, the scans, the spends and changes they show.
-            atTarget = []
             let how = UpdateHow(target: target, tails: tails, privateRead: false, readsChain: !sync)
             let (s, d) = await pass(meter, log, shielded: alive.contains(.shielded), dust: alive.contains(.dust), how: how)
             var gone: [Half: TargetGone] = [:]
@@ -374,7 +372,6 @@ public final class Wallet {
                 out.gained.shielded += r.gained
                 scanned.shielded += r.scanned
                 found.shielded += r.found
-                atTarget.insert(.shielded)
             case let .gone(g)?: gone[.shielded] = g
             case let .failed(e)?: fail(.shielded, e)
             case nil: break
@@ -383,7 +380,6 @@ public final class Wallet {
             case let .passed(r)?:
                 out.gained.dust += r.gained
                 found.dust += r.found
-                atTarget.insert(.dust)
             case let .gone(g)?: gone[.dust] = g
             case let .failed(e)?: fail(.dust, e)
             case nil: break
@@ -427,18 +423,13 @@ public final class Wallet {
             if !gone.isEmpty, await move(gone) { continue }
             break
         }
-        // The files of each half whose last pass read them as of T are at T: the topic's next message is T + 1. A half
+        // Each half's files are at the height its last pass that passed left them at (T for a half that read them as of
+        // T; the one before for a half that failed and went back): the topic's next message is the one after it. A half
         // whose topic bytes did not hash to the manifest of T is at no known height: the next update reads its tails.
-        if atTarget.contains(.shielded) { filesAt.shielded = target }
-        if atTarget.contains(.dust) { filesAt.dust = target }
-        if mismatched.contains(.shielded) {
-            filesAt.shielded = nil
-            shielded.state.filesHeight = nil
-        }
-        if mismatched.contains(.dust) {
-            filesAt.dust = nil
-            dust?.state.filesHeight = nil
-        }
+        if mismatched.contains(.shielded) { shielded.state.filesHeight = nil }
+        if mismatched.contains(.dust) { dust?.state.filesHeight = nil }
+        filesAt.shielded = shielded.state.filesHeight
+        if let dust { filesAt.dust = dust.state.filesHeight }
         // The ledger parameters, read with every private read that passed in part: how long a path stays valid, and the
         // fee prices.
         if !privateDone.isEmpty {

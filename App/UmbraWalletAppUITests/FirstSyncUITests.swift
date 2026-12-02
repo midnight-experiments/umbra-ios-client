@@ -18,7 +18,7 @@ extension UmbraWalletAppUITests {
     /// Restore with the public phrase typed, and OK, without waiting for the sync.
     func openPublicPhrase(_ app: XCUIApplication) {
         app.buttons["restore-wallet"].tap()
-        let field = app.textViews["mnemonic-field"]
+        let field = wordsField(app)
         XCTAssertTrue(field.waitForExistence(timeout: 5))
         field.tap()
         field.typeText(Self.publicPhrase)

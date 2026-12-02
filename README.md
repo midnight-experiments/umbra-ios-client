@@ -582,7 +582,13 @@ this Mac's server and the node `wss://preprod-rpc.zkdojo.com`:
 `App/` is the iOS app over `UmbraWallet`: the web wallet's screens ([umbra-web-client](https://github.com/midnight-experiments/umbra-web-client),
 `src/ui/main.ts`) in native SwiftUI, in the same content and order. A wallet is created (24 new words, shown once) or
 restored from its mnemonic (12 to 24 words) or a 32-byte Zswap seed in hex; a phrase that is not a valid BIP-39 mnemonic
-is refused before anything is derived. The secret is kept in this device's Keychain only (readable while the device is
+is refused before anything is derived. On Restore wallet the words show as dots, as in a password field, each time the
+screen opens, and the eye at the field's corner shows them and hides them again, keeping what was typed or pasted (a
+paste while they are hidden stays hidden). The hidden field is marked as a one-time code, the one type with which the
+keyboard offers no password to fill it (seen on the simulator, not on a phone), and nothing offers to save it (the app
+has no associated domain); as in any password field, iOS empties it at the first key typed after it takes the keyboard
+again.
+The secret is kept in this device's Keychain only (readable while the device is
 unlocked, never synchronized, `kSecAttrAccessibleWhenUnlockedThisDeviceOnly`), so the next launch opens the wallet with no
 words typed; what a sync reads is kept in Application Support, excluded from backups, so the next sync reads only what is
 new. Logout, after a confirmation, deletes the Keychain entry and everything synced for the wallet, from every server,
@@ -716,7 +722,7 @@ text that is not JSON, a topic of no wallet's module, a type the wallet does not
 appends a byte to a wallet's files, though the gap and the unreadable frame put the files out of step, so the wallet
 puts them in step by an update that reads every file as of one height; its control routes let a test mark its log,
 hold a request, close a module's requests (by a path's start, or a regular expression over it), count the requests
-received, cut the WebSocket or turn the made-up frames off while the test runs), and runs forty-six tests: with
+received, cut the WebSocket or turn the made-up frames off while the test runs), and runs forty-eight tests: with
 `MATERIAL` (a folder holding the proving material) it starts a second stand-in, `scripts/stand-in-material.mjs`, the
 prover's tests download from (without it they are skipped), with `MATERIAL_PUBLIC=1` the one that downloads from
 Midnight's data provider runs too, and with `SEND=1` a stand-in node, `scripts/stand-in-node.mjs`, for the sending
@@ -727,6 +733,7 @@ public servers or tests them: a test that opens a live wallet first types the st
 |---|---|
 | `testCreateNewWallet` | through the stand-in: Create new wallet shows 24 words, the wallet syncs, "I saved them" hides them, Logout brings the first screen back |
 | `testRestoreWallet` | through the stand-in: Restore's field, Back; a phrase whose checksum fails refused with the field emptied and nothing opened; an empty field; the BIP-39 test phrase of zero entropy opened and synced, its one spent coin shown, and its shielded address equal to `umbra-sync`'s |
+| `testRestoreWordsHidden` | the fixture wallet and the public test phrase: Restore's words hidden at each opening (a secure field, its value dots), the eye showing and hiding them with the text kept, Back emptying the field, a paste while hidden staying hidden and equal to the phrase once shown, OK from the hidden state opening the wallet, no Passwords offer while typing and no alert or sheet after OK; the eye, OK, Back and Paste in the same place in both states at the default, `AccessibilityL` and `AccessibilityXXXL` text sizes |
 | `testEachScreen` | the fixture wallet: the Dust total, the tokens, the status and its popover, Details (the last full sync's phases and requests, the scan measured, the parameters, each section opened), Config's fields and buttons (the public server and node, no proof server), Receive's three addresses |
 | `testDetailsFolded` | the fixture wallet: every section of Details folded at launch, the last full sync, the last incremental one and the last update at the top in that order ("None yet" in the second and third), each opened and closed by a tap on its header (the Prover section last among them); after six more syncs the last incremental at the top, the last 4 earlier syncs and "See all 5 syncs", whose sheet lists the 5; a section left open stays open after a visit to another screen; all folded again after a wallet is opened and at a new launch |
 | `testFirstSyncProgress` | through the stand-in, a first sync held 12 s at the commitments file and 12 s at the ledger parameters: "Syncing", the bar and "Reading the commitments file…" at the first hold, a larger bar and "Reading the ledger's parameters" at the second, then the balances and no bar |
@@ -754,7 +761,7 @@ public servers or tests them: a test that opens a live wallet first types the st
 | `testLogout` | through the stand-in: the public test phrase synced from two servers (the stand-in, and the same as `localhost`) has two stores in the app's folder; Logout asks first (Cancel leaves the wallet open), then shows the first screen with no file of the wallet left; a new launch opens no wallet and keeps Config's settings; the same words open the wallet with a first sync |
 | `testReadWhereCoinsWereSpent` | the public phrase's spent coin: "height not read yet", then the height the nullifier table's PIR call reads; in Details the read is an earlier sync by its own name, neither the last full nor an incremental sync |
 | `testZswapSeedWallet` | a made-up Zswap seed: a shielded-only wallet that says it has no Dust key, has the shielded address alone (`umbra-sync`'s), follows the shielded topic alone, and never reads `mod-dust` |
-| `testCopyButtons`, `testNewWordsCopy` | each Copy of Receive, and a new wallet's words, pasted back on the Restore screen equal to what was shown (the words open the same wallet) |
+| `testCopyButtons`, `testNewWordsCopy` | each Copy of Receive, and a new wallet's words, pasted back on the Restore screen and shown with its eye, equal to what was shown (the words open the same wallet) |
 | `testUpdateOnReturnAfterAMinute` | not following: back from the background within a minute, nothing read; after more than a minute an update, and as the public phrase's scan finds nothing, only the server's height and the files' tails as of it (no manifest, mask or call), no sync, and Details' last update |
 | `testBackgroundDuringSync` | the background entered while the stand-in holds a request of Incremental Sync, following and not: the wallet ends synced, unchanged, and following again when it followed |
 | `testSyncFailsWhileFollowing` | the stand-in closing every Dust request while the wallet follows: Incremental Sync fails in Details, the wallet keeps what it showed and keeps following, and the next Incremental Sync passes |
@@ -791,8 +798,10 @@ and 36 again after Config's buttons changed (task 7.0.10); 09 to 12, 37 and 38 a
 folded (task 7.0.11); 08 again, and 39 to 42 by the status's UI tests (39 and 40 the fixture wallet's, 41 and 42
 the public test phrase's through the stand-in), after the status's popover became a list (task 7.0.12); 43 by a UI
 test after the two sync reports were saved (task 7.0.13); 44 to 49 by the sending UI tests on "iPhone Air" (the transfer
-fixture's made-up chain and the stand-in node; project 00068, phase 5); 52 and 53 by `testAddressBook` on "iPhone Air"
-on 2026-12-02 (the fixture wallet; project 00068, task 5.4); 34
+fixture's made-up chain and the stand-in node; project 00068, phase 5); 50 and 51 on 2026-12-02 after Restore's words
+became hidden by default (task 7.0.14), the public test phrase typed, taken with `xcrun simctl io … screenshot` while a
+UI test held the screen (XCUITest's own screenshots leave a secure field's content and its keyboard out); 52 and 53 by
+`testAddressBook` on "iPhone Air" on 2026-12-02 (the fixture wallet; project 00068, task 5.4); 34
 and 35 are the public test phrase's first sync through the stand-in server, held and failed by UI tests (task 7.0.8).
 The others are by hand, Release build: wallet A of the plan's tests (its addresses, coins and balances are public chain
 data) against the local Preprod server; the new wallet's words are those of a wallet made for the screenshot and thrown
@@ -837,6 +846,8 @@ them.
 | Send's review on the transfer fixture: the coins and the change, the 5 proofs it takes on this device (not measured here yet), the proving material missing and its download | Send now under way: Build and the root against the node done, Prove running, Cancel | Accepted, finalized in block 1,001 (the stand-in node), each step with its time, the transaction's hash |
 | <img src="docs/app/47-wallet-sent-not-seen.png" width="230" alt="The Wallet screen: the two coins spent shown sent, not seen yet"> | <img src="docs/app/48-details-transfers-sent.png" width="230" alt="Details: Transfers sent, the record finalized at height 1,001"> | <img src="docs/app/49-send-cancelling.png" width="230" alt="Cancel during the proofs: the proof cannot be stopped, it is still ending"> |
 | The Wallet screen after it: the two coins spent "sent, not seen yet" until a sync sees them spent | Details' Transfers sent: the token and amount, the recipient, the fee, the height, the coins and the change, the hash | Cancel during the proofs: a proof cannot be stopped, so it is still ending; its result is discarded and nothing is submitted |
+| <img src="docs/app/50-restore-words-hidden.png" width="230" alt="Restore: the public test phrase typed, hidden as dots, the eye at the field's corner, the keyboard with no Passwords offer"> | <img src="docs/app/51-restore-words-shown.png" width="230" alt="Restore: the same phrase shown after a tap of the eye"> |  |
+| Restore wallet, the public test phrase typed: the words hidden as dots (as at each opening), the eye at the field's corner, the keyboard with nothing offered above its keys | The eye tapped: the same words shown, the eye crossed out; OK, Back and Paste where they were |  |
 | <img src="docs/app/52-send-address-book.png" width="230" alt="Send: the address book's button beside the field To"> | <img src="docs/app/53-send-address-book-list.png" width="230" alt="The address book: Wallet Alice, Wallet Bob and Wallet Charlie, each with its address shortened"> |  |
 | Send: the address book's button beside the field "To (a shielded address)" | The address book: each entry's name and its address shortened; a choice puts the whole address in the field |  |
 

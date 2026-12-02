@@ -164,7 +164,7 @@ extension UmbraWalletAppUITests {
     /// Restore with `secret` typed (a public phrase or a made-up seed only), then waits for the first sync.
     func restore(_ app: XCUIApplication, _ secret: String) {
         app.buttons["restore-wallet"].tap()
-        let field = app.textViews["mnemonic-field"]
+        let field = wordsField(app)
         XCTAssertTrue(field.waitForExistence(timeout: 5))
         field.tap()
         field.typeText(secret)
@@ -422,7 +422,8 @@ extension UmbraWalletAppUITests {
             let paste = app.buttons["paste-words"].exists ? app.buttons["paste-words"] : app.buttons["Paste"]
             XCTAssertTrue(paste.waitForExistence(timeout: 5))
             paste.tap()
-            let field = app.textViews["mnemonic-field"]
+            app.buttons["words-eye"].tap()
+            let field = wordsField(app)
             wait(for: [expectation(for: NSPredicate(format: "value == %@", shown), evaluatedWith: field)], timeout: 5)
             record("copy.txt", "\(which)\tpasted back equal to the address shown")
             app.buttons["back"].tap()
@@ -453,7 +454,8 @@ extension UmbraWalletAppUITests {
         let paste = app.buttons["paste-words"].exists ? app.buttons["paste-words"] : app.buttons["Paste"]
         XCTAssertTrue(paste.waitForExistence(timeout: 5))
         paste.tap()
-        let field = app.textViews["mnemonic-field"]
+        app.buttons["words-eye"].tap()
+        let field = wordsField(app)
         wait(for: [expectation(for: NSPredicate(format: "value == %@", shown), evaluatedWith: field)], timeout: 5)
         app.buttons["open-wallet"].tap()
         waitForSynced(app)

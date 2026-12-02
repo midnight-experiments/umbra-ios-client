@@ -62,6 +62,12 @@ final class UmbraWalletAppUITests: XCTestCase {
         app.descendants(matching: .any).matching(identifier: id).firstMatch
     }
 
+    /// Restore's field for the words in either state: a secure text field while they are hidden (at each opening of the
+    /// screen; its value is dots), the text view while the eye (`words-eye`) shows them.
+    func wordsField(_ app: XCUIApplication) -> XCUIElement {
+        el(app, "mnemonic-field")
+    }
+
     /// Scrolls the screen up until `element` is on it: a list draws its rows only as they come into view.
     func reveal(_ app: XCUIApplication, _ element: XCUIElement) {
         for _ in 0..<8 where !(element.exists && element.isHittable) { app.swipeUp() }
@@ -128,7 +134,7 @@ final class UmbraWalletAppUITests: XCTestCase {
         let app = launch(fixture: false)
         try useStandIn(app)
         app.buttons["restore-wallet"].tap()
-        let field = app.textViews["mnemonic-field"]
+        let field = wordsField(app)
         XCTAssertTrue(field.waitForExistence(timeout: 5))
         XCTAssertTrue(app.buttons["open-wallet"].exists)
         app.buttons["back"].tap()
@@ -202,7 +208,7 @@ final class UmbraWalletAppUITests: XCTestCase {
         let app = launch(fixture: false)
         try useStandIn(app)
         app.buttons["restore-wallet"].tap()
-        let field = app.textViews["mnemonic-field"]
+        let field = wordsField(app)
         XCTAssertTrue(field.waitForExistence(timeout: 5))
         field.tap()
         field.typeText(Self.publicPhrase)

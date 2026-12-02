@@ -4,8 +4,7 @@
 // - the wallet's own shielded address left out (the whole address compared);
 // - an entry of another network than the wallet's left out;
 // - nothing left: no entry offered, so the form shows no button;
-// - Wallet Alice and Wallet Charlie, given with the same address: both offered to another wallet, both left out for the
-//   wallet whose address it is.
+// - each of the three entries with an address of its own, and two names of one address going together.
 
 import Foundation
 @testable import UmbraWallet
@@ -71,14 +70,14 @@ final class AddressBookTests: XCTestCase {
         XCTAssertEqual(addressBookEntries(ownAddress: Self.otherPreprod, network: "preprod", book: []), [])
     }
 
-    /// Wallet Alice and Wallet Charlie share one address as given: both offered to another wallet, both left out for the
-    /// wallet whose address it is. (Once one of the two constants is replaced, that wallet sees the other entry.)
+    /// Each of the three entries has an address of its own: a wallet whose address is one of them sees the other two.
+    /// Two names of one address go together (the rule, on a made-up book).
     func testTheTwoEntriesOfOneAddress() {
-        XCTAssertEqual(AddressBook.walletAlice, AddressBook.walletCharlie, "as given")
+        XCTAssertEqual(Set(AddressBook.entries.map(\.address)).count, 3, "three addresses")
         XCTAssertEqual(names(addressBookEntries(ownAddress: Self.otherPreprod, network: "preprod")),
                        ["Wallet Alice", "Wallet Bob", "Wallet Charlie"])
-        XCTAssertEqual(names(addressBookEntries(ownAddress: AddressBook.walletAlice, network: "preprod")), ["Wallet Bob"])
-        XCTAssertEqual(names(addressBookEntries(ownAddress: AddressBook.walletCharlie, network: "preprod")), ["Wallet Bob"])
+        XCTAssertEqual(names(addressBookEntries(ownAddress: AddressBook.walletAlice, network: "preprod")), ["Wallet Bob", "Wallet Charlie"])
+        XCTAssertEqual(names(addressBookEntries(ownAddress: AddressBook.walletCharlie, network: "preprod")), ["Wallet Alice", "Wallet Bob"])
         // The rule itself, on a made-up book: two names of one address go together.
         let book = [
             AddressBookEntry(name: "First", network: "preprod", address: "mn_shield-addr_preprod1same"),

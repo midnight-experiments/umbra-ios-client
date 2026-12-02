@@ -507,9 +507,14 @@ here (kept over launches), or "not measured on this device yet"; when the provin
 downloads it from Config's source; Send now needs the material and a node. While a transfer runs the sheet cannot be
 closed, so a second one cannot start.
 
+**The amount** (`Sources/UmbraWallet/Send/Amount.swift`): a phone's decimal pad shows the region's decimal separator, a
+comma in many regions and no dot. A comma typed or pasted is written as a dot in the field (`amountTyped`), and an
+amount is read with one dot or one comma as its decimal separator (`amountUnits`). No separator of thousands is read:
+"1,5" is one and a half, and text with more than one separator is refused.
+
 **The address book** (`Sources/UmbraWallet/Send/AddressBook.swift`): beside the field "To (a shielded address)" a button
 opens a fixed list of named addresses that comes with the app (Wallet Alice, Wallet Bob and Wallet Charlie, Preprod;
-each address one constant of `AddressBook`; Alice's and Charlie's are the same address as given); a choice puts the
+each address one constant of `AddressBook`); a choice puts the
 whole address in the field. A wallet is offered the entries of its own network whose address is not its own
 (`addressBookEntries`); with none left the button is not shown. Nothing is added, changed or removed in the app.
 Tested on 2026-12-02: `AddressBookTests` 6 of 6 on the Mac; `testAddressBook` on "iPhone Air" at the default and at a

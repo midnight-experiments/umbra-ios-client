@@ -525,9 +525,34 @@ Measured on 2026-12-01 (UTC), the "iPhone Air" simulator (iOS 26.3.1) on an Appl
   was accepted and applied by a native ledger verifier (`midnight-ledger-v9` 1.0.2 with `proof-verifying`) against the
   made-up chain's state, and each of 64 copies with one byte changed refused; the hash the app showed equals
   `@midnightntwrk/ledger-v9` 1.0.2's `transactionHash()` on the bytes the stand-in received.
+
+Measured again on 2026-12-02 (UTC), the same simulator, after the change that reads every file at one height (the
+servers' new file `ETag`, syncs on request only) was merged under sending:
+
+- The seven sending UI tests pass again, and the sync opening Send starts makes the transfer's own Sync step
+  unnecessary (it ran only after an expired root). A transfer of 2 coins with change: Build 47 ms, the root 40 ms,
+  Prove 3.98 s with 8 threads, the verdict 32 ms, Submit 200 ms. The 12 transactions the stand-in received were
+  accepted and applied by the native verifier, 64 of 64 corrupted copies of each refused, every submitted hash equal
+  to the app's.
+- `testOpeningSendSyncs`: the sync opening Send starts is a sync at one height (17 requests: the height, the 8 files and
+  both manifests as of it, 5 calls, the parameters), with no latest manifest; a failed one is said on the sheet.
+- `scripts/compare-transfer.sh`, test wallet A against the web wallet that reads by height (`umbra-web-client`
+  `24d3685`), both at the stand-in's pinned height 3,670,483: 10 cases, 8 drafted and 2 refused alike, 1,506 values
+  and checks equal, the fee within 0.0019 %.
+- The whole UI suite once (`SEND=1`, the material's stand-in; 6,304 s): 45 tests, 43 passed, 1 skipped by design (the
+  download from Midnight's data provider), 1 failed: `testAddressTests`, whose Test of this Mac's proof server on
+  `127.0.0.1:10573` found nothing listening. Of the stand-in server's 1,957 requests, none to a module's latest manifest
+  by a sync or an update (the two there are the script's readiness check and the read of where coins were spent).
+  The 12 transactions the stand-in node kept in it verified as above.
+- By hand, test wallet A against this Mac's server with no node set: the first sync (25 requests at 3,670,546, the
+  balances as before), Send opened and its sync (137 ms, 18 requests at 3,670,549), the review of 1 pssUSD to test
+  wallet B (one coin of 100, change 99, the root of 3,670,549, 4 proofs "not measured on this device yet", the
+  material missing, Send now disabled), then closed: nothing proved, nothing sent.
 - **Not tested**: a real node (nothing was submitted to, or asked a verdict of, any node but the stand-in); a test
-  wallet's transfer; a phone; a transfer that never reaches a block until its `goodUntil` passes, in the app (the
-  library's settling of it is a Mac test); the review's estimate against a phone's proof times.
+  wallet's transfer past its review; a phone; a transfer that never reaches a block until its `goodUntil` passes, in
+  the app (the library's settling of it is a Mac test); the review's estimate against a phone's proof times; the
+  transfers sent settled by an update that reads privately (a sync settles them in the UI tests; the update's settling
+  follows the web wallet's `#run` and has no test of its own).
 
 ## The app: UmbraDB PIR Wallet
 

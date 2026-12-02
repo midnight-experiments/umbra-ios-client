@@ -14,6 +14,11 @@ extension UmbraWalletAppUITests {
     func testNoRequestWithoutTheUser() throws {
         let app = launch(fixture: false)
         try useStandIn(app)
+        // The stand-in serves the whole suite: its made-up frames and the WebSocket back as they were, whatever happens.
+        defer {
+            control("socket", body: #"{"open":true}"#)
+            control("made-up", body: #"{"on":true}"#)
+        }
         control("made-up", body: #"{"on":false}"#)
         control("mark", body: "SC-006: the public phrase opened (its sync, the user's request)")
         restore(app, Self.publicPhrase)

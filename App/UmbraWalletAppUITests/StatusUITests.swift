@@ -58,17 +58,31 @@ extension UmbraWalletAppUITests {
         for id in ["status-last-sync", "status-up", "status-down", "status-socket", "status-files", "status-height", "status-incoming", "status-update",
                    "sync-incremental", "sync-full", "status-details"] {
             let e = el(app, id)
-            // Short drags that put the element's top near the list's top (a swipe moves it past a row this tall).
-            for _ in 0..<6 where !(e.exists && list.frame.insetBy(dx: -0.5, dy: -0.5).contains(e.frame)) {
+            // A row being drawn again has no frame for a moment (a null rectangle, which `contains` takes as inside).
+            let placed = { e.exists && !e.frame.isNull && !e.frame.isInfinite && !e.frame.isEmpty }
+            let inside = { placed() && list.frame.insetBy(dx: -0.5, dy: -0.5).contains(e.frame) }
+            // Drags of just the distance that brings the element inside: up by what overflows the list's foot, down by
+            // what lies above its top (a swipe moves a row this tall past the list). A row not placed lies below the
+            // rows checked before it: up by half the list.
+            // A `while`: a `for … where` would ask the element 10 times even once it is inside, which slows the checks
+            // past the sync held for them.
+            var drags = 0
+            while drags < 10, !inside() {
+                drags += 1
                 let top = list.frame.minY + 24, bottom = list.frame.maxY - 24
-                let from = e.frame.minY > top ? min(e.frame.minY, bottom) : top
-                let to = e.frame.minY > top ? top : min(bottom, top + (top - e.frame.minY))
+                let needed = !placed() ? -(bottom - top) / 2
+                    : e.frame.maxY > list.frame.maxY ? -(e.frame.maxY - list.frame.maxY + 12) : list.frame.minY - e.frame.minY + 12
+                // At least 48 points: a shorter drag is not taken as a scroll.
+                let shift = needed < 0 ? min(needed, -48) : max(needed, 48)
+                let from = shift < 0 ? bottom : top
+                let to = max(top, min(bottom, from + shift))
                 app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: list.frame.midX, dy: from))
                     .press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: list.frame.midX, dy: to)))
             }
             XCTAssertTrue(e.exists, "\(id) \(what)")
-            XCTAssertTrue(list.frame.insetBy(dx: -0.5, dy: -0.5).contains(e.frame), "\(id) inside the popover \(what): \(e.frame) in \(list.frame)")
-            rows.append("\(id) \(Int(e.frame.minX)),\(Int(e.frame.minY)) \(Int(e.frame.width))×\(Int(e.frame.height))")
+            XCTAssertTrue(inside(), "\(id) inside the popover \(what): \(e.frame) in \(list.frame)")
+            let f = e.frame
+            rows.append(!(f.isNull || f.isInfinite) ? "\(id) \(Int(f.minX)),\(Int(f.minY)) \(Int(f.width))×\(Int(f.height))" : "\(id) not placed")
         }
         record("status.txt", "fits \(what)\tpopover \(list.frame)\t\(rows.joined(separator: "; "))")
     }
@@ -166,11 +180,11 @@ extension UmbraWalletAppUITests {
             }
             let suffix = size == nil ? "" : "-large"
 
-            // During a sync, held at its manifest (after the files' tails and the scan): 45 s, or about 120 s at the
-            // largest size, where the checks scroll through eight rows: a request times out after 60 s and is sent again
-            // (twice at most), so the first two are held 61 s each and the third is answered.
+            // During a sync, held at its manifest (after the files' tails and the scan): 58 s (under the request's 60 s
+            // timeout), or about 120 s at the largest size, where the checks scroll through eight rows: a request times out
+            // after 60 s and is sent again (twice at most), so the first two are held 61 s each and the third is answered.
             control("mark", body: "status: a sync held\(suffix)")
-            control("hold", body: size == nil ? #"{"prefix":"/mod-shielded/manifest","ms":45000,"times":1}"#
+            control("hold", body: size == nil ? #"{"prefix":"/mod-shielded/manifest","ms":58000,"times":1}"#
                 : #"{"prefix":"/mod-shielded/manifest","ms":61000,"times":2}"#)
             tab(app, "Wallet")
             openStatus(app)

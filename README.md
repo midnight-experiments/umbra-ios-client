@@ -14,9 +14,8 @@ The iOS shell of the IPIR+SP client: a Swift package over the static libraries a
 | `Tests/UmbraClientTests/` | one XCTest file a vector folder, run on macOS (`scripts/test-client.sh`) |
 | `Sources/UmbraWallet/` | the wallet, ported from the web wallet's `src/` (`umbra-web-client`): HTTP and its meter, the PIR reader and its padding, storage, the scan over the CPU's cores, the shielded sync, the Dust sync, the following of new heights over a WebSocket (`Follow.swift`), the wallet and its view |
 | `Sources/umbra-sync/` | the macOS command line: one sync of a wallet, its reading written as the web wallet's `scripts/headless-sync.ts` writes it |
-| `Tests/UmbraWalletTests/` | the web wallet's tests ported case for case (`shielded`, `padding`, `pir`, `dust`), the vectors that need the ledger's functions (Dust first coins, commitment and generation paths, the walk and the check of the chains), the requests, the stores and the journal a failed sync rolls back; the following of new heights against the web wallet's own answer (`FollowTests`, `Fixtures/follow-web-wallet.json`) and against a real server (`FollowLiveTests`) |
-| `scripts/stand-in-server.mjs`, `compare-web-wallet.*`, `dust-value-at.mts`, `failure-cases.sh` | the tools that compare `umbra-sync` with the web wallet against a real server, and its failure cases; the stand-in also relays the topics' WebSocket, with made-up frames between the server's (`--topics --made-up-frames`), and has control routes a running test calls to mark its log, hold a request or close a module's requests (`--control`) |
-| `scripts/follow-web-wallet.mts` | drives the web wallet's own `Follow` with made-up frames through a stand-in socket and writes what it showed after each step, for `FollowTests` to replay |
+| `Tests/UmbraWalletTests/` | the web wallet's tests ported case for case (`shielded`, `padding`, `pir`, `dust`), the vectors that need the ledger's functions (Dust first coins, commitment and generation paths, the walk and the check of the chains), the requests, the tail reads and the `ETag` check, the incremental path and its delay, the stores and the journal a failed sync rolls back; the following of new heights (`FollowTests`; `TopicTests`, the web wallet's own test of its follower ported, against a stand-in module) and against a real server (`FollowLiveTests`) |
+| `scripts/stand-in-server.mjs`, `compare-web-wallet.*`, `dust-value-at.mts`, `failure-cases.sh` | the tools that compare `umbra-sync` with the web wallet against a real server, and its failure cases; the stand-in pins every file at one height with that height's `ETag` (`--pin`), relays the topics' WebSocket, with made-up frames between the server's (`--topics --made-up-frames`), and has control routes a running test calls to mark its log, hold a request, close a module's requests, cut the WebSocket or turn the made-up frames off (`--control`) |
 | `App/project.yml` | the iOS app "UmbraDB PIR Wallet" and its UI tests, generated with XcodeGen into `App/UmbraWalletApp.xcodeproj` (not committed) |
 | `App/UmbraWalletApp/` | the app: its model (an actor that owns the wallet), the Keychain store, the configuration, and the web wallet's screens in SwiftUI |
 | `App/UmbraWalletAppUITests/` | the UI tests (against a stand-in server, and with a fixture wallet), and a screenshot tour of the fixture wallet |
@@ -59,14 +58,26 @@ derived from a record or a spend, and the parameters' own bytes; the Rust librar
 ## UmbraWallet and umbra-sync
 
 `UmbraWallet` (`Sources/UmbraWallet/`) is the wallet over `UmbraClient` and the Rust library, synced as the web wallet
-syncs it. The shielded half: the manifest, the files by byte range with `If-Match`, the scan on the device, the
-candidates' records and the paths by padded PIR calls, the spends from the nullifier file. The Dust half
-(`Sync/Dust.swift`): the first-coins map scanned with the wallet's Dust key and the candidates' records by PIR, the
-spend file from the chunk holding its next entry, the walk of each chain through it with the ledger's nullifier and
-successor (no request), one call to `paths` that checks every coin the walk reached and gives each chain's last coin
-its path, one call to `generation-paths` for the Night records' paths, the change log of the Nights spent, and each
-chain's value at a time. A sync that fails leaves both halves as they were, in memory and in storage
-(`Storage/SyncJournal.swift`). `umbra-sync` syncs one wallet on the Mac. The mnemonic is read from an environment
+syncs it. The shielded half: the files by their tails, the scan on the device, the manifest and the files brought to
+its counts, the candidates' records and the paths by padded PIR calls, the spends from the nullifier file. The Dust
+half (`Sync/Dust.swift`): the first-coins map scanned with the wallet's Dust key and the candidates' records by PIR,
+the spend file from the chunk holding its next entry (kept as the file's bytes and decoded at each start), the walk of
+each chain through it with the ledger's nullifier and successor (no request), one call to `paths` that checks every
+coin the walk reached and gives each chain's last coin its path, one call to `generation-paths` for the Night records'
+paths, the change log of the Nights spent, and each chain's value at a time. The two halves run at the same time, and
+each reads its files' tails at the same time. A half whose sync fails goes back to what it held, in memory and in
+storage (`Storage/SyncJournal.swift`); the other half's result stands.
+
+| Step | Shielded (`mod-shielded`) | Dust (`mod-dust`) |
+|---|---|---|
+| Manifest, while no genesis is held | Read first: its genesis is part of every file's `etag` | The same, with its ledger era |
+| Public files by their tails, at the same time | `commitments`, `nullifiers`, the group roots `paths`: `Range: bytes=<bytes held>-`, no `If-Match`, again from the byte after the last received until an answer reaches the file's end (or from the date map's pointer after a step back of 0 to 30 days) | The first-coins map, its change log (a wallet holding a count of it), the group roots of the commitment tree; `spends` from the chunk holding its next entry, after that chunk's entry of `spends-chunks`, its further ranges under the first answer's `ETag` |
+| Checks of the files (`Sync/FileCheck.swift`) | Each copy held from byte 0, after the answer that reached the file's end (a `416` of the size held too): its `etag` computed again (the SHA-256 of the bytes, kept running beside the copy, hashed with the genesis, the era, the module and the name) equals the answer's `ETag`. A difference appends nothing: the manifest says whether the chain or the era changed (the sync starts again), otherwise the file is read whole again and must hash to its own `ETag`. A `416` below the bytes held reads the manifest and nothing else | The same, `spends` included (its full chunks' running hash and the bytes read); `generation-paths` against the manifest's `etag`. Not checked: a copy held from a date's pointer, the change log (not kept) |
+| On the device | The scan of the new commitment entries (Metal, or the CPU's threads): every match is a candidate | The map against the Dust public key: every match is a candidate |
+| Manifest | The latest; the files brought to its counts by closed ranges (no `If-Match`: their bytes never change). A manifest behind the files limits the calls and paths to its counts and drops nothing | The same, genesis and era checked; the generation tree's group roots read under its `etag` (`If-Match`): they change in place |
+| Masks | Every block served of `commitments` and `paths`; a returning wallet only the blocks that changed | The same for `paths`, `first-coins`, `generation-paths` |
+| PIR calls, padded | `commitments`: the candidates' records, each settled by decrypting the coin and recomputing its commitment. `paths`: the groups of the coins it holds no full record of | `first-coins`: the candidates' records. `paths`: the group of every coin the walk reached. `generation-paths`: the groups of the chains' Night records |
+| With no request | Spends, from the nullifier file's 7 bytes | Where a chain goes, from the spend file's 4 bytes (the walk) | `umbra-sync` syncs one wallet on the Mac. The mnemonic is read from an environment
 variable (`PSS_MNEMONIC_A` by default) and is never printed or written; the wallet's data is kept in memory, or in a
 folder with `--storage`:
 
@@ -90,47 +101,83 @@ through the stand-in while it answers another genesis, `412`, a height that left
 or closes the Dust routes alone (the shielded half has saved when the Dust sync fails), and checks the reason is
 reported and both halves unchanged.
 
-Measured on 2026-12-01 (UTC) against a local Preprod server (an M4 Max, release build): for the two test wallets and
-each of the five padding policies, the readings (coins, Dust chains, the balance at one time) and the requests equal
-the web wallet's. A first sync of both halves sends 24 requests, reads 5.4 to 6.7 MB depending on the padding, and
-takes 1.6 to 1.7 s, of which 1.2 s is the scan of 76,098 entries on 8 threads and 0.1 to 0.3 s the Dust half (the
-spend file is 1.9 MB of 198,000 entries; the request building of the `paths` call is most of the rest). A second
-sync from stored data six blocks later reads 92 kB (1.6 % of the first: the spend file from its last chunk, a block of
-masks, the five calls), and its reading equals a fresh sync's and the web wallet's; the incremental syncs' requests
-equal the web wallet's at one height and at two. A failed sync, the Dust half failing after the shielded half saved
-included, leaves storage byte for byte as it was. Not measured: a phone, a first sync with a start date, and a wallet
-with a Night spent or a chain that moved between two syncs (neither test wallet has one).
+Measured on 2026-12-01 (UTC) against a local Preprod server of UmbraDB `ee3a27cb` (an M4 Max), padding `pow2`:
 
-### Following new heights
+| Run | Requests | PIR calls | Up | Down |
+|---|---|---|---|---|
+| First sync, wallet A (`SyncLiveTests`) | 26 | 5 | 2.49 MB | 5.71 MB |
+| Second sync, wallet A, a few blocks later | 16 | 5 | 341.7 kB | 92.4 kB |
+| First sync, the web wallet's at the same height (`compare-web-wallet.sh`) | 24 | 5 | 2.49 MB | 5.70 MB |
+| An update that finds nothing, the WebSocket down (each 10 s) | 8 | 0 | 0 | the files' new bytes |
+| An update to get back in step, finding nothing | 10 | 0 | 0 | the new bytes and 2 manifests |
+| In step with the WebSocket, a minute of heights | 0 | 0 | 0 | 0 |
 
-`Follow.swift` ports the web wallet's `Follow`: one WebSocket to the server (`ws://` for `http://`), subscribed to
-`mod-shielded.generations` and `mod-dust.generations`. Each height's message is appended to the files held, in place,
-only when it is the next height of the files (one at or below them is already held; one past the next is a gap, left
-to the next sync), and compared with the wallet's keys on the device: a new output of the wallet's becomes a
-candidate, a spend of one of its coins shows at once. The PIR calls stay on a schedule fixed in advance, whatever the
-messages brought: a sync when the subscription is taken, and every N heights (0 or 1: every height). Messages that
-arrive during a sync wait for its end and are then taken by the same rule; after a sync that failed they are dropped
-and the next sync catches up. A closed socket opens again 3 seconds later, and nothing is replayed. The socket's
-record keeps its state, its counts and the last 50 frames, each message's entry sizes and what became of it. Nothing
-is saved beside a sync: the next sync reads the files from the counts held and saves them.
+The first sync's two requests more than the web wallet's are the manifests read first for the genesis, `GET
+/mod-shielded/manifest` and `GET /mod-dust/manifest` (1,123 and 1,715 bytes); the calls, their padding and every
+other request are the same, and the second syncs are the same 16. Both test wallets' readings (every coin field, the
+balances, the Dust chains and their value at two times) equal the web wallet's at the same height. A second sync reads
+every file's tail (a `416` when it did not grow), the chunk of `spends` still filling, `spends-chunks`, the masks that
+changed and the five calls. A half whose sync fails goes back to what it held, in memory and in storage, and the other
+half's result stands. Not measured: a phone, a first sync with a start date, and a wallet with a Night spent or a chain
+that moved between two syncs (neither test wallet has one).
+
+### Updates between syncs, and following new heights
+
+A sync, which reads the manifests and the masks and makes the PIR calls whatever the scan found, runs when the wallet's
+user asks (in the app: opening or unlocking the wallet, Incremental Sync, Full Sync, Sync now, Resync, Save Changes and
+Sync). No sync runs on a schedule. Every other update runs one path (`Wallet.update`), per module, both at once:
+
+1. the files' missing bytes, by their tails;
+2. the scan for the wallet's own entries, the spends the new nullifier entries show, the change log's entries of its
+   Night records, and whether a Dust chain waits for a check (it moved in spend entries the last sync did not walk, or
+   its last check left a coin unread). What is found shows as incoming;
+3. the manifest, only when a private read is due or the wallet must get back in step with the topic; the files are
+   then brought to its counts;
+4. the masks that changed and the calls, only when a private read is due: what a sync sends, padded as always.
+
+A private read is due once something waits and the wallet's delay (`WalletOptions.readDelay`, in blocks, 0 by default:
+at once) has passed since the oldest of it was found: a candidate keeps the height it was found at (a topic message's,
+or the `X-Umbra-Height` the range answers named), and `Wallet.heightSeen` is the latest height the wallet knows (the
+topic's frames, the answers' header, the manifests). The same delay applies whichever way the bytes came. With nothing
+found an update sends no mask and no call, so the server sees calls only after an update that found something.
+
+The path runs for a topic message in step (its bytes are step 1), a return after a minute away (the app), a missed
+height, and about every 10 seconds while the WebSocket is down. `Follow.swift` ports the web wallet's `Follow`: one
+WebSocket to the server (`ws://` for `http://`), subscribed to `mod-shielded.generations` and `mod-dust.generations`.
+
+- A message applies only when its height follows the height the files are at (`Wallet.filesAt`: a sync's or an
+  update's manifest's height when the files hold exactly its counts, then each message applied). Its bytes are
+  appended to the files held, in place, and compared with the wallet's keys on the device: a new output of the
+  wallet's is a candidate, shown as incoming; a spend of one of its coins shows at once. Nothing is sent unless
+  something found is due for its private read. One at or below the files' height is already held.
+- A missed height (a message past the next one, an unreadable frame, the WebSocket connected again) with the socket
+  up: an update with step 3 (the tails, the scan, one manifest a module out of step), again every 10 seconds until in
+  step.
+- The socket down (it opens again 3 seconds after it closed, and nothing is replayed): an update of the tails and the
+  scan about every 10 seconds; files that gained entries are out of step.
+- In step with the socket up and nothing due: nothing is sent at all.
+
+Messages that arrive while the wallet works (a sync, an update) wait for its end and are then taken by the same rule.
+The files a message grew are saved with the wallet's state within 30 seconds (the spend file only by a read of it: a
+message's spend entries stay in memory). The socket's record keeps its state, its counts (frames, gaps, updates while
+down and to get in step) and the last 50 frames, each message's entry sizes and what became of it.
 
 The wallet is not an actor: a follower and its wallet are driven from their owner's actor (the app's model), which
-runs the syncs the follower asks for and tells it of each. A frame whose messages break the topic's schema is
-unreadable and counted as a gap, where the web wallet would throw part way through it.
+runs the syncs and the follower's work in its line of requests and tells the follower of each sync. A frame whose
+messages break the topic's schema is unreadable and counted as a gap, where the web wallet would throw part way
+through it. An update's private read is a sync, which reads the tails again before its manifest (nothing new, or a
+block's worth).
 
-`FollowTests` replays the web wallet's own answer: `scripts/follow-web-wallet.mts` drives the web wallet's `Follow`
-in Node with made-up frames through a stand-in socket (and its fetch held, failed, or let through to a real server
-for the one sync that passes), and writes what it showed after each of 53 steps in 7 cases: frames in order (a coin's
-entry, a spend's nullifier entry, a Dust first coin, a change-log entry, a spend chunk), a height already held, an
-unreadable frame, a skipped height, a topic of another module, a spend chunk that does not start at the next entry,
-frames during a sync that fails and during one that passes, a sync every height and every 3 heights, Stop and a new
-follow, the server closing the socket. Every step is equal in Swift. `FollowLiveTests` follows a real server through
-the system's WebSocket when `UMBRA_FOLLOW_SERVER` names it, and checks that a sync after three applied heights passes
-(the files the messages extended hash to the manifest's etag).
+`TopicTests` checks the path against a stand-in `mod-shielded` whose files grow with the fixture chain (it names its
+height in `X-Umbra-Height` and serves no masks, so a private read shows as the manifest and a masks request): an update
+that finds nothing (the tails alone), one that must get in step (the tails and one manifest), a range hit and a topic
+hit read at once at a delay of 0 and only after the delay above it; and it ports the web wallet's own test of its
+follower (`test/follow.test.ts`): in step nothing; after a gap the tails and one manifest; with the socket cut only the
+tails; back, the tails and one manifest, then nothing; no mask, no call, no sync. `FollowLiveTests` follows a real
+server through the system's WebSocket when `UMBRA_FOLLOW_SERVER` names it: heights applied with no request at all
+while in step, and a sync after them passes (the files the messages extended hash to the answers' `ETag`).
 
 ```sh
-cd <web wallet clone> && node --import tsx <this repository>/scripts/follow-web-wallet.mts <web wallet clone> http://127.0.0.1:10540 \
-  <this repository>/Tests/UmbraWalletTests/Fixtures/follow-web-wallet.json
 UMBRA_FOLLOW_SERVER=http://127.0.0.1:10540 swift test --filter FollowLiveTests
 ```
 
@@ -226,10 +273,12 @@ and returns to the first screen; Config's settings stay.
   a coin's position, spend, path and commitment on a tap; "Read where coins were spent". A wallet with nothing synced
   yet (just opened, after Full Sync's drop, or moved to a server or a configuration that keeps nothing) shows its
   first sync instead of balances of nothing: "Syncing", a bar of the phases done of those a first sync runs (18 with
-  Dust, 9 without: the shielded files, the scan, the coins, the paths, then the Dust's, then the ledger's parameters;
-  the bar only moves forward), the phase under way in words ("Reading the commitments file", "Scanning for this
-  wallet's coins", "Reading the Dust files"…) and which of them it is. A first sync that fails shows its reason and Try
-  again, and no bar. A later sync leaves the balances on the screen.
+  Dust, 9 without: each half's files, scan, manifest, masks, calls, then the ledger's parameters; the bar only moves
+  forward), the phases under way in words ("Reading the commitments file; Reading the Dust files", "Scanning for this
+  wallet's coins"…: the two halves run at once) and which of them it is. A first sync whose shielded half fails shows
+  its reason and Try again, and no bar. A later sync leaves the balances on the screen. Coins the scan found and no
+  sync has confirmed show in a banner, "N incoming coins", with when an update reads them privately ("in 3 blocks", or
+  at the next update) and Sync now, which reads them at once.
 - **The tab bar**: Wallet, Receive, Send, Details and Config while a wallet is open; Wallet, Details and Config with no
   wallet open. Receive (the three addresses, each with Copy) and Send open their sheets over the screen shown, from any
   screen: the screen does not change and the entry is never selected. VoiceOver reads their names, then "Opens the
@@ -245,24 +294,30 @@ and returns to the first screen; Config's settings stay.
   24 requests and an incremental one of 11, written when a sync of either kind ends): a full sync stays at the top
   however many syncs came after it, and both show at a launch before its own sync ends. Data of an earlier build (no
   file), a file that cannot be read or one of another format show "None yet". Logout and Full Sync delete the file
-  with the rest. Then the WebSocket (its state in the
-  header): since when, its address and topics, the heights received, the characters received, the heights the files
-  are at, the gaps, the schedule, the last 4 frames with what became of each and a sheet of all 50, Stop WebSocket and
+  with the rest. Under them the last update, kept in memory: the last incremental update between syncs, named apart
+  from them ("update", or "update, read privately" when it read what it found), its time, phases and requests. Then the WebSocket (its state in
+  the header): since when, its address and topics, the heights received, the characters received, the heights the
+  files are at, whether they are in step, the gaps, the updates made while it was down and to get back in step, the
+  delay before a private read ("at once" at 0), the last 4 frames with what became of each and a sheet of all 50, Stop WebSocket and
   Resync; the tables' sizes and what is held; the scan: which ran last ("metal (…)", or "cpu (8 threads), Metal not
   used: …" with the reason), how the Metal kernels were compiled and checked at this launch, and a measurement of each
-  scan; the ledger parameters; the earlier syncs, the read of where coins were spent among them by its own name: the
-  last 4, and "See all N syncs", a sheet of every one.
+  scan; the ledger parameters; the earlier syncs, the read of where coins were spent and the updates among them by
+  their own names: the last 4, and "See all N syncs", a sheet of every one.
 - **Config** (dark): the Preprod servers, two buttons that put an UmbraDB server's address in its field (Public, the
   default, and This Mac); the UmbraDB server, the proof server and the node, each with a Test that asks the address as
   typed whether it answers (and sends nothing of the wallet); the network and the genesis expected; the start date, the scan
   of the commitments file (Metal, or the CPU's cores), the padding of the PIR calls, keeping synced data, the following
-  of new heights; Save Changes and Sync ("Save Changes" with no wallet open) and Restore Default Settings, each on a
+  of new heights, the delay in blocks before what an update found is read privately (0, the default: "Read what is
+  found at once"); Save Changes and Sync ("Save Changes" with no wallet open) and Restore Default Settings, each on a
   row of its own; Logout, which asks first: the wallet's words (or its Zswap seed) are needed to open it again.
-- **The status at the top of every screen**: a dot (green while new heights arrive, beating during a sync the screens
-  started) and the height the files are at. A tap opens a popover, a list of rows: Last sync (when it ended, in UTC, and
-  how long it took; "Not synced yet" before the first; the step under way while one runs), KB up and KB down (what the
-  last sync sent and received, in kilobytes of 1,000 bytes), WebSocket enabled (Yes, connected or connecting, while new
-  heights are followed; No otherwise) and Files' last height; a problem's message; then three buttons a row wide:
+- **The status at the top of every screen**: a dot (green while new heights arrive and apply, amber while the socket
+  connects or the files are put in step, beating during a sync the screens started) and the height the files are at.
+  A tap opens a popover, a list of rows: Last sync (when it ended, in UTC, and how long it took; "Not synced yet" before
+  the first; the steps under way while one runs), KB up and KB down (what the last sync sent and received, in kilobytes
+  of 1,000 bytes), WebSocket enabled (Yes, connected or connecting, while new heights are followed; No otherwise),
+  Files ("In step with the WebSocket", "Being put in step", "Tails read every 10 s", "Read by syncs only"), Files' last
+  height, Incoming (the coins the scan found that no sync has confirmed) and Last update (when, its requests and PIR
+  calls, what it brought down); a problem's message; then three buttons a row wide:
   Incremental Sync, Full Sync (it deletes what is synced for the wallet on this device, from every server, keeps the
   key, reads everything again and follows again if it followed; no confirmation) and Details. Both sync buttons are
   disabled while a sync runs. The popover is 340 points wide (an iPhone 13's screen is 390) and as tall as its list,
@@ -275,12 +330,14 @@ and returns to the first screen; Config's settings stay.
   no change of the bar's layout is carried and repeated by it. Not checked on iOS 16 to 18, where there is no bubble
   (no simulator of them here).
 
-**Following new heights** (on by default, a sync at every height; Config sets the interval): once a wallet has synced,
-the app opens the WebSocket and each new height's public entries arrive on it; a coin of the wallet's in them is a
-candidate at once, and its amount comes with the next scheduled sync. With an interval above 1, the Wallet screen
-counts the coins seen and not fetched and says in how many blocks the fetch is due. The socket closes when the app
-leaves the foreground; on return the wallet syncs, then opens it again. Stop WebSocket closes it until Resync, which
-syncs what is missing by byte ranges and opens it again.
+**When the app reads what** (on by default: following new heights, and a delay of 0). A sync runs when the user asks:
+opening the wallet (at launch from the Keychain, Restore, Create), Incremental Sync and Full Sync, Sync now on the
+incoming banner, Resync, Save Changes and Sync; and when the device was locked while the app was away
+(`protectedDataWillBecomeUnavailable`), the return counts as unlocking the wallet and syncs. Every other update is the
+incremental path above: a return after a minute or more away (`AppModel.returnAfterSeconds`), a height the WebSocket
+missed, every 10 seconds while it is down, a topic message in step; what it finds shows as incoming and is read after
+Config's delay. The socket closes when the app leaves the foreground and opens again on return. Stop WebSocket closes it
+until Resync, which syncs and opens it again. Opening Send starts no sync here, as Send's sheet sends nothing.
 
 Not built yet: **sending** (the Send sheet checks the token, the address and the amount, and shows the coins the
 transfer would spend and the change; Send now cannot be pressed and says so; nothing is proved, signed or submitted).
@@ -324,8 +381,9 @@ It builds the app and its tests once (`build-for-testing`), starts `scripts/stan
 10000 in front of the server (`UPSTREAM`, default `http://127.0.0.1:10540`; it only reads from it, records every
 request it received, relays the topics' WebSocket and sends a made-up frame after each height's: the same frame again,
 text that is not JSON, a topic of no wallet's module, a type the wallet does not know, a height 1,000 ahead; none
-appends a byte to a wallet's files; its control routes let a test mark its log, hold a request or close a module's
-requests while the test runs), and runs thirty-three tests. No test syncs from the public servers or tests them: a test
+appends a byte to a wallet's files, though the gap and the unreadable frame put the files out of step, so the wallet
+puts them in step with one manifest; its control routes let a test mark its log, hold a request, close a module's
+requests, cut the WebSocket or turn the made-up frames off while the test runs), and runs thirty-four tests. No test syncs from the public servers or tests them: a test
 that opens a live wallet first types the stand-in's address in Config.
 
 | Test | What it checks |
@@ -333,16 +391,16 @@ that opens a live wallet first types the stand-in's address in Config.
 | `testCreateNewWallet` | through the stand-in: Create new wallet shows 24 words, the wallet syncs, "I saved them" hides them, Logout brings the first screen back |
 | `testRestoreWallet` | through the stand-in: Restore's field, Back; a phrase whose checksum fails refused with the field emptied and nothing opened; an empty field; the BIP-39 test phrase of zero entropy opened and synced, its one spent coin shown, and its shielded address equal to `umbra-sync`'s |
 | `testEachScreen` | the fixture wallet: the Dust total, the tokens, the status and its popover, Details (the last full sync's phases and requests, the scan measured, the parameters, each section opened), Config's fields and buttons (the public server and node, no proof server), Receive's three addresses |
-| `testDetailsFolded` | the fixture wallet: every section of Details folded at launch, the last full sync and the last incremental one at the top in that order ("None yet" in the second), each opened and closed by a tap on its header; after six more syncs the last incremental at the top, the last 4 earlier syncs and "See all 5 syncs", whose sheet lists the 5; a section left open stays open after a visit to another screen; all folded again after a wallet is opened and at a new launch |
-| `testFirstSyncProgress` | through the stand-in, a first sync held 12 s at the commitments file and 12 s at the Dust's first coins: "Syncing", the bar at 6 % and "Reading the commitments file" at the first hold, at 50 % and "Reading the Dust files" at the second, then the balances and no bar |
-| `testFirstSyncFailsThenTryAgain` | through the stand-in, every Dust request closed without an answer: "The first sync failed", its reason, Try again and no bar; once the requests answer, Try again syncs and the balances show |
+| `testDetailsFolded` | the fixture wallet: every section of Details folded at launch, the last full sync, the last incremental one and the last update at the top in that order ("None yet" in the second and third), each opened and closed by a tap on its header; after six more syncs the last incremental at the top, the last 4 earlier syncs and "See all 5 syncs", whose sheet lists the 5; a section left open stays open after a visit to another screen; all folded again after a wallet is opened and at a new launch |
+| `testFirstSyncProgress` | through the stand-in, a first sync held 12 s at the commitments file and 12 s at the ledger parameters: "Syncing", the bar and "Reading the commitments file…" at the first hold, a larger bar and "Reading the ledger's parameters" at the second, then the balances and no bar |
+| `testFirstSyncFailsThenTryAgain` | through the stand-in, every shielded request closed without an answer: "The first sync failed", its reason, Try again and no bar; once the requests answer, Try again syncs and the balances show |
 | `testReceiveAndSendInTheTabBar` | the tab bar: Wallet, Details and Config with no wallet open; with the fixture wallet, Wallet, Receive, Send, Details and Config; each sheet opened on the first tap from each of the three screens, twice in a row, and after it closes the same screen shown and selected, Receive and Send never selected; Logout takes the two entries away |
 | `testTokenRows` | the fixture wallet: a token's balance and counts, its coins, a coin's position, path and spend height, the Dust chains |
 | `testSendForm` | the fixture wallet: each refusal of the form in the web wallet's words (no address, not an address, another kind of address, the wallet's own, a bad amount, more than can be sent, a coin waiting for a sync), Max, the review's coins and change, Send now disabled |
 | `testAddressTests` | Config's three Tests against this Mac's server (This Mac tapped), the local proof server and the node (`NODE`, default the Preprod node), and against a port where nothing listens |
 | `testPreprodServerChoice` | Config starts from the public server (chosen), the public node and no proof server; one tap on This Mac puts the local server in the field, Save keeps it over a new launch, an address typed is neither, one tap on Public puts the public one back; no wallet is open, so neither server is asked anything |
 | `testWebSocketCard` | through the stand-in: the public test phrase follows its topics; the WebSocket card (Connected, the heights, the last 4 frames), the sheet of every frame with what became of each (applied, already held, unreadable, another topic, a gap), Stop WebSocket, and Resync connecting again; its screenshots go to `OUT/shots/` |
-| `testPendingBannerWhileFollowing` | the fixture wallet with a made-up following (`-UmbraUITestFixtureFollowing`): "1 new coin not fetched yet", due "in 3 blocks", and the status's popover "Yes, connected" with the following's height |
+| `testPendingBannerWhileFollowing` | the fixture wallet with a made-up following (`-UmbraUITestFixtureFollowing`) and a delay of 5 blocks: "1 incoming coin", "an update reads its amount privately in 3 blocks", and the status's popover "Yes, connected" with the following's height |
 | `testSaveAndSyncEachPadding` | through the stand-in, keeping synced data off: each padding policy chosen with the wallet open, Save Changes and Sync, a first sync each time and the policy in Details' figures; a new launch opens the wallet from the Keychain and reads everything again |
 | `testStartDate` | the date map read at the first sync with a start date, fewer bytes read; with the date off, every file from its start |
 | `testDefaults` | what Save Changes keeps over a new launch, and Restore Default Settings bringing the defaults back (the public server and node, no proof server), kept too |
@@ -351,11 +409,12 @@ that opens a live wallet first types the stand-in's address in Config.
 | `testReadWhereCoinsWereSpent` | the public phrase's spent coin: "height not read yet", then the height the nullifier table's PIR call reads; in Details the read is an earlier sync by its own name, neither the last full nor an incremental sync |
 | `testZswapSeedWallet` | a made-up Zswap seed: a shielded-only wallet that says it has no Dust key, has the shielded address alone (`umbra-sync`'s), follows the shielded topic alone, and never reads `mod-dust` |
 | `testCopyButtons`, `testNewWordsCopy` | each Copy of Receive, and a new wallet's words, pasted back on the Restore screen equal to what was shown (the words open the same wallet) |
-| `testSyncOnReturnAfterAMinute` | not following: back from the background within a minute, no sync; after more than a minute, one |
-| `testBackgroundDuringSync` | the background entered while the stand-in holds a sync's request, following and not: the wallet ends synced, unchanged, and following again when it followed |
-| `testSyncFailsWhileFollowing` | the stand-in closing every Dust request while the wallet follows: the syncs fail in Details, the wallet keeps what it showed and keeps following, and the first sync after reads what was missed |
-| `testStatusPopover` | the fixture wallet: the popover's five rows against the fixture ("HH:MM:SS UTC, 1.37 s", 482.7, 3,218.7, No, 3,652,800); Incremental Sync makes an incremental sync, Full Sync a full one (the first among the earlier syncs), the wallet still open; Details opens the Details screen |
-| `testStatusPopoverAtRest` | the fixture wallet's made-up following, at the default and the largest accessibility text size, on the Wallet, Details and Config screens: "Yes, connected", the following's height, every row and button inside the popover (scrolled to at the largest size), the popover 340 points wide |
+| `testUpdateOnReturnAfterAMinute` | not following: back from the background within a minute, nothing read; after more than a minute an update, and as the public phrase's scan finds nothing, only the files' tails (no manifest, mask or call), no sync, and Details' last update |
+| `testBackgroundDuringSync` | the background entered while the stand-in holds a request of Incremental Sync, following and not: the wallet ends synced, unchanged, and following again when it followed |
+| `testSyncFailsWhileFollowing` | the stand-in closing every Dust request while the wallet follows: Incremental Sync fails in Details, the wallet keeps what it showed and keeps following, and the next Incremental Sync passes |
+| `testNoRequestWithoutTheUser` | through the stand-in, its made-up frames off: the public test phrase (nothing found) in step for a minute (heights applied, no request), the WebSocket cut for a minute (updates of the files' tails alone), back (the tails and one manifest a module, then nothing for 30 s); no mask, no call, no sync (SC-006 of the ETag project) |
+| `testStatusPopover` | the fixture wallet: the popover's eight rows against the fixture ("HH:MM:SS UTC, 1.37 s", 482.7, 3,218.7, No, Read by syncs only, 3,652,800, None, None yet: the last update); Incremental Sync makes an incremental sync, Full Sync a full one (the first among the earlier syncs), the wallet still open; Details opens the Details screen |
+| `testStatusPopoverAtRest` | the fixture wallet's made-up following, at the default and the largest accessibility text size, on the Wallet, Details and Config screens: "Yes, connected", "In step with the WebSocket", the following's height, "1 coin" incoming, every row and button inside the popover (scrolled to at the largest size), the popover 340 points wide |
 | `testStatusPopoverDuringASyncAndAProblem` | through the stand-in, not following, at both text sizes and on the three screens: a sync held at its first request (both sync buttons disabled, "Asking the server what it holds" in Last sync), then every Dust request closed (the problem's message, the buttons enabled) |
 | `testSyncSectionsAfterARelaunch` | through the stand-in: a full sync and an incremental one; a new launch whose own sync the stand-in holds; both headers read with their durations and times, equal to those before, while that sync waits (the saved reports' size written to `CHECKS/saved-reports.txt`) |
 | `testFullSyncKeepsTheKey` | through the stand-in, following: Full Sync makes a new full sync that reads the commitments file again and follows again; a new launch opens the wallet from the Keychain |

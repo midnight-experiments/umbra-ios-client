@@ -353,7 +353,7 @@ extension UmbraWalletAppUITests {
     }
 
     /// A wallet opened from a Zswap seed: it syncs its shielded half, says it has no Dust key, has the shielded address
-    /// alone (the one `umbra-sync` derives), and follows new heights without a failed sync.
+    /// alone (the one `umbra-sync` derives), and follows new heights with no sync of its own (only the first, the open's).
     func testZswapSeedWallet() throws {
         let app = launch(fixture: false)
         try useStandIn(app)
@@ -369,7 +369,7 @@ extension UmbraWalletAppUITests {
         XCTAssertFalse(app.staticTexts["address-unshielded"].exists)
         XCTAssertFalse(app.staticTexts["address-dust"].exists)
         app.buttons["Done"].tap()
-        // Following: the shielded topic only; a few heights and their syncs, none failed.
+        // Following: the shielded topic only; a few heights, and no sync but the open's.
         tab(app, "Details")
         let state = app.sectionHeader("socket")
         app.revealSection("socket")
@@ -378,8 +378,8 @@ extension UmbraWalletAppUITests {
         XCTAssertTrue(poll(90) { statusHeight(app) >= start + 2 }, "two heights followed")
         let full = syncHeader(app, full: true).label, header = syncHeader(app, full: false).label
         XCTAssertFalse(full.contains("failed: "), full)
-        XCTAssertFalse(header.contains("failed: "), header)
-        record("seed.txt", "\(full)\t\(header)\t\(syncFooter(app, full: false))")
+        XCTAssertEqual(header, "Last incremental sync", "no sync of the follower's own")
+        record("seed.txt", "\(full)\t\(header)\t\(syncFooter(app, full: true))")
     }
 
     /// Receive's three Copy buttons: what each puts on the pasteboard is the address shown (pasted back on the Restore

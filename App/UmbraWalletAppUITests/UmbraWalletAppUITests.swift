@@ -1,13 +1,15 @@
 // The app's UI tests on the simulator (plan 00067, phases 5 and 6): the first screen's two paths and an invalid
 // mnemonic against a stand-in server (`scripts/stand-in-server.mjs` in front of the local server, started by
 // `scripts/ui-test.sh`, whose address reaches the tests as `STAND_IN`); the WebSocket's card and its sheet while the
-// wallet follows the stand-in's topics (the server's frames relayed, made-up ones between them); Config's Preprod
-// servers and its Tests; and each screen, Receive and Send in the tab bar, a token's rows and the Send form's checks on
-// the fixture wallet (`-UmbraUITestFixture`, Debug builds only: made-up coins, no request sent). Receive and Send are
-// opened through `openReceive()` and `openSend()` only, so the tests do not depend on how the bar is built.
+// wallet follows the stand-in's topics (the server's frames relayed, made-up ones between them); Config's two addresses
+// (the UmbraDB server and the Midnight node) and their Tests; and each screen, Receive and Send in the tab bar, a
+// token's rows and the Send form's checks on the fixture wallet (`-UmbraUITestFixture`, Debug builds only: made-up
+// coins, no request sent). Receive and Send are opened through `openReceive()` and `openSend()` only, so the tests do
+// not depend on how the bar is built.
 //
 // Config starts from the public Preprod servers (task 7.0.6). No test syncs from them or tests them: a test that opens a
-// live wallet first points Config at the stand-in, and the Tests reach this Mac's servers, as before.
+// live wallet first points Config at the stand-in (its address typed in the server's field), and the Tests reach this
+// Mac's UmbraDB server, typed in the same way, and the node `NODE`.
 //
 // No test wallet's words are typed here: XCUITest writes the text a test types into its log and its result bundle. The
 // phrases typed are public: the BIP-39 test phrase of zero entropy (valid) and the same with its last word changed
@@ -25,14 +27,10 @@ final class UmbraWalletAppUITests: XCTestCase {
     static let badChecksum = Array(repeating: "abandon", count: 24).joined(separator: " ")
     /// A first sync of a new wallet through the stand-in reads every file: give it time on a Debug build.
     static let syncTimeout = 240.0
-    /// The addresses Config starts from (`App/project.yml`), and this Mac's server, the second of Config's Preprod servers.
+    /// The addresses Config starts from (`App/project.yml`), and this Mac's UmbraDB server, typed in Config.
     static let publicServer = "https://preprod-umbradb.zkdojo.com"
     static let publicNode = "wss://preprod-rpc.zkdojo.com"
     static let localServer = "http://127.0.0.1:10540"
-    /// The local proof server, which Config no longer starts from.
-    static let localProver = "http://127.0.0.1:10573"
-    /// What an empty address field shows.
-    static let emptyAddress = "http://…"
 
     var standIn: String {
         ProcessInfo.processInfo.environment["STAND_IN"] ?? ""
@@ -262,7 +260,7 @@ final class UmbraWalletAppUITests: XCTestCase {
         wait(for: [expectation(for: NSPredicate(format: "label CONTAINS 'Connected'"), evaluatedWith: state)], timeout: 60)
     }
 
-    // MARK: - Config's tests of the three addresses
+    // MARK: - Config's two addresses and their Tests
 
     /// Tests one address as typed and returns what the screen says of it.
     private func testAddress(_ app: XCUIApplication, _ which: String, _ address: String?) -> String {
@@ -282,8 +280,8 @@ final class UmbraWalletAppUITests: XCTestCase {
         return result.label
     }
 
-    /// Each Test against a good address and a wrong one: this Mac's server (Config's choice "This Mac"), the local proof
-    /// server and the node, and a port where nothing listens (`CLOSED_PORT`). The good node is `NODE`.
+    /// Each Test against a good address and a wrong one: this Mac's UmbraDB server (typed) and the node (`NODE`), and a
+    /// port where nothing listens (`CLOSED_PORT`). No proof server is asked anything: the app has none.
     func testAddressTests() throws {
         let closed = ProcessInfo.processInfo.environment["CLOSED_PORT"] ?? ""
         let node = ProcessInfo.processInfo.environment["NODE"] ?? ""
@@ -292,23 +290,11 @@ final class UmbraWalletAppUITests: XCTestCase {
         tab(app, "Config")
         XCTAssertTrue(app.textFields["address-server"].waitForExistence(timeout: 10))
 
-        app.buttons["servers-local"].tap()
-        XCTAssertEqual(app.textFields["address-server"].value as? String, Self.localServer)
-        let server = testAddress(app, "server", nil)
+        let server = testAddress(app, "server", Self.localServer)
         XCTAssertTrue(server.hasPrefix("Works"), server)
         XCTAssertTrue(server.contains("genesis as expected; mod-shielded answers; mod-dust answers; the topics' WebSocket subscribes"), server)
         let wrongServer = testAddress(app, "server", "http://127.0.0.1:\(closed)")
         XCTAssertTrue(wrongServer.hasPrefix("Failed: unreachable"), wrongServer)
-        // A choice tapped puts another address in the field: the result of the one before goes.
-        app.buttons["servers-local"].tap()
-        XCTAssertEqual(app.textFields["address-server"].value as? String, Self.localServer)
-        XCTAssertFalse(app.staticTexts["test-result-server"].exists, "the result of the address before")
-
-        let prover = testAddress(app, "prover", Self.localProver)
-        XCTAssertTrue(prover.hasPrefix("Works"), prover)
-        XCTAssertTrue(prover.contains("version "), prover)
-        let wrongProver = testAddress(app, "prover", "http://127.0.0.1:\(closed)")
-        XCTAssertTrue(wrongProver.hasPrefix("Failed: unreachable"), wrongProver)
 
         let goodNode = testAddress(app, "node", node)
         XCTAssertTrue(goodNode.hasPrefix("Works"), goodNode)
@@ -318,32 +304,41 @@ final class UmbraWalletAppUITests: XCTestCase {
         // A server that answers, but is not a node: the UmbraDB server's own topics socket.
         let notNode = testAddress(app, "node", "ws://127.0.0.1:10540")
         XCTAssertTrue(notNode.hasPrefix("Failed"), notNode)
+        XCTAssertFalse(app.textFields["address-prover"].exists, "no proof server's field")
+        XCTAssertFalse(app.buttons["test-prover"].exists, "no proof server's Test")
     }
 
-    /// Config's Preprod servers: the public one is where Config starts (the node's public address beside it, no proof
-    /// server); one tap on This Mac puts this Mac's server in the field, Save keeps it over a new launch, an address typed
-    /// is neither, and one tap on Public brings the public one back. No wallet is open, so neither server is asked
-    /// anything.
-    func testPreprodServerChoice() throws {
+    /// Config's addresses: the public Preprod server and node are where Config starts, the node's field named "Midnight
+    /// Node RPC", with no choice of servers and no proof server; an address typed and saved is kept over a new launch. A
+    /// configuration an earlier build saved (with its proof server's address, and this Mac's server chosen) loads with no
+    /// error and keeps its server: it is handed to the app as the saved value through the launch's arguments, which the
+    /// app's user defaults read as they read the value saved. No wallet is open, so no server is asked anything.
+    func testConfigAddresses() throws {
         let app = launch(fixture: false)
         tab(app, "Config")
         let server = app.textFields["address-server"]
         XCTAssertTrue(server.waitForExistence(timeout: 10))
-        let publicChoice = app.buttons["servers-public"], local = app.buttons["servers-local"], text = app.staticTexts["servers-text"]
         XCTAssertEqual(server.value as? String, Self.publicServer)
         XCTAssertEqual(app.textFields["address-node"].value as? String, Self.publicNode)
-        XCTAssertEqual(app.textFields["address-prover"].value as? String, Self.emptyAddress, "no proof server")
-        XCTAssertTrue(publicChoice.isSelected)
-        XCTAssertFalse(local.isSelected)
-        XCTAssertTrue(text.label.hasPrefix("The public Preprod server, over TLS"), text.label)
+        XCTAssertTrue(labelled(app, "Midnight Node RPC").exists, "the node's field's name")
+        XCTAssertFalse(labelled(app, "Node (WebSocket URL)").exists)
+        XCTAssertTrue(labelled(app, "UmbraDB server (base URL)").exists)
+        for gone in ["servers-public", "servers-local", "test-prover"] { XCTAssertFalse(app.buttons[gone].exists, gone) }
+        XCTAssertFalse(app.staticTexts["servers-text"].exists)
+        XCTAssertFalse(app.textFields["address-prover"].exists, "no proof server's field")
+        XCTAssertFalse(labelled(app, "Preprod servers").exists)
+        XCTAssertFalse(labelled(app, "Proof server (base URL)").exists)
+        let hint = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'The private-sync server the wallet syncs from'")).firstMatch
+        XCTAssertTrue(hint.exists)
+        XCTAssertFalse(hint.label.contains("Mac") || hint.label.contains("127.0.0.1"), hint.label)
+        record("config-addresses.txt", "defaults\tserver \(server.value as? String ?? "")\tnode \(app.textFields["address-node"].value as? String ?? "")"
+            + "\thint \(hint.label)")
+        try shot("config-addresses")
 
-        // One tap: this Mac's server, then Save.
-        local.tap()
-        XCTAssertEqual(server.value as? String, Self.localServer)
-        XCTAssertTrue(local.isSelected)
-        XCTAssertFalse(publicChoice.isSelected)
-        XCTAssertTrue(text.label.hasPrefix("The UmbraDB server on this Mac"), text.label)
-        XCTAssertEqual(app.textFields["address-node"].value as? String, Self.publicNode, "the node is not changed")
+        // A server of a developer's own, typed, then Save.
+        server.clearText()
+        server.tap()
+        server.typeText(Self.localServer + "\n")
         save(app, expect: "Saved.")
         tab(app, "Wallet")
         let line = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", "Server \(Self.localServer) on Preprod")).firstMatch
@@ -357,21 +352,32 @@ final class UmbraWalletAppUITests: XCTestCase {
         let field = again.textFields["address-server"]
         XCTAssertTrue(field.waitForExistence(timeout: 10))
         XCTAssertEqual(field.value as? String, Self.localServer)
-        XCTAssertTrue(again.buttons["servers-local"].isSelected)
+        XCTAssertEqual(again.textFields["address-node"].value as? String, Self.publicNode, "the node is not changed")
+        again.terminate()
 
-        // An address typed: neither.
-        field.clearText()
-        field.tap()
-        field.typeText("http://127.0.0.1:1\n")
-        XCTAssertFalse(again.buttons["servers-local"].isSelected)
-        XCTAssertFalse(again.buttons["servers-public"].isSelected)
-        XCTAssertEqual(again.staticTexts["servers-text"].label, "The address typed below, neither of the two.")
-
-        // One tap: the public server again, then Save.
-        again.buttons["servers-public"].tap()
-        XCTAssertEqual(field.value as? String, Self.publicServer)
-        XCTAssertTrue(again.buttons["servers-public"].isSelected)
-        save(again, expect: "Saved.")
+        // A configuration saved by an earlier build: every field it saved, the proof server's among them, and this Mac's
+        // server (its "This Mac" choice).
+        let earlier: [String: Any] = ["server": Self.localServer, "network": "preprod", "genesis": "", "startDate": "", "padding": "pow2",
+                                      "scanner": "cpu", "persist": true, "follow": false, "delay": 0, "prover": "http://127.0.0.1:10573",
+                                      "node": Self.publicNode, "materialSource": "https://srs.midnight.network/"]
+        let saved = try JSONSerialization.data(withJSONObject: earlier, options: [.sortedKeys])
+        let old = XCUIApplication()
+        old.launchArguments = ["-UmbraUITestReset", "-umbra-wallet-config", "<" + saved.map { String(format: "%02x", $0) }.joined() + ">"]
+        old.launch()
+        XCTAssertTrue(old.buttons["create-wallet"].waitForExistence(timeout: 20))
+        let oldLine = old.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", "Server \(Self.localServer) on Preprod")).firstMatch
+        XCTAssertTrue(oldLine.waitForExistence(timeout: 5), "the earlier build's server")
+        XCTAssertFalse(old.staticTexts["problem"].exists, "no error at launch")
+        tab(old, "Config")
+        XCTAssertTrue(old.textFields["address-server"].waitForExistence(timeout: 10))
+        let oldServer = old.textFields["address-server"].value as? String ?? ""
+        XCTAssertEqual(oldServer, Self.localServer)
+        XCTAssertEqual(old.textFields["address-node"].value as? String, Self.publicNode)
+        XCTAssertFalse(old.textFields["address-prover"].exists)
+        XCTAssertFalse(old.staticTexts["config-problem"].exists)
+        bring(old, old.switches["follow-switch"])
+        XCTAssertEqual(old.switches["follow-switch"].value as? String, "0", "the earlier build's other settings read too")
+        record("config-addresses.txt", "earlier build's configuration\tserver \(oldServer)\tfollow off\tno error")
     }
 
     // MARK: - the fixture wallet
@@ -407,15 +413,14 @@ final class UmbraWalletAppUITests: XCTestCase {
         app.openSection("parameters")
         XCTAssertTrue(app.sectionHeader("parameters").label.hasPrefix("Ledger parameters of the last sync"))
 
-        // Config: the Preprod servers, the three addresses with Test, the network, the sync, this wallet.
+        // Config: the two addresses with Test, the network, the sync, this wallet.
         tab(app, "Config")
         XCTAssertTrue(app.textFields["address-server"].waitForExistence(timeout: 5))
-        XCTAssertTrue(app.buttons["servers-public"].exists)
-        XCTAssertTrue(app.buttons["servers-local"].exists)
         XCTAssertEqual(app.textFields["address-server"].value as? String, Self.publicServer)
-        XCTAssertEqual(app.textFields["address-prover"].value as? String, Self.emptyAddress)
         XCTAssertEqual(app.textFields["address-node"].value as? String, Self.publicNode)
+        XCTAssertFalse(app.textFields["address-prover"].exists)
         XCTAssertTrue(app.buttons["test-server"].exists)
+        XCTAssertTrue(app.buttons["test-node"].exists)
         reveal(app, app.buttons["logout"])
         XCTAssertTrue(app.buttons["logout"].exists)
 

@@ -30,9 +30,9 @@ final class FollowLiveTests: XCTestCase {
             while busy { try? await Task.sleep(nanoseconds: 50_000_000) }
             busy = true
             follow.syncStarted()
-            let report = await wallet.sync()
+            let report = try? await wallet.sync()
             follow.synced()
-            syncs.append(report)
+            if let report { syncs.append(report) }
             busy = false
         }
         func work() async {
@@ -51,7 +51,7 @@ final class FollowLiveTests: XCTestCase {
             throw XCTSkip("UMBRA_FOLLOW_SERVER is not set: no server to follow")
         }
         let wallet = try Wallet.open(server: server, secret: followPhrase, storage: MemoryStorage())
-        let first = await wallet.sync()
+        let first = try await wallet.sync()
         XCTAssertNil(first.error)
         let follow = wallet.follow()
         let owner = LiveOwner(wallet, follow)
@@ -80,7 +80,7 @@ final class FollowLiveTests: XCTestCase {
         XCTAssertTrue(between.allSatisfy { $0.kind == "update" && $0.totals.calls == 0 && $0.error == nil }, "only updates that found nothing: no call")
         XCTAssertFalse(between.flatMap(\.requests).contains { $0.path.contains("manifest") || $0.path.contains("/masks/") || $0.path.contains("/query/") })
         // The files as the messages left them: the next sync reads from their counts and checks them against the etag.
-        let after = await wallet.sync()
+        let after = try await wallet.sync()
         XCTAssertNil(after.error, "a sync after the applied heights: \(after.error ?? "")")
         if let height = after.shielded?.height { SyncLiveTests.assertOneHeight(after, height) }
         print("FOLLOW-LIVE the sync after: \(after.kind), \(after.totals.requests) requests, \(after.totals.bytesDown) bytes down, \(Int(after.totals.ms)) ms; "

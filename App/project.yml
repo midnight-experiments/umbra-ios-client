@@ -56,11 +56,7 @@ targets:
         NSLocalNetworkUsageDescription: Syncs this wallet from the UmbraDB server on your local network, set in Config.
         # The addresses Config starts from, and Restore Default Settings brings back; a person changes them in Config.
         UmbraDefaultServer: $(UMBRA_DEFAULT_SERVER)
-        UmbraDefaultProver: $(UMBRA_DEFAULT_PROVER)
         UmbraDefaultNode: $(UMBRA_DEFAULT_NODE)
-        # The two UmbraDB servers Config's Preprod choice offers, one tap each: the public one and this Mac's.
-        UmbraPublicServer: $(UMBRA_PUBLIC_SERVER)
-        UmbraLocalServer: $(UMBRA_LOCAL_SERVER)
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: local.umbradb.pir-wallet
@@ -69,14 +65,11 @@ targets:
         TARGETED_DEVICE_FAMILY: "1"
         CODE_SIGN_STYLE: Automatic
         ENABLE_USER_SCRIPT_SANDBOXING: YES
-        # The public Preprod servers, over TLS: what a phone reaches with no address typed. This Mac's UmbraDB server is
-        # the simulator's (127.0.0.1 is the Mac); a phone cannot reach it. No proof server: the app does not send.
-        UMBRA_PUBLIC_SERVER: https://preprod-umbradb.zkdojo.com
-        UMBRA_PUBLIC_NODE: wss://preprod-rpc.zkdojo.com
-        UMBRA_LOCAL_SERVER: http://127.0.0.1:10540
-        UMBRA_DEFAULT_SERVER: $(UMBRA_PUBLIC_SERVER)
-        UMBRA_DEFAULT_PROVER: ""
-        UMBRA_DEFAULT_NODE: $(UMBRA_PUBLIC_NODE)
+        # The public Preprod servers, over TLS: what a phone reaches with no address typed. A server of a developer's own
+        # is typed in Config, or set here for a build (scripts/run-device.sh: SERVER, NODE). No proof server: a transfer
+        # is proved on the device.
+        UMBRA_DEFAULT_SERVER: https://preprod-umbradb.zkdojo.com
+        UMBRA_DEFAULT_NODE: wss://preprod-rpc.zkdojo.com
       configs:
         Release:
           # The UI tests' transfer fixture is not in a Release build.

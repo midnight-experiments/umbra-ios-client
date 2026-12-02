@@ -11,9 +11,8 @@
 #                     in Xcode, and registers the app's identifier (local.umbradb.pir-wallet) with the team.
 #   SERVER            the UmbraDB server's address Config starts from on the phone; by default the public Preprod
 #                     server, https://preprod-umbradb.zkdojo.com, over TLS (a phone cannot reach the Mac's 127.0.0.1;
-#                     no relay is needed). Config's "This Mac" choice still offers the local server, for the simulator.
-#   NODE              the same for the node; by default the public Preprod node, wss://preprod-rpc.zkdojo.com.
-#   PROVER            the same for the proof server; empty by default, as the app does not send.
+#                     no relay is needed). A server of your own is set here, or typed in Config.
+#   NODE              the same for the Midnight node; by default the public Preprod node, wss://preprod-rpc.zkdojo.com.
 #   DEVICE            the phone, as `xcrun devicectl list devices` names it; by default the first iPhone listed as
 #                     available or connected.
 #   CONFIGURATION     Release (default) or Debug.
@@ -32,7 +31,6 @@ APP="$DD/Build/Products/$CONFIGURATION-iphoneos/UmbraWalletApp.app"
 SERVER="${SERVER:-https://preprod-umbradb.zkdojo.com}"
 NODE="${NODE:-wss://preprod-rpc.zkdojo.com}"
 ADDRESSES=("UMBRA_DEFAULT_SERVER=$SERVER" "UMBRA_DEFAULT_NODE=$NODE")
-[[ -n "${PROVER:-}" ]] && ADDRESSES+=("UMBRA_DEFAULT_PROVER=$PROVER")
 
 build() {
   [[ -d "$HERE/Frameworks/ps_clientFFI.xcframework" ]] || { echo "no Frameworks/: run scripts/test.sh first" >&2; exit 1; }

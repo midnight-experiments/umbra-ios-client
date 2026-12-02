@@ -1,10 +1,9 @@
 // The Test buttons of the Config screen: each asks the address as typed, saved or not, whether it answers as what it
-// should be, and sends nothing of the wallet. Ported from the web wallet's page (`testServer`, `testProver`,
-// `testNode` in `src/ui/main.ts`):
+// should be, and sends nothing of the wallet. Ported from the web wallet's page (`testServer` and `testNode` in
+// `src/ui/main.ts`; its `testProver` has no counterpart: the app proves on the device and has no proof server):
 //
 // - the UmbraDB server: the ledger parameters, each sync module's manifest with its genesis against the one expected,
 //   and a subscription to the topics over its WebSocket, closed once the server takes it;
-// - the proof server: its version and whether it takes jobs (nothing is proved);
 // - the node: its chain's name, its genesis against the one expected and its finalized height, over JSON-RPC on a
 //   WebSocket (nothing is submitted).
 //
@@ -151,27 +150,6 @@ enum AddressTests {
         }
         parts.append("the topics' WebSocket subscribes")
         return parts.joined(separator: "; ")
-    }
-
-    /// The proof server: its version and whether it takes jobs. Nothing is proved.
-    static func prover(_ base: String) async throws -> String {
-        let r = root(base)
-        let version = try await getText("\(r)/version").trimmingCharacters(in: .whitespacesAndNewlines)
-        guard version.range(of: #"^\d+\.\d+"#, options: .regularExpression) != nil, version.count <= 40 else {
-            throw Failure("the address answers, but not as a proof server")
-        }
-        let ready: [String: Any]
-        do {
-            guard let object = try JSONSerialization.jsonObject(with: Data(try await getText("\(r)/ready").utf8)) as? [String: Any] else {
-                throw Failure("not JSON")
-            }
-            ready = object
-        } catch {
-            throw Failure("version \(version), but not ready: \(error)")
-        }
-        let status = ready["status"] as? String
-        let used = (ready["jobsProcessing"] as? Int ?? 0) + (ready["jobsPending"] as? Int ?? 0)
-        return "version \(version); \(status == "ok" ? "ready" : "status \(status ?? "undefined")"), \(int(used)) of \(int(ready["jobCapacity"] as? Int ?? 0)) jobs in use"
     }
 
     /// The node: its chain's name, its genesis against the one expected, and its finalized height. Nothing is submitted.

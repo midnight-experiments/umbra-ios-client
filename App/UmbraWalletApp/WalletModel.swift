@@ -1,7 +1,16 @@
 // The wallet's model: one actor that owns the open wallet and takes the requests of the web wallet's `src/worker.ts`
-// (open, configure, sync, history, measure the scan, view, follow, unfollow, close, forget), an incremental update
-// (`update`), and Logout's (the wallet closed, then everything stored for it deleted), one at a time in the order they
-// came, and answers each with the state the screens draw.
+// (open, configure, sync, history, measure the scan, view, follow, unfollow, close, forget) and an incremental update
+// (`update`), one at a time in the order they came, and answers each with the state the screens draw; and Logout's,
+// ahead of the line.
+//
+// Logout does not wait for what runs. In this order: the stores of the wallets opened since the last Logout are closed
+// (`ClosableStorage`: from then on nothing of the wallet is read or written, whatever is still ending, and the close
+// waits only for a write already under way); the following stops (its socket closes); every request that runs or waits
+// in the line, and the follower's work, is cancelled (a sync's or an update's HTTP requests end at once, a wait on a
+// `409` ends, the CPU scan stops after its piece, a Metal scan after its pass); the wallet goes; then everything
+// Application Support holds for the wallet is deleted. A request that was waiting does nothing when its turn comes, and
+// ends with `CancellationError`. The next request (a Restore of the same words, say) waits in the line for the cancelled
+// ones to end, so it never runs beside them.
 //
 // The secret reaches it once, at open, and is not kept here: the keys stay in the Rust library behind the wallet's
 // `WalletKeys`, and the Keychain holds the secret (`KeyStore`). A move to another server or other options
@@ -46,7 +55,8 @@ enum WalletRequest: Sendable {
     /// Drops everything synced for the open wallet, the wallet `walletId`: what it holds, and every store Application
     /// Support holds for it, from every server. The keys stay.
     case forget(walletId: String)
-    /// Closes the wallet and deletes everything Application Support holds for the wallet `walletId`, from every server.
+    /// Ahead of the line: cancels what runs and waits, closes the wallet and deletes everything Application Support holds
+    /// for the wallet `walletId`, from every server, with nothing of the cancelled work written after it.
     case logout(walletId: String)
 }
 
@@ -78,7 +88,8 @@ struct WalletState: Sendable {
 /// An open wallet as the model drives it: the live `Wallet`, or the fixture of the UI tests (which does not follow).
 protocol OpenWallet: AnyObject {
     func currentState(version: Int, scanSetup: String?) throws -> WalletState
-    func syncNow(progress: (@Sendable ([PhaseCost]) -> Void)?) async -> SyncReport
+    /// A sync; cancelled, it throws `CancellationError` and keeps no report.
+    func syncNow(progress: (@Sendable ([PhaseCost]) -> Void)?) async throws -> SyncReport
     /// An incremental update: the files' tails, the scan, the private read once due.
     func updateFiles() async
     func readSpends() async -> SyncReport
@@ -109,7 +120,7 @@ extension Wallet: OpenWallet {
                     scanner: scanner.name, scanSetup: scanSetup, scanMeasurements: scanMeasurements, version: version)
     }
 
-    func syncNow(progress: (@Sendable ([PhaseCost]) -> Void)?) async -> SyncReport { await sync(progress: progress) }
+    func syncNow(progress: (@Sendable ([PhaseCost]) -> Void)?) async throws -> SyncReport { try await sync(progress: progress) }
 
     func updateFiles() async { await update(readFiles: true) }
 
@@ -160,6 +171,13 @@ actor WalletModel {
     private var changed: (@Sendable (WalletState) -> Void)?
     /// The scan on the GPU, with the CPU's cores as its fallback; its `cpu` alone when Config chooses the CPU.
     let metal: MetalScan
+    /// Rises at each Logout: a request made before it does nothing when its turn comes.
+    private var generation = 0
+    /// How to cancel each request that runs or waits in the line, and the follower's work, by number: Logout cancels them.
+    private var running: [Int: @Sendable () -> Void] = [:]
+    private var numbered = 0
+    /// The stores of the wallets opened since the last Logout, which Logout closes before it deletes what they held.
+    private var stores: [ClosableStorage] = []
 
     init(fixture: Bool = false, metal: MetalScan) {
         self.fixture = fixture
@@ -176,23 +194,43 @@ actor WalletModel {
     }
 
     /// Runs `request` after every request made before it. `phases` is given a sync's phases while it runs. `unfollow`
-    /// runs at once.
+    /// and `logout` run at once.
     func handle(_ request: WalletRequest, phases: (@Sendable ([PhaseCost]) -> Void)? = nil) async throws -> WalletState? {
         if case .unfollow = request {
             stopFollowing()
             return wallet == nil ? nil : try state()
         }
+        if case let .logout(walletId) = request { return try logout(walletId: walletId) }
         let previous = tail
+        let made = generation
+        let number = nextNumber()
         let task = Task { () async throws -> WalletState? in
+            defer { self.running[number] = nil }
             await previous?.value
+            try self.stillAsked(since: made)
             return try await self.run(request, phases: phases)
         }
+        running[number] = { task.cancel() }
         tail = Task { _ = try? await task.value }
         return try await task.value
     }
 
+    private func nextNumber() -> Int {
+        numbered += 1
+        return numbered
+    }
+
+    /// Throws `CancellationError` when a Logout came after the request was made, or its task was cancelled.
+    private func stillAsked(since made: Int) throws {
+        if generation != made || Task.isCancelled { throw CancellationError() }
+    }
+
+    /// The store a wallet is opened over: Application Support, or memory when nothing is kept; behind a store Logout
+    /// closes.
     private func storage(persist: Bool) throws -> Storage {
-        persist ? try FileStorage.applicationSupport() : MemoryStorage()
+        let store = ClosableStorage(base: persist ? try FileStorage.applicationSupport() : MemoryStorage())
+        stores.append(store)
+        return store
     }
 
     private func state() throws -> WalletState {
@@ -281,34 +319,55 @@ actor WalletModel {
             try Wallet.deleteStored(walletId: walletId, storage: try FileStorage.applicationSupport())
             return try state()
         case let .logout(walletId):
-            stopFollowing()
-            wallet = nil
-            try Wallet.deleteStored(walletId: walletId, storage: try FileStorage.applicationSupport())
-            return nil
+            return try logout(walletId: walletId)
         }
+    }
+
+    /// Logout, ahead of the line (see the file's description): the stores closed first, so neither the follower's stop
+    /// (which saves the files its messages grew) nor a cancelled sync putting back what it interrupted writes anything;
+    /// then the following stopped, every request and the follower's work cancelled, the wallet gone, and everything
+    /// Application Support holds for the wallet deleted.
+    private func logout(walletId: String) throws -> WalletState? {
+        generation += 1
+        for store in stores { store.close() }
+        stores = []
+        stopFollowing()
+        for cancel in running.values { cancel() }
+        running = [:]
+        wallet = nil
+        last = nil
+        busy = false
+        try Wallet.deleteStored(walletId: walletId, storage: try FileStorage.applicationSupport())
+        return nil
     }
 
     /// Runs `body` on the open wallet after every request made before it, as `handle` runs a request: a transfer's draft,
     /// the marks on its coins, its record.
     func inLine<T>(_ body: @escaping (OpenWallet) throws -> T) async throws -> T {
         let previous = tail
+        let made = generation
+        let number = nextNumber()
         let task = Task { () async throws -> T in
+            defer { self.running[number] = nil }
             await previous?.value
+            try self.stillAsked(since: made)
             guard let wallet = self.wallet else { throw ModelError(description: "no wallet is open") }
             return try body(wallet)
         }
+        running[number] = { task.cancel() }
         tail = Task { _ = try? await task.value }
         return try await task.value
     }
 
-    /// One sync, with the follower told of it: the frames that arrive meanwhile wait for its end.
+    /// One sync, with the follower told of it: the frames that arrive meanwhile wait for its end. Cancelled (Logout), it
+    /// throws `CancellationError`.
     private func sync(progress: (@Sendable ([PhaseCost]) -> Void)?) async throws {
         guard let wallet else { throw ModelError(description: "no wallet is open") }
         let follow = live?.following
         follow?.syncStarted()
         busy = true
-        _ = await wallet.syncNow(progress: progress)
-        busy = false
+        defer { busy = false }
+        _ = try await wallet.syncNow(progress: progress)
         follow?.synced()
     }
 
@@ -328,14 +387,18 @@ actor WalletModel {
     /// The follower's work (an update) joins the line of requests; it runs only while that follower is the wallet's.
     private func followWorkDue(_ follow: Follow) {
         let previous = tail
+        let made = generation
+        let number = nextNumber()
         let task = Task { () async -> Void in
+            defer { self.running[number] = nil }
             await previous?.value
-            guard let live = self.live, live.following === follow else { return }
+            guard self.generation == made, !Task.isCancelled, let live = self.live, live.following === follow else { return }
             self.busy = true
             await follow.work()
             self.busy = false
             self.publish()
         }
+        running[number] = { task.cancel() }
         tail = Task { await task.value }
     }
 

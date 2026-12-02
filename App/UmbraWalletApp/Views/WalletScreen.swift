@@ -1,12 +1,12 @@
 // The Wallet screen, on the brand's blue. With no wallet open, the first screen: Create new wallet and Restore wallet
-// one over the other, Restore's field with OK and Back, and the server's line at the foot. With a wallet open, as the
-// web wallet's Wallet tab (`walletTab` in `src/ui/main.ts`), in its order: the coins seen and not fetched (with, while
-// following with a sync every N heights, in how many blocks the fetch is due), a new wallet's 24 words (shown once),
-// the Dust total with its chains on a tap (or, for a wallet opened from a Zswap seed, that it has no Dust key), a
-// problem or a notice, and one row a shielded token with its coins on a tap, a coin's details on a tap, and "Read where
-// coins were spent". A wallet with nothing synced yet shows its first sync instead of balances of nothing: "Syncing", a
-// bar of the sync's phases done and the phase under way, then the balances; or, when that sync failed, its reason and
-// Try again.
+// one over the other, Restore's field (its words dots until its eye shows them) with OK, Back and Paste, and the
+// server's line at the foot. With a wallet open, as the web wallet's Wallet tab (`walletTab` in `src/ui/main.ts`), in
+// its order: the coins seen and not fetched (with, while following with a sync every N heights, in how many blocks the
+// fetch is due), a new wallet's 24 words (shown once), the Dust total with its chains on a tap (or, for a wallet opened
+// from a Zswap seed, that it has no Dust key), a problem or a notice, and one row a shielded token with its coins on a
+// tap, a coin's details on a tap, and "Read where coins were spent". A wallet with nothing synced yet shows its first
+// sync instead of balances of nothing: "Syncing", a bar of the sync's phases done and the phase under way, then the
+// balances; or, when that sync failed, its reason and Try again.
 
 import SwiftUI
 import UmbraWallet
@@ -139,7 +139,12 @@ struct FirstSyncSection: View {
 struct WelcomeSections: View {
     @EnvironmentObject var model: AppModel
     @State private var secret = ""
+    /// Restore's words show as dots, as a password field's do, until the eye shows them: hidden at each opening of the
+    /// screen.
+    @State private var wordsHidden = true
     @FocusState private var fieldFocused: Bool
+    /// The room the eye takes at the field's trailing edge, so no word runs under it; it grows with the text size.
+    @ScaledMetric(relativeTo: .body) private var eyeRoom: CGFloat = 34
 
     var body: some View {
         Section {
@@ -185,6 +190,7 @@ struct WelcomeSections: View {
             .accessibilityIdentifier("create-wallet")
             Button {
                 model.choose(restoring: true)
+                wordsHidden = true
                 fieldFocused = true
             } label: {
                 Text("Restore wallet").frame(maxWidth: .infinity)
@@ -203,20 +209,16 @@ struct WelcomeSections: View {
             Text("Type or paste your wallet's words. They are kept in this device's Keychain only: never in a file, a log or a request.")
                 .font(.footnote).foregroundStyle(.white.opacity(0.75))
             Text("Mnemonic (12 to 24 words)").font(.subheadline.weight(.medium))
-            TextEditor(text: $secret)
-                .focused($fieldFocused)
-                .font(.body.monospaced())
-                .textInputAutocapitalization(.never)
-                .autocorrectionDisabled()
-                .keyboardType(.asciiCapable)
-                .scrollContentBackground(.hidden)
+            wordsField
                 .padding(6)
-                // A fixed height: words pasted or typed scroll inside the field, and the buttons under it stay put.
-                .frame(height: 120)
+                .padding(.trailing, eyeRoom)
+                // A fixed height in both states: words pasted or typed scroll inside the field, and the buttons under it
+                // stay put.
+                .frame(height: 120, alignment: .topLeading)
                 .background(RoundedRectangle(cornerRadius: 10).fill(Brand.deepBlue.opacity(0.35)))
                 .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(.white.opacity(0.35)))
+                .overlay(alignment: .topTrailing) { eye }
                 .privacySensitive()
-                .accessibilityIdentifier("mnemonic-field")
             HStack {
                 Button {
                     // The field is emptied as soon as the words are handed to the model.
@@ -254,6 +256,63 @@ struct WelcomeSections: View {
         }
         .disabled(model.running)
         .padding(.vertical, 6)
+    }
+
+    /// The words, hidden or shown, one binding for both: a secure field while hidden (dots, nothing to copy, nothing read
+    /// out by VoiceOver), the text editor while shown. Neither capitalises, corrects or suggests a word.
+    ///
+    /// iOS takes a secure field for a password: with no content type (SwiftUI sets none), or any other than a one-time
+    /// code, the keyboard offers Passwords, to fill it from the Keychain (seen on iOS 26.3). The one-time code's type
+    /// takes that offer away; what it may offer instead is a security code just received in Messages or Mail. The app
+    /// has no associated domain, without which iOS neither offers to save what such a field holds nor suggests a strong
+    /// password for it.
+    @ViewBuilder
+    private var wordsField: some View {
+        if wordsHidden {
+            SecureField(text: $secret, prompt: Text("")) { Text("Mnemonic") }
+                .textFieldStyle(.plain)
+                .textContentType(.oneTimeCode)
+                .focused($fieldFocused)
+                .font(.body.monospaced())
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .keyboardType(.asciiCapable)
+                // Where the text editor's first line starts.
+                .padding(.horizontal, 5)
+                .padding(.vertical, 8)
+                .accessibilityIdentifier("mnemonic-field")
+        } else {
+            TextEditor(text: $secret)
+                .focused($fieldFocused)
+                .font(.body.monospaced())
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .keyboardType(.asciiCapable)
+                .scrollContentBackground(.hidden)
+                .accessibilityIdentifier("mnemonic-field")
+        }
+    }
+
+    /// The eye at the field's trailing edge: shows the words, or hides them again, keeping what was typed or pasted. The
+    /// field shown in place of the other does not take the keyboard; a tap on it does.
+    private var eye: some View {
+        Button {
+            wordsHidden.toggle()
+        } label: {
+            // Both symbols drawn, one of them transparent: the eye's frame is the same in both states at every text
+            // size (`eye.slash` is the taller one).
+            ZStack {
+                Image(systemName: "eye").opacity(wordsHidden ? 1 : 0)
+                Image(systemName: "eye.slash").opacity(wordsHidden ? 0 : 1)
+            }
+            .font(.body)
+            .frame(minWidth: 44, minHeight: 44)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(.white.opacity(0.85))
+        .accessibilityLabel(wordsHidden ? "Show the words" : "Hide the words")
+        .accessibilityIdentifier("words-eye")
     }
 }
 

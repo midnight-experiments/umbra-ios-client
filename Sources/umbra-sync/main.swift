@@ -185,7 +185,7 @@ func run() async -> Int32 {
     var failed = false
     for i in 0..<options.syncs {
         if i > 0 && options.wait > 0 { try? await Task.sleep(nanoseconds: UInt64(options.wait) * 1_000_000_000) }
-        let report = await wallet.sync()
+        guard let report = try? await wallet.sync() else { fail("the sync was cancelled") }
         reports.append(report)
         printReport(report)
         failed = failed || report.error != nil

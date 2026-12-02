@@ -1,14 +1,14 @@
-// What the Config screen holds: the three addresses, the network and the genesis expected, the start date, the scan of
-// the commitments file (Metal or the CPU), the padding of the PIR calls, whether synced data is kept on the device, and
-// the following of new heights. Nothing of it is
-// secret; it is kept in the app's user defaults as one JSON value, as the web wallet keeps its configuration in the
-// browser's local storage (`src/ui/main.ts`, `loadConfig`).
+// What the Config screen holds: the UmbraDB server's and the Midnight node's addresses, the network and the genesis
+// expected, the start date, the scan of the commitments file (Metal or the CPU), the padding of the PIR calls, whether
+// synced data is kept on the device, and the following of new heights. Nothing of it is secret; it is kept in the app's
+// user defaults as one JSON value, as the web wallet keeps its configuration in the browser's local storage
+// (`src/ui/main.ts`, `loadConfig`).
 //
-// The default addresses come from the app's Info.plist (`UmbraDefaultServer`, `UmbraDefaultProver`,
-// `UmbraDefaultNode`, set in `project.yml`), as the web wallet's come from the addresses its dev server was started
-// with: the public Preprod servers over TLS, which a phone reaches, and no proof server, as the app does not send.
-// Config's Preprod choice offers two UmbraDB servers, one tap each (`UmbraPublicServer`, `UmbraLocalServer`): the
-// public one, and this Mac's at 127.0.0.1, which the simulator reaches and a phone does not.
+// The default addresses come from the app's Info.plist (`UmbraDefaultServer`, `UmbraDefaultNode`, set in `project.yml`),
+// as the web wallet's come from the addresses its dev server was started with: the public Preprod servers over TLS,
+// which a phone reaches. A server of a developer's own is typed in Config, or given to a build as its default
+// (`SERVER` of `scripts/run-device.sh`). There is no proof server: a transfer is proved on the device. A configuration
+// saved by an earlier build, which held a proof server's address, loads as before; that key is not read.
 
 import Foundation
 import UmbraWallet
@@ -16,35 +16,6 @@ import UmbraWallet
 /// A string of the app's Info.plist, trimmed; empty when it is absent.
 func infoString(_ key: String) -> String {
     ((Bundle.main.infoDictionary ?? [:])[key] as? String)?.trimmingCharacters(in: .whitespaces) ?? ""
-}
-
-/// One of the UmbraDB servers of Preprod that Config offers in one tap.
-struct ServerChoice: Identifiable {
-    let key: String
-    let label: String
-    let server: String
-    /// What Config says under the choice while it is the one in the field.
-    let text: String
-    var id: String { key }
-}
-
-/// The public Preprod server first (the default), then this Mac's.
-let serverChoices: [ServerChoice] = [
-    ServerChoice(key: "public", label: "Public", server: infoString("UmbraPublicServer"),
-                 text: "The public Preprod server, over TLS: a phone reaches it. Someone else runs it, and sees what any UmbraDB server sees "
-                     + "(Details says what)."),
-    ServerChoice(key: "local", label: "This Mac", server: infoString("UmbraLocalServer"),
-                 text: "The UmbraDB server on this Mac: the simulator reaches it at 127.0.0.1; a phone cannot."),
-]
-
-/// The choice whose address `server` is, ignoring a trailing slash; nil for an address typed.
-func serverChoice(of server: String) -> ServerChoice? {
-    func bare(_ s: String) -> String {
-        var r = s.trimmingCharacters(in: .whitespacesAndNewlines)
-        while r.hasSuffix("/") { r.removeLast() }
-        return r
-    }
-    return serverChoices.first { !$0.server.isEmpty && bare($0.server) == bare(server) }
 }
 
 /// The networks the app knows: the address prefix, and the genesis a manifest must name (empty: the server's is taken).
@@ -90,20 +61,20 @@ struct AppConfig: Codable, Equatable {
     /// and reading it privately in an incremental update; 0, the default, reads it at once. It replaced the setting for a
     /// sync every N heights, whose saved value is not read.
     var delay: Int
-    /// The proof server a transfer would be proved at, and the node it would be submitted to.
-    var prover: String
+    /// The Midnight node a transfer is submitted to.
     var node: String
     /// Where the prover's proving material is downloaded from (Details, Prover).
     var materialSource: String = MaterialStore.defaultSource
 
     static var defaults: AppConfig {
         AppConfig(server: infoString("UmbraDefaultServer"), network: "preprod", genesis: preprodGenesis, startDate: "", padding: Padding.pow2.rawValue,
-                  scanner: "metal", persist: true, follow: true, delay: 0, prover: infoString("UmbraDefaultProver"), node: infoString("UmbraDefaultNode"))
+                  scanner: "metal", persist: true, follow: true, delay: 0, node: infoString("UmbraDefaultNode"))
     }
 
     private static let key = "umbra-wallet-config"
 
-    /// The configuration kept, over the defaults for any field it lacks.
+    /// The configuration kept, over the defaults for any field it lacks; a key it no longer has (an earlier build's
+    /// `prover`) is left unread.
     static func load() -> AppConfig {
         guard let data = UserDefaults.standard.data(forKey: key),
               let stored = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return defaults }
@@ -132,8 +103,7 @@ struct AppConfig: Codable, Equatable {
         o.sync.padding = Padding(rawValue: padding) ?? .pow2
         o.sync.maxCalls = 4
         o.readDelay = Swift.max(0, delay)
-        let p = prover.trimmingCharacters(in: .whitespaces), n = node.trimmingCharacters(in: .whitespaces)
-        o.prover = p.isEmpty ? nil : p
+        let n = node.trimmingCharacters(in: .whitespaces)
         o.node = n.isEmpty ? nil : n
         return o
     }

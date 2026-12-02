@@ -128,7 +128,7 @@ extension UmbraWalletAppUITests {
         // Folded again after a wallet is opened (Logout, then the fixture again) and at a new launch.
         logout(app)
         app.buttons["restore-wallet"].tap()
-        let field = app.textViews["mnemonic-field"]
+        let field = wordsField(app)
         XCTAssertTrue(field.waitForExistence(timeout: 5))
         field.tap()
         field.typeText(Self.publicPhrase)

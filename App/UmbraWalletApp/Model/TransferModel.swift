@@ -3,9 +3,10 @@
 // `umbra-web-client` 3ba6dfb), each shown with its state and its time:
 //
 // 1. **Sync**, only when the wallet's last sync is more than 3 minutes old or read no ledger parameters (the web
-//    wallet's `SYNC_FRESH_MS`). The parameters are not stored between launches: the fee is priced and the Dust spend
-//    dated from a sync this recent, so the first transfer after a relaunch syncs first, as the web wallet does after a
-//    reload of its page.
+//    wallet's `SYNC_FRESH_MS`). Opening Send starts a sync already (`AppModel.openSend`, specification 00072,
+//    FR-013), and Review waits for it: this step runs when that sync failed, or the sheet stayed open over 3 minutes.
+//    The parameters are not stored between launches: the fee is priced and the Dust spend dated from a sync this
+//    recent.
 // 2. **Build**: the coins and their paths, the payment and the change, the fee in Dust; the unproved transaction
 //    (`OpenWallet.draft`, in the wallet's line of requests).
 // 3. **Root against the node**: the node's chain is the wallet's and its Zswap root after the last sync's block is the

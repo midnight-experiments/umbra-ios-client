@@ -19,6 +19,9 @@
 //   transfer is accepted.
 // - `testSendExpiredRoot`: the node's verdict names an unknown Merkle root once: the transfer is built and proved again
 //   and accepted.
+// - `testOpeningSendSyncs`: a live wallet (the public phrase) through the stand-in server: opening Send starts a sync,
+//   seen on the sheet, whose requests are a sync's at one height (the manifest of that height); a sync that fails is
+//   said on the sheet. Needs only the stand-in server, not the node's.
 //
 // `-UmbraUITestStepPause 1.5` holds each step a moment, so its running state can be read and photographed; with
 // `TEXT_SIZE` set (a content size category, `UICTContentSizeCategoryAccessibilityL`) the app runs at that text size.
@@ -432,6 +435,44 @@ extension UmbraWalletAppUITests {
         XCTAssertTrue(estimate.label.contains("for 5 proofs with 1 thread"), estimate.label)
         record("send.txt", "estimate after a proof\t\(estimate.label)")
         try shot("review-estimate")
+    }
+
+    func testOpeningSendSyncs() throws {
+        let app = launch(fixture: false)
+        try configureStandIn(app, persist: false, follow: false)
+        restore(app, Self.publicPhrase)
+        let manifestsByHeight = "^/mod-shielded/[0-9]+/manifest"
+        let manifests = received(match: manifestsByHeight), latest = received("/mod-shielded/manifest")
+
+        // The sync, its manifest of the height held 4 s so the sheet can be read while it runs.
+        control("mark", body: "opening Send: a sync, the shielded manifest of its height held 4 s")
+        control("hold", body: #"{"match":"^/mod-shielded/[0-9]+/manifest","ms":4000,"times":1}"#)
+        app.openSend()
+        let syncing = el(app, "send-sync")
+        XCTAssertTrue(syncing.waitForExistence(timeout: 20), "the sync opening Send started")
+        XCTAssertTrue(el(app, "send-sync").label.hasPrefix("Syncing"), syncing.label)
+        try shot("send-sync-running")
+        XCTAssertTrue(syncing.waitForNonExistence(timeout: Self.syncTimeout), "the sync ended")
+        XCTAssertFalse(el(app, "send-sync-failed").exists, el(app, "send-sync-failed").label)
+        XCTAssertEqual(received(match: manifestsByHeight) - manifests, 1, "the manifest of the sync's height, once")
+        XCTAssertEqual(received("/mod-shielded/manifest") - latest, 0, "no latest manifest")
+        XCTAssertTrue(app.staticTexts["This wallet holds no shielded token to send."].exists)
+        record("send.txt", "opening Send\ta sync: 1 manifest of its height, 0 latest")
+        app.buttons["send-close"].tap()
+
+        // A sync that fails: said on the sheet with its reason.
+        control("mark", body: "opening Send: every shielded request fails")
+        control("fail", body: #"{"prefix":"/mod-shielded/"}"#)
+        defer { control("clear") }
+        app.openSend()
+        let failed = el(app, "send-sync-failed")
+        XCTAssertTrue(failed.waitForExistence(timeout: Self.syncTimeout), "the failure said on the sheet")
+        XCTAssertTrue(failed.label.hasPrefix("The sync on opening Send failed: "), failed.label)
+        XCTAssertTrue(failed.label.hasSuffix("Review uses what the last sync read; Send now syncs again first when that is more than 3 minutes old."),
+                      failed.label)
+        record("send.txt", "opening Send, failing\t\(failed.label)")
+        try shot("send-sync-failed")
+        app.buttons["send-close"].tap()
     }
 
     func testSendExpiredRoot() throws {

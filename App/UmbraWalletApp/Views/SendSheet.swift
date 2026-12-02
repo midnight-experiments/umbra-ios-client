@@ -1,9 +1,11 @@
 // The Send sheet: the web wallet's form (`sendSheet` in `src/ui/main.ts`): the token with what can be sent now, the
-// shielded address to send to, the amount with Max, and Review, which checks them. The review shows the figures that
-// need no proof (the amount, where it goes, the coins the transfer would spend and the change back to the wallet) and
-// what sending will take on this device: the number of proofs and a time for them from the last proof made here, or that
-// none was made yet. The prover's material must be held first: the review says so and downloads it (from Config's
-// source) before Send now can be pressed; a node must be set in Config, where the transfer is submitted.
+// shielded address to send to, the amount with Max, and Review, which checks them. Opening the sheet starts a sync
+// (specification 00072, FR-013): the form says so while it runs, Review waits for it, and a sync that failed is said
+// with its reason (Send now then syncs first when the last sync that passed is over 3 minutes old). The review shows
+// the figures that need no proof (the amount, where it goes, the coins the transfer would spend and the change back to
+// the wallet) and what sending will take on this device: the number of proofs and a time for them from the last proof
+// made here, or that none was made yet. The prover's material must be held first: the review says so and downloads it
+// (from Config's source) before Send now can be pressed; a node must be set in Config, where the transfer is submitted.
 //
 // Send now runs the transfer (`TransferModel`): each step (sync when needed, build, the root against the node, prove,
 // the node's verdict, submit) with its state, its time and what it found; the transaction's hash once proved; then the
@@ -55,9 +57,13 @@ struct SendSheet: View {
     private func form(_ view: WalletView) -> some View {
         let types = types(view)
         if types.isEmpty {
-            List { Text("This wallet holds no shielded token to send.").foregroundStyle(.secondary) }
+            List {
+                syncState
+                Text("This wallet holds no shielded token to send.").foregroundStyle(.secondary)
+            }
         } else {
             Form {
+                syncState
                 Section {
                     Picker("Token", selection: Binding(get: { types.contains(model.send.type) ? model.send.type : types[0] },
                                                        set: { model.send.type = $0 })) {
@@ -95,10 +101,11 @@ struct SendSheet: View {
                     Button {
                         model.reviewSend()
                     } label: {
-                        Text("Review").frame(maxWidth: .infinity)
+                        Text(model.reviewWaiting ? "Review, after the sync…" : "Review").frame(maxWidth: .infinity)
                     }
                     .buttonStyle(.borderedProminent)
                     .controlSize(.large)
+                    .disabled(model.reviewWaiting)
                     .accessibilityIdentifier("send-review")
                     Text("Review checks the transfer and shows the coins it would spend. Nothing is sent.")
                         .font(.footnote).foregroundStyle(.secondary)
@@ -114,6 +121,28 @@ struct SendSheet: View {
             .scrollDismissesKeyboard(.interactively)
             .onAppear {
                 if !types.contains(model.send.type) { model.send.type = types[0] }
+            }
+        }
+    }
+
+    /// The sync opening the sheet started: running, or failed with its reason; nothing once it passed.
+    @ViewBuilder
+    private var syncState: some View {
+        if model.sendSyncing {
+            Section {
+                HStack(spacing: 10) {
+                    ProgressView()
+                    Text("Syncing: a transfer is built from what this sync reads, and Review waits for it.")
+                        .font(.callout).fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("send-sync")
+                }
+            }
+        } else if let failure = model.sendSyncFailure {
+            Section {
+                Text("The sync on opening Send failed: \(clause(failure)). Review uses what the last sync read; Send now syncs again first "
+                     + "when that is more than 3 minutes old.")
+                    .font(.callout).foregroundStyle(Brand.danger).fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("send-sync-failed")
             }
         }
     }

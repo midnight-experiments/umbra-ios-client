@@ -466,8 +466,10 @@ The Send sheet sends a shielded token: after the review, **Send now** runs the w
 (`App/UmbraWalletApp/Model/TransferModel.swift`):
 
 1. **Sync**, only when the wallet's last sync is more than 3 minutes old or read no ledger parameters (the web wallet's
-   `SYNC_FRESH_MS`). The parameters are not stored between launches: the fee is priced and the Dust spend dated from a
-   sync this recent anyway, so the first transfer after a launch syncs first, as the web wallet does after a reload.
+   `SYNC_FRESH_MS`). Opening Send starts a sync already (specification 00072, FR-013: the sheet says so while it runs,
+   and a failure with its reason), and Review waits for it; this step runs when that sync failed, or the sheet stayed
+   open over 3 minutes. The parameters are not stored between launches: the fee is priced and the Dust spend dated from
+   a sync this recent.
 2. **Build**: the coins and their paths, the payment and the change, the fee in Dust (`Wallet.draft`, in the wallet
    model's line of requests): the unproved transaction, held only by its `DraftedTransfer`.
 3. **Root against the node**: the node's genesis is the wallet's, and its Zswap root after the last sync's block is the
@@ -495,7 +497,8 @@ closed, so a second one cannot start.
 `#settleSent`): the record (recipient, token, amount, fee, the transaction's hash, the node's verdict, the blocks that took
 it, the coins spent and the change, the reason of a failure) is kept with the wallet's data (`transfers.json` under its
 prefix: Logout deletes it with the rest) and listed in Details, "Transfers sent". The coins it spends show "sent, not
-seen yet" until a sync sees them spent; the change is a coin of the wallet's that sync finds. A transfer the node refused
+seen yet" until a sync, or an update that reads privately, sees them spent (the transfers sent are settled after each
+run that passed with its private read, as the web wallet's `#run` does); the change is a coin of the wallet's that sync finds. A transfer the node refused
 or dropped takes its marks off at once; one that never reaches a block frees its coins once the chain can no longer take
 its Dust spend (`goodUntil`), and its record says so.
 
@@ -601,12 +604,13 @@ and returns to the first screen; Config's settings stay.
 
 **When the app reads what** (on by default: following new heights, and a delay of 0). A sync runs when the user asks:
 opening the wallet (at launch from the Keychain, Restore, Create), Incremental Sync and Full Sync, Sync now on the
-incoming banner, Resync, Save Changes and Sync; and when the device was locked while the app was away
+incoming banner, Resync, Save Changes and Sync, opening Send; and when the device was locked while the app was away
 (`protectedDataWillBecomeUnavailable`), the return counts as unlocking the wallet and syncs. Every other update is the
 incremental path above: a return after a minute or more away (`AppModel.returnAfterSeconds`), a height the WebSocket
 missed, every 10 seconds while it is down, a topic message in step; what it finds shows as incoming and is read after
 Config's delay. The socket closes when the app leaves the foreground and opens again on return. Stop WebSocket closes it
-until Resync, which syncs and opens it again. Opening Send starts no sync here, as Send's sheet sends nothing.
+until Resync, which syncs and opens it again. Opening Send syncs as opening the wallet does (not while another request
+runs): the sheet says so while the sync runs and gives a failure's reason, and Review waits for it.
 
 **The prover** (Details, the last section, folded as the others): the proving material (how many of its 12 files are
 held, where they came from, Download with its progress, Delete), the threads a proof takes, and "Prove the test
@@ -619,7 +623,7 @@ folder of Application Support (`ProvingMaterial/`), outside the wallet's.
 **Sending** (the Send sheet, see "Sending from the app"): the form and its review (the coins spent and the change, the
 proofs the transfer takes and their time on this device, the proving material and the node it needs), then Send now:
 each step with its state and time, the node's verdict, the submission, and the outcome; the transfers sent in Details
-("Transfers sent"), their coins shown as sent until a sync sees them spent.
+("Transfers sent"), their coins shown as sent until a sync, or an update that reads privately, sees them spent.
 Unshielded tokens are not read. While the app is not active a plain cover hides the screen, so the system's snapshot
 of it never shows words.
 
@@ -664,7 +668,7 @@ text that is not JSON, a topic of no wallet's module, a type the wallet does not
 appends a byte to a wallet's files, though the gap and the unreadable frame put the files out of step, so the wallet
 puts them in step by an update that reads every file as of one height; its control routes let a test mark its log,
 hold a request, close a module's requests (by a path's start, or a regular expression over it), count the requests
-received, cut the WebSocket or turn the made-up frames off while the test runs), and runs forty-four tests: with
+received, cut the WebSocket or turn the made-up frames off while the test runs), and runs forty-five tests: with
 `MATERIAL` (a folder holding the proving material) it starts a second stand-in, `scripts/stand-in-material.mjs`, the
 prover's tests download from (without it they are skipped), with `MATERIAL_PUBLIC=1` the one that downloads from
 Midnight's data provider runs too, and with `SEND=1` a stand-in node, `scripts/stand-in-node.mjs`, for the sending
@@ -681,7 +685,7 @@ public servers or tests them: a test that opens a live wallet first types the st
 | `testFirstSyncFailsThenTryAgain` | through the stand-in, every shielded request closed without an answer: "The first sync failed", its reason, Try again and no bar; once the requests answer, Try again syncs and the balances show |
 | `testReceiveAndSendInTheTabBar` | the tab bar: Wallet, Details and Config with no wallet open; with the fixture wallet, Wallet, Receive, Send, Details and Config; each sheet opened on the first tap from each of the three screens, twice in a row, and after it closes the same screen shown and selected, Receive and Send never selected; Logout takes the two entries away |
 | `testTokenRows` | the fixture wallet: a token's balance and counts, its coins, a coin's position, path and spend height, the Dust chains |
-| `testSendForm` | the fixture wallet: each refusal of the form in the web wallet's words (no address, not an address, another kind of address, the wallet's own, a bad amount, more than can be sent, a coin waiting for a sync), Max, the review's coins and change, Send now disabled while the proving material is missing, and the review saying so |
+| `testSendForm` | the fixture wallet, its sync held 8 s: opening Send starts a sync, said on the sheet, and Review pressed during it waits and then checks the form; each refusal of the form in the web wallet's words (no address, not an address, another kind of address, the wallet's own, a bad amount, more than can be sent, a coin waiting for a sync), Max, the review's coins and change, Send now disabled while the proving material is missing, and the review saying so |
 | `testSendAccepted` | with `SEND` and `MATERIAL`, the transfer fixture: the review's estimate ("not measured on this device yet") and the material missing, downloaded from the review; Send now: build, the root against the node, prove (5 proofs), the node's verdict and submit, each seen running and done; "Accepted: finalized in block 1,001" and the hash; the coins spent "sent, not seen yet"; the record in Details' Transfers sent; the fixture's sync: the coins spent, the change a new coin; the record and the coins over a new launch; none after Full Sync, nor after Logout. The transaction the stand-in received is kept for a verifier outside the app |
 | `testSendRefused` | the node takes the transaction, then reports it invalid: refused, no coin marked, the record refused with the reason; then refused by the node's verdict: nothing submitted, no record |
 | `testSendNodeDoesNotAnswer` | a node that answers nothing (the root's step fails after 5 s), a port where nothing listens (unreachable), a node that never answers the submission (no coin marked; the record "no answer") |
@@ -689,6 +693,7 @@ public servers or tests them: a test that opens a live wallet first types the st
 | `testSendNeedsTheMaterial` | the material's source missing a file: the download from the review stops naming it, Send now stays disabled; from the good source, enabled |
 | `testSendCancelDuringProof` | one thread; Cancel while the proofs run: "a proof cannot be stopped, so it is still ending"; cancelled, nothing submitted, no coin marked; the next transfer is accepted, after which the review times a transfer's proofs from that last proof |
 | `testSendExpiredRoot` | the node's verdict names an unknown Merkle root once: said, then a new sync, a new build and new proofs, and accepted; two verdicts asked, one submission |
+| `testOpeningSendSyncs` | through the stand-in, the public phrase (no coin to send): opening Send starts a sync, said on the sheet while the shielded manifest of its height is held 4 s; the stand-in received one manifest by height and no latest manifest; with every shielded request failing, the failure and its reason on the sheet |
 | `testAddressTests` | Config's three Tests against this Mac's server (This Mac tapped), the local proof server and the node (`NODE`, default the Preprod node), and against a port where nothing listens |
 | `testPreprodServerChoice` | Config starts from the public server (chosen), the public node and no proof server; one tap on This Mac puts the local server in the field, Save keeps it over a new launch, an address typed is neither, one tap on Public puts the public one back; no wallet is open, so neither server is asked anything |
 | `testWebSocketCard` | through the stand-in: the public test phrase follows its topics; the WebSocket card (Connected, the heights, the last 4 frames), the sheet of every frame with what became of each (applied, already held, unreadable, another topic, a gap), Stop WebSocket, and Resync connecting again; its screenshots go to `OUT/shots/` |

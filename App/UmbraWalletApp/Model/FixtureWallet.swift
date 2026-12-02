@@ -11,7 +11,8 @@
 //
 // Its coins are made up, so it cannot build a transfer: the Send sheet's review works, and Send now says why it goes no
 // further. The UI tests of sending use the transfer fixture (`TransferFixture.swift`), whose chain is made up too but
-// whole.
+// whole. Its sync takes 0.3 s, or the seconds `-UmbraUITestFixtureSyncSeconds <s>` gives, so a test can see the sync
+// that opening Send starts and the review waiting for it.
 
 #if DEBUG
 import Foundation
@@ -196,8 +197,17 @@ final class FixtureWallet: OpenWallet {
                           socket: socket, readDelay: 5, readIn: 3)
     }
 
+    /// How long a sync takes: 0.3 s, or `-UmbraUITestFixtureSyncSeconds <s>`.
+    private var syncNanoseconds: UInt64 {
+        let arguments = ProcessInfo.processInfo.arguments
+        if let i = arguments.firstIndex(of: "-UmbraUITestFixtureSyncSeconds"), i + 1 < arguments.count, let s = Double(arguments[i + 1]), s >= 0 {
+            return UInt64(s * 1e9)
+        }
+        return 300_000_000
+    }
+
     func syncNow(progress: (@Sendable ([PhaseCost]) -> Void)?) async -> SyncReport {
-        try? await Task.sleep(nanoseconds: 300_000_000)
+        try? await Task.sleep(nanoseconds: syncNanoseconds)
         // A full sync after its data was dropped, as the live wallet's.
         let r = report
         forgotten = false

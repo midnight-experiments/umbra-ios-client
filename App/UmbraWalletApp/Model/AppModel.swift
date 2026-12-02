@@ -12,7 +12,8 @@
 // A sync, which reads the manifests and the masks and makes the PIR calls whatever the scan found, runs on the user's
 // request: opening the wallet (at launch, Restore, Create), unlocking it (the device locked while the app was away, then
 // unlocked: the return syncs), Incremental Sync and Full Sync in the status's list, Sync now on the incoming banner,
-// Resync on the WebSocket card, Config's Save Changes and Sync. Every other update is the wallet's incremental path
+// Resync on the WebSocket card, Config's Save Changes and Sync, and opening Send (a transfer is priced and proved from
+// what that sync reads; the review waits for it). Every other update is the wallet's incremental path
 // (`Wallet.update`): the files' missing bytes, the scan, and the private read of what it found once Config's delay has
 // passed: a return after a minute or more away runs it here; the follower runs it for a missed height and while the
 // socket is down, and a topic message in step brings its bytes.
@@ -103,6 +104,14 @@ final class AppModel: ObservableObject {
     @Published private(set) var tests: [UrlKey: UrlTest] = [:]
     @Published var sheet: Sheet?
     @Published var send = SendState()
+    /// Whether the sync that opening Send started still runs (specification 00072, FR-013): the review waits for it.
+    @Published private(set) var sendSyncing = false
+    /// Why the sync that opening Send started failed, said on the sheet; nil when it passed or none ran.
+    @Published private(set) var sendSyncFailure: String?
+    /// Review was pressed while a request ran: it is made once that request ends.
+    @Published private(set) var reviewWaiting = false
+    /// Counts the openings of Send: a review that waited is made only on the sheet it was pressed on.
+    private var sendOpenings = 0
     /// Whether the launch has read the Keychain yet.
     @Published private(set) var launched = false
 
@@ -510,13 +519,43 @@ final class AppModel: ObservableObject {
         sheet = .receive
     }
 
+    /// Opens Send, and asks for a sync as opening the wallet does (specification 00072, FR-013; the web wallet's
+    /// `act("sheet")`): a transfer is priced and proved from what that sync reads. Not while another request runs (a
+    /// sync already under way, a Full Sync, an update): the review then waits for that one.
     func openSend() {
         send = SendState()
+        sendSyncFailure = nil
+        reviewWaiting = false
+        sendOpenings += 1
         sheet = .send
+        guard busy.isEmpty, state != nil, !sendSyncing else { return }
+        sendSyncing = true
+        Task {
+            let passed = await run("Syncing…", .sync)
+            sendSyncFailure = passed ? nil : error
+            sendSyncing = false
+        }
     }
 
-    /// Review: checks the form, and shows the coins the transfer would spend and the change.
+    /// Review: checks the form, and shows the coins the transfer would spend and the change. While a request runs (the
+    /// sync opening Send started, or another) it waits for it, so the coins it shows are that request's.
     func reviewSend() {
+        guard sendSyncing || !busy.isEmpty else {
+            reviewNow()
+            return
+        }
+        guard !reviewWaiting else { return }
+        reviewWaiting = true
+        let opening = sendOpenings
+        Task {
+            while sendSyncing || !busy.isEmpty { try? await Task.sleep(nanoseconds: 100_000_000) }
+            guard opening == sendOpenings else { return }
+            reviewWaiting = false
+            if sheet == .send { reviewNow() }
+        }
+    }
+
+    private func reviewNow() {
         guard let view = state?.view else { return }
         switch reviewSendForm(view, type: send.type, address: send.address, amountText: send.amount) {
         case let .failure(problem):

@@ -540,10 +540,14 @@ final class UmbraWalletAppUITests: XCTestCase {
         XCTAssertEqual(statusValue(app, "status-height"), "3,652,802")
     }
 
-    /// The Send form's checks, the review's coins and change, and Send now disabled.
-    func testSendForm() {
-        let app = launch(fixture: true)
+    /// The Send form's checks, the review's coins and change, and Send now disabled. Opening Send starts a sync (the
+    /// fixture's held 8 s here): the sheet says so, and Review waits for it.
+    func testSendForm() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["-UmbraUITestReset", "-UmbraUITestFixture", "-UmbraUITestFixtureSyncSeconds", "8"]
+        app.launch()
         XCTAssertTrue(el(app, "token-twUSDC").waitForExistence(timeout: 20))
+        waitForSynced(app)
 
         // The fixture's own addresses, from Receive.
         app.openReceive()
@@ -561,6 +565,21 @@ final class UmbraWalletAppUITests: XCTestCase {
             XCTAssertTrue(problem.waitForExistence(timeout: 5), file: file, line: line)
             XCTAssertEqual(problem.label, text, file: file, line: line)
         }
+
+        // The sync opening Send started (8 s), and Review pressed during it: it waits, then checks the form.
+        let syncing = el(app, "send-sync")
+        XCTAssertTrue(syncing.waitForExistence(timeout: 2), "the sync opening Send started")
+        XCTAssertTrue(syncing.label.hasPrefix("Syncing: a transfer is built from what this sync reads"), syncing.label)
+        review.tap()
+        XCTAssertEqual(review.label, "Review, after the sync…")
+        XCTAssertFalse(problem.exists, "no review before the sync ends")
+        try shot("send-review-waits-for-the-sync")
+        XCTAssertTrue(problem.waitForExistence(timeout: 15), "the review after the sync")
+        XCTAssertEqual(problem.label, "Give the address to send to.")
+        XCTAssertFalse(syncing.exists)
+        XCTAssertFalse(el(app, "send-sync-failed").exists)
+        XCTAssertEqual(review.label, "Review")
+        record("send.txt", "opening Send\tsyncing, Review waited, then: \(problem.label)")
 
         refused("Give the address to send to.")
         type(app, "send-address", "not an address")

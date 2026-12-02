@@ -150,10 +150,11 @@ final class FixtureWallet: OpenWallet {
             held: [("shielded: commitments file", synced ? 2_739_528 : 0), ("dust: spend file", synced ? 1_974_647 : 0)],
             padding: options.sync.padding.rawValue)
         guard following, synced else {
-            return WalletState(view: view, reports: reports, lastFull: lastFull, lastIncremental: lastIncremental, synced: synced,
+            return WalletState(view: view, reports: reports, lastFull: lastFull, lastIncremental: lastIncremental, lastFileCheck: nil, synced: synced,
                                scanner: "cpu (fixture)", scanSetup: nil, scanMeasurements: measurements, version: version)
         }
-        return WalletState(view: followingView(view), reports: reports, lastFull: lastFull, lastIncremental: lastIncremental, synced: synced,
+        return WalletState(view: followingView(view), reports: reports, lastFull: lastFull, lastIncremental: lastIncremental, lastFileCheck: nil,
+                           synced: synced,
                            scanner: "cpu (fixture)", scanSetup: nil, scanMeasurements: measurements, version: version)
     }
 

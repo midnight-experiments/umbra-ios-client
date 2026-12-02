@@ -1,8 +1,8 @@
 // The WebSocket's card of the Details screen and the sheet of every frame its log keeps, as the web wallet's
 // (`socketCard`, `frameRows` and `framesSheet` in `src/ui/main.ts`). The card is a section that starts folded, its
 // header the socket's state (`FoldingSection`); inside, the socket's state and since when, its address and
-// topics, the heights received, the characters received in all, the heights the files are at, the gaps, the schedule
-// of the syncs; the last 4 frames, newest first, each folded with its messages' outcomes and their entries' sizes; a
+// topics, the heights received, the characters received in all, the heights the files are at, whether they are in step,
+// the gaps, the tail reads and the manifests read to put the files in step, the setting's syncs; the last 4 frames, newest first, each folded with its messages' outcomes and their entries' sizes; a
 // button that opens all of them; the last frame as received. Stop WebSocket closes it; Resync syncs what is missing by
 // byte ranges, then opens it again. Everything here is public data, the same for every wallet.
 
@@ -43,8 +43,9 @@ struct SocketCard: View {
         if state == .stopped {
             return "Stopped: no new height reaches the wallet. Resync reads what is missing from the files by byte ranges, then opens the WebSocket again."
         }
-        return "Each new height's public entries arrive here, are appended to the files held and scanned; the PIR calls run with a sync, when you "
-            + "ask."
+        return "In step, each new height's public entries arrive here, are appended to the files held and scanned, and the wallet sends nothing. "
+            + "Out of step (a gap, a reconnect), one manifest brings the files to its counts; while the socket is down, the files' tails are read and "
+            + "scanned about every 10 seconds. The PIR calls run with a sync, when you ask."
     }
 
     var body: some View {
@@ -62,7 +63,10 @@ struct SocketCard: View {
                 Pair(name: "Received in all", value: bytes(k.bytes))
                 Pair(name: "Files at height", value: "shielded \(k.shieldedHeight.map(int) ?? "–"), Dust \(k.dustHeight.map(int) ?? "–")",
                      valueID: "socket-heights")
+                Pair(name: "Files", value: k.inStep ? "in step: the next height applies" : "out of step: read by their tails, or put in step by a manifest",
+                     valueID: "socket-files")
                 Pair(name: "Gaps", value: int(k.gaps), valueID: "socket-gaps")
+                Pair(name: "Tail reads, manifests to put in step", value: "\(int(k.tailReads)), \(int(k.steps))", valueID: "socket-checks")
                 if k.state != .stopped {
                     if k.everyHeights == 0 {
                         Pair(name: "Syncs", value: "when you ask", valueID: "socket-schedule")
@@ -148,7 +152,9 @@ struct FrameRow: View {
         } content: {
             ForEach(Array(cells.enumerated()), id: \.offset) { _, cell in Pair(name: cell.0, value: cell.1) }
             if frame.messages.isEmpty {
-                Text(frame.type == "subscribed" ? "The server took the subscription; a sync by ranges follows it." : "A frame with no topic message.")
+                Text(frame.type == "subscribed"
+                     ? "The server took the subscription. A height that follows the files' applies; files out of step are put in step by one manifest."
+                     : "A frame with no topic message.")
                     .font(.footnote).foregroundStyle(.secondary)
             }
         }

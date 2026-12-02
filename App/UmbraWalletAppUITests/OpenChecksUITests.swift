@@ -1,8 +1,8 @@
 // The checks phases 5 and 6 of plan 00067 left open (task 7.0.1), as UI tests on the simulator: Save Changes and Sync
 // with a wallet open, each padding policy, keeping synced data off, the start date, Restore Default Settings, the Copy
 // buttons, Read where coins
-// were spent, a wallet opened from a Zswap seed, the sync on return after a minute, the background entered in the middle
-// of a sync, and a sync that fails while following.
+// were spent, a wallet opened from a Zswap seed, the files' tails on a return after a minute (plan 00072, task 6.7: no
+// manifest, mask or call), the background entered in the middle of a sync, and a sync that fails while following.
 //
 // They run through the stand-in server (`scripts/stand-in-server.mjs --control`, started by `scripts/ui-test.sh`), whose
 // control routes mark its log, hold a request or close every request of a module while a test runs. No test wallet's
@@ -304,7 +304,7 @@ extension UmbraWalletAppUITests {
             XCTAssertEqual(a.switches["persist-switch"].value as? String, "1")
             XCTAssertEqual(a.switches["follow-switch"].value as? String, "1")
             XCTAssertEqual(a.switches["start-date-switch"].value as? String, "0")
-            XCTAssertTrue(labelled(a, "A sync at every new height (0)").exists)
+            XCTAssertTrue(labelled(a, "No sync on a schedule (0)").exists)
             XCTAssertTrue(a.staticTexts[Self.paddings[3].text].exists, "pow2")
         }
         checkDefaults(again)
@@ -445,31 +445,37 @@ extension UmbraWalletAppUITests {
 
     // MARK: - the background and the return
 
-    /// Not following: back within a minute of the last sync, no sync; back after more than a minute, a sync.
-    func testSyncOnReturnAfterAMinute() throws {
+    /// Not following: back within a minute, nothing read; back after more than a minute, the files' tails and the scan,
+    /// with no manifest, mask or call (every request a file's), and no sync: Details' last file check is of tail reads.
+    func testTailReadsOnReturnAfterAMinute() throws {
         let app = launch(fixture: false)
         try configureStandIn(app, persist: true, follow: false)
         restore(app, Self.publicPhrase)
-        let manifests = received("/mod-shielded/manifest")
+        let files = { self.received("/mod-shielded/file/") + self.received("/mod-dust/file/") }
+        let all = received("/"), filesBefore = files()
         control("mark", body: "home, back after 15 s")
         XCUIDevice.shared.press(.home)
         Thread.sleep(forTimeInterval: 15)
         app.activate()
         Thread.sleep(forTimeInterval: 8)
-        XCTAssertEqual(received("/mod-shielded/manifest"), manifests, "no sync within a minute of the last")
+        XCTAssertEqual(received("/"), all, "nothing read within a minute")
         control("mark", body: "home, back after 70 s")
         XCUIDevice.shared.press(.home)
         Thread.sleep(forTimeInterval: 70)
         app.activate()
-        XCTAssertTrue(poll(60) { received("/mod-shielded/manifest") > manifests }, "a sync on the return")
-        waitForSynced(app)
+        XCTAssertTrue(poll(60) { files() > filesBefore }, "the files' tails on the return")
+        Thread.sleep(forTimeInterval: 5)
+        XCTAssertEqual(received("/") - all, files() - filesBefore, "every request on the return a file's: no manifest, mask or call")
         tab(app, "Details")
         let header = syncHeader(app, full: false)
-        XCTAssertTrue(header.label.hasPrefix("Last incremental sync, "), header.label)
-        record("return.txt", "after 70 s\t\(header.label)")
+        XCTAssertEqual(header.label, "Last incremental sync", "no sync on the return")
+        let check = app.sectionHeader("last-file-check")
+        app.revealSection("last-file-check")
+        XCTAssertTrue(check.label.contains("tail reads, "), check.label)
+        record("return.txt", "after 70 s\t\(files() - filesBefore) file requests, \(received("/") - all) in all\t\(check.label)")
     }
 
-    /// The background entered while a sync waits for an answer the stand-in holds (the Dust half's first request, 20 s),
+    /// The background entered while Incremental Sync waits for an answer the stand-in holds (the Dust manifest, 20 s),
     /// with and without following: the app returns after the hold ended, and the wallet ends synced, unchanged, and
     /// following again when it followed.
     func testBackgroundDuringSync() throws {
@@ -482,10 +488,12 @@ extension UmbraWalletAppUITests {
         let following = NSPredicate(format: "label ENDSWITH 'following new heights'")
         wait(for: [expectation(for: following, evaluatedWith: app.buttons["sync-status"])], timeout: 60)
 
-        // Following: the next sync (the follower's, at the next height) is held in its Dust half.
+        // Following: Incremental Sync, held in its Dust half (the follower starts no sync of its own).
         control("mark", body: "hold while following")
         control("hold", body: #"{"prefix":"/mod-dust/manifest","ms":20000,"times":1}"#)
         let held = { self.control("held", method: "GET").contains(#""waiting":1"#) }
+        openStatus(app)
+        app.buttons["sync-incremental"].tap()
         XCTAssertTrue(poll(60, held), "a request held")
         control("mark", body: "home during the held sync")
         XCUIDevice.shared.press(.home)
@@ -530,8 +538,9 @@ extension UmbraWalletAppUITests {
         return (rows.allElementsBoundByIndex.map(\.label) + (all.exists ? [all.label] : [])).joined(separator: " | ")
     }
 
-    /// While following, the Dust routes close every connection: the follower's syncs fail, the wallet keeps what it
-    /// showed and keeps following; once they answer again, the next sync passes and the files reach the heights missed.
+    /// While following, the Dust routes close every connection: Incremental Sync fails, the wallet keeps what it showed
+    /// and keeps following (the follower starts no sync of its own); once they answer again, the next Incremental Sync
+    /// passes and the files go on with the heights.
     func testSyncFailsWhileFollowing() throws {
         let app = launch(fixture: false)
         try useStandIn(app)
@@ -542,6 +551,8 @@ extension UmbraWalletAppUITests {
         tab(app, "Details")
         control("mark", body: "Dust routes failing")
         control("fail", body: #"{"prefix":"/mod-dust/"}"#)
+        openStatus(app)
+        app.buttons["sync-incremental"].tap()
         // The failure shows in the header of the last incremental sync.
         let header = syncHeader(app, full: false)
         wait(for: [expectation(for: NSPredicate(format: "label CONTAINS 'failed: '"), evaluatedWith: header)], timeout: 90)
@@ -556,6 +567,8 @@ extension UmbraWalletAppUITests {
         tab(app, "Details")
         control("mark", body: "Dust routes answer again")
         control("clear")
+        openStatus(app)
+        app.buttons["sync-incremental"].tap()
         app.revealSection("last-incremental")
         wait(for: [expectation(for: NSPredicate(format: "NOT (label CONTAINS 'failed: ')"), evaluatedWith: header)], timeout: 90)
         XCTAssertTrue(poll(60) { statusHeight(app) > heightAtFailure }, "the files moved on")

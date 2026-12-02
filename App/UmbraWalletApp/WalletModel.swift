@@ -53,6 +53,8 @@ struct WalletState: Sendable {
     /// than all of them) and saved with the wallet's data, so they show at a launch before any sync ends.
     let lastFull: SyncReport?
     let lastIncremental: SyncReport?
+    /// The last file-only recheck (the files' tails, or a manifest that put them in step), in memory only.
+    let lastFileCheck: SyncReport?
     let synced: Bool
     let scanner: String
     /// How the Metal scan was prepared at this launch, or why it is not used.
@@ -64,7 +66,7 @@ struct WalletState: Sendable {
     /// The same state with the following's status and the socket's record of a later moment.
     func with(following: FollowingStatus?, socket: SocketView?, version: Int) -> WalletState {
         WalletState(view: view.with(following: following, socket: socket), reports: reports, lastFull: lastFull, lastIncremental: lastIncremental,
-                    synced: synced, scanner: scanner, scanSetup: scanSetup, scanMeasurements: scanMeasurements, version: version)
+                    lastFileCheck: lastFileCheck, synced: synced, scanner: scanner, scanSetup: scanSetup, scanMeasurements: scanMeasurements, version: version)
     }
 }
 
@@ -83,7 +85,8 @@ protocol OpenWallet: AnyObject {
 
 extension Wallet: OpenWallet {
     func currentState(version: Int, scanSetup: String?) throws -> WalletState {
-        WalletState(view: try view(), reports: reports, lastFull: lastFullSync, lastIncremental: lastIncrementalSync, synced: synced,
+        WalletState(view: try view(), reports: reports, lastFull: lastFullSync, lastIncremental: lastIncrementalSync, lastFileCheck: lastFileCheck,
+                    synced: synced,
                     scanner: scanner.name, scanSetup: scanSetup, scanMeasurements: scanMeasurements, version: version)
     }
 

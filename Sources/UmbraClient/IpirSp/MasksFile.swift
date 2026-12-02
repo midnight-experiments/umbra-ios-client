@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// Licensed under the Apache License, Version 2.0 only (see NOTICE): the repository's MIT option does not cover this file.
 // A table's masks as the IPIR+SP client loads them (`ipir-sp/request-and-answer.md`, "The masks"): the magic `RNP3`,
 // the table's setup identifier, every served block's first mask in block order, then every block's second mask. The
 // server publishes one block's masks at a time, with no header, so the wallet computes the identifier itself

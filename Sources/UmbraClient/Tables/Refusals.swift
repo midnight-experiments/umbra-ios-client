@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// Licensed under the Apache License, Version 2.0 only (see NOTICE): the repository's MIT option does not cover this file.
 // The refusals of a sync module's query and masks routes: each a standard HTTP status whose JSON body says where the
 // latest setup data is, `{ code, message, latest, manifest }`. Ported from UmbraDB's
 // `src/private-sync/tables/refusals.ts` (the rules, the bodies and their messages, the order a height is checked in),

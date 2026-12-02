@@ -1,12 +1,13 @@
 // The Wallet screen, on the brand's blue. With no wallet open, the first screen: Create new wallet and Restore wallet
-// one over the other, Restore's field (its words dots until its eye shows them) with OK, Back and Paste, and the
-// server's line at the foot. With a wallet open, as the web wallet's Wallet tab (`walletTab` in `src/ui/main.ts`), in
-// its order: the coins seen and not fetched (with, while following with a sync every N heights, in how many blocks the
-// fetch is due), a new wallet's 24 words (shown once), the Dust total with its chains on a tap (or, for a wallet opened
-// from a Zswap seed, that it has no Dust key), a problem or a notice, and one row a shielded token with its coins on a
-// tap, a coin's details on a tap, and "Read where coins were spent". A wallet with nothing synced yet shows its first
-// sync instead of balances of nothing: "Syncing", a bar of the sync's phases done and the phase under way, then the
-// balances; or, when that sync failed, its reason and Try again.
+// one over the other, Restore's field (its words one line of dots until its eye shows them, then as many lines as they
+// take, up to its cap) with OK, Back and Paste under it, and the server's line at the foot. With a wallet open, as the
+// web wallet's Wallet tab (`walletTab` in `src/ui/main.ts`), in its order: the coins seen and not fetched (with, while
+// following with a sync every N heights, in how many blocks the fetch is due), a new wallet's 24 words (shown once),
+// the Dust total with its chains on a tap (or, for a wallet opened from a Zswap seed, that it has no Dust key), a
+// problem or a notice, and one row a shielded token with its coins on a tap, a coin's details on a tap, and "Read where
+// coins were spent". A wallet with nothing synced yet shows its first sync instead of balances of nothing: "Syncing", a
+// bar of the sync's phases done and the phase under way, then the balances; or, when that sync failed, its reason and
+// Try again.
 
 import SwiftUI
 import UmbraWallet
@@ -44,7 +45,7 @@ struct WalletScreen: View {
     private func walletSections(_ s: WalletState) -> some View {
         let v = s.view
         let row = Color.white.opacity(0.1)
-        if let banner = PendingBanner(coins: v.pending, dust: v.dust?.pending ?? 0, readIn: v.readIn) {
+        if let banner = PendingBanner(coins: v.pending, dust: v.dust?.pending ?? 0, readIn: v.readIn, following: v.following != nil) {
             banner.listRowBackground(Color.white.opacity(0.16))
         }
         if !model.newWords.isEmpty {
@@ -144,7 +145,10 @@ struct WelcomeSections: View {
     @State private var wordsHidden = true
     @FocusState private var fieldFocused: Bool
     /// The room the eye takes at the field's trailing edge, so no word runs under it; it grows with the text size.
-    @ScaledMetric(relativeTo: .body) private var eyeRoom: CGFloat = 34
+    @ScaledMetric(relativeTo: .body) private var eyeRoom: CGFloat = 38
+    /// The width the words are laid out in, read from the field's frame.
+    @State private var wordsWidth: CGFloat = 0
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     var body: some View {
         Section {
@@ -210,14 +214,20 @@ struct WelcomeSections: View {
                 .font(.footnote).foregroundStyle(.white.opacity(0.75))
             Text("Mnemonic (12 to 24 words)").font(.subheadline.weight(.medium))
             wordsField
-                .padding(6)
+                // The box is as high as its text: one line while hidden; while shown, one line when empty and a line
+                // more for each line of words, up to the cap, then the words scroll inside. The buttons under it move
+                // with it.
+                .frame(height: wordsFieldHeight)
+                .background(GeometryReader { Color.clear.preference(key: WordsWidth.self, value: $0.size.width) })
+                .onPreferenceChange(WordsWidth.self) { wordsWidth = $0 }
+                .padding(Self.boxPadding)
                 .padding(.trailing, eyeRoom)
-                // A fixed height in both states: words pasted or typed scroll inside the field, and the buttons under it
-                // stay put.
-                .frame(height: 120, alignment: .topLeading)
+                .frame(maxWidth: .infinity, alignment: .topLeading)
                 .background(RoundedRectangle(cornerRadius: 10).fill(Brand.deepBlue.opacity(0.35)))
                 .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(.white.opacity(0.35)))
                 .overlay(alignment: .topTrailing) { eye }
+                .accessibilityElement(children: .contain)
+                .accessibilityIdentifier("words-box")
                 .privacySensitive()
             HStack {
                 Button {
@@ -258,8 +268,9 @@ struct WelcomeSections: View {
         .padding(.vertical, 6)
     }
 
-    /// The words, hidden or shown, one binding for both: a secure field while hidden (dots, nothing to copy, nothing read
-    /// out by VoiceOver), the text editor while shown. Neither capitalises, corrects or suggests a word.
+    /// The words, hidden or shown, one binding for both: a secure field while hidden (one line of dots, nothing to copy,
+    /// nothing read out by VoiceOver), the text editor while shown, as high as its lines up to the cap. Neither
+    /// capitalises, corrects or suggests a word.
     ///
     /// iOS takes a secure field for a password: with no content type (SwiftUI sets none), or any other than a one-time
     /// code, the keyboard offers Passwords, to fill it from the Keychain (seen on iOS 26.3). The one-time code's type
@@ -273,24 +284,59 @@ struct WelcomeSections: View {
                 .textFieldStyle(.plain)
                 .textContentType(.oneTimeCode)
                 .focused($fieldFocused)
-                .font(.body.monospaced())
+                .font(Font(wordsFont))
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
                 .keyboardType(.asciiCapable)
                 // Where the text editor's first line starts.
-                .padding(.horizontal, 5)
-                .padding(.vertical, 8)
+                .padding(.horizontal, Self.editorInset.width)
                 .accessibilityIdentifier("mnemonic-field")
         } else {
             TextEditor(text: $secret)
                 .focused($fieldFocused)
-                .font(.body.monospaced())
+                .font(Font(wordsFont))
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
                 .keyboardType(.asciiCapable)
                 .scrollContentBackground(.hidden)
                 .accessibilityIdentifier("mnemonic-field")
         }
+    }
+
+    /// The text editor's room around its text: 5 points at each side of a line, 8 above the first line and below the last.
+    private static let editorInset = CGSize(width: 5, height: 8)
+    /// The box's room around the field, at each side.
+    private static let boxPadding: CGFloat = 6
+
+    /// The words' font at a text size: the body style's size, monospaced. A font of UIKit's, so that its line height is
+    /// known.
+    private static func wordsFont(_ size: DynamicTypeSize) -> UIFont {
+        let traits = UITraitCollection(preferredContentSizeCategory: UIContentSizeCategory(size))
+        return UIFont.monospacedSystemFont(ofSize: UIFont.preferredFont(forTextStyle: .body, compatibleWith: traits).pointSize,
+                                           weight: .regular)
+    }
+
+    private var wordsFont: UIFont { Self.wordsFont(dynamicTypeSize) }
+
+    /// The most the box grows to while the words are shown: 120 points at the default text size; at another, the
+    /// field's part of it scaled as the font's line is.
+    private var wordsCap: CGFloat {
+        let field = 120 - 2 * Self.boxPadding
+        return 2 * Self.boxPadding + field * wordsFont.lineHeight / Self.wordsFont(.large).lineHeight
+    }
+
+    /// The field's height: one line while hidden, whatever it holds; while shown, the lines the words take at the field's
+    /// width (one when empty, and one more after a last line break), up to the cap less the box's padding.
+    private var wordsFieldHeight: CGFloat {
+        let font = wordsFont
+        func height(_ lines: Int) -> CGFloat { (2 * Self.editorInset.height + CGFloat(lines) * font.lineHeight).rounded(.up) }
+        guard !wordsHidden, wordsWidth > 2 * Self.editorInset.width else { return height(1) }
+        let text = secret.isEmpty || secret.hasSuffix("\n") ? secret + " " : secret
+        let used = (text as NSString).boundingRect(
+            with: CGSize(width: wordsWidth - 2 * Self.editorInset.width, height: .greatestFiniteMagnitude),
+            options: [.usesLineFragmentOrigin], attributes: [.font: font], context: nil)
+        let lines = max(1, Int((used.height / font.lineHeight).rounded()))
+        return min(height(lines), wordsCap - 2 * Self.boxPadding)
     }
 
     /// The eye at the field's trailing edge: shows the words, or hides them again, keeping what was typed or pasted. The
@@ -316,30 +362,55 @@ struct WelcomeSections: View {
     }
 }
 
+/// The width Restore's field lays its words out in.
+private struct WordsWidth: PreferenceKey {
+    static var defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = max(value, nextValue()) }
+}
+
 /// The banner of incoming coins: the scan of a height's entries (a topic's message, or the files' tails) found an output
 /// of this wallet's, or a sync left one unread. Its record, the amount with it, comes with the private read of an update,
-/// after the delay set in Config (0: at once), or with a sync the user asks for (this banner's Sync now).
+/// after the delay set in Config, or with a sync the user asks for (this banner's Sync now).
+///
+/// With that read due (the delay passed, or a delay of 0) and the wallet following new heights, the wallet makes it on
+/// its own at once: the banner says it is reading and offers no button, for the moment the read takes. If the coin is
+/// still unread `Self.readWait` seconds later (a server that does not answer, a read that failed), the banner offers
+/// Sync now again.
 struct PendingBanner: View {
     @EnvironmentObject var model: AppModel
     let coins: Int
     let dust: Int
     /// Blocks left before the private read; nil when not known.
     let left: Int?
+    /// Whether the wallet follows new heights, and so makes the private read on its own when it is due.
+    let following: Bool
+    /// Whether a read that was due has not come within `Self.readWait` seconds of the banner showing it as under way.
+    @State private var late = false
+
+    /// How long the banner says the wallet is reading before it offers Sync now again, in seconds.
+    static let readWait: Double = ProcessInfo.processInfo.arguments.contains("-UmbraUITestShortReadWait") ? 3 : 20
 
     /// Nil when no coin is incoming.
-    init?(coins: Int, dust: Int, readIn: Int?) {
+    init?(coins: Int, dust: Int, readIn: Int?, following: Bool) {
         if coins + dust == 0 { return nil }
         self.coins = coins
         self.dust = dust
         left = readIn
+        self.following = following
     }
+
+    /// Whether the wallet is making the private read on its own now.
+    private var reading: Bool { left == 0 && following && !late }
 
     /// When its amount comes.
     private var when: String {
-        let its = coins + dust == 1 ? "its amount" : "their amounts"
+        let one = coins + dust == 1
+        let its = one ? "its amount" : "their amounts"
+        if reading { return "reading \(its) privately…" }
         guard let left else { return "Sync now reads \(its)." }
-        if left == 0 { return "the next update reads \(its) privately, or Sync now." }
-        return "an update reads \(its) privately in \(plural(left, "block")), or Sync now at once."
+        if left > 0 { return "an update reads \(its) privately in \(plural(left, "block")), or Sync now at once." }
+        if late { return "\(its) \(one ? "is" : "are") not read yet. Sync now reads \(one ? "it" : "them")." }
+        return "the next update reads \(its) privately, or Sync now."
     }
 
     var body: some View {
@@ -352,11 +423,21 @@ struct PendingBanner: View {
                 Text("Seen on the chain by this device's scan; \(when)")
                     .font(.footnote)
                     .accessibilityIdentifier("pending-when")
-                Button(model.running ? "Syncing…" : "Sync now") { Task { await model.sync() } }
-                    .buttonStyle(.borderedProminent).tint(.white).foregroundStyle(Brand.blue)
-                    .disabled(model.running)
+                if !reading {
+                    Button(model.running ? "Syncing…" : "Sync now") { Task { await model.sync() } }
+                        .buttonStyle(.borderedProminent).tint(.white).foregroundStyle(Brand.blue)
+                        .disabled(model.running)
+                        .accessibilityIdentifier("pending-sync")
+                }
             }
             .padding(.vertical, 4)
+            // A read that is due and under way: if the coin is still here after the wait, Sync now is offered again.
+            .task(id: "\(coins) \(dust) \(left == 0 && following)") {
+                late = false
+                guard left == 0, following else { return }
+                try? await Task.sleep(nanoseconds: UInt64(Self.readWait * 1_000_000_000))
+                if !Task.isCancelled { late = true }
+            }
         }
     }
 }

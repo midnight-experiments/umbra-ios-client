@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// Licensed under the Apache License, Version 2.0 only (see NOTICE): the repository's MIT option does not cover this file.
 // What changed since a wallet's copy: from the manifest it read last and the one it reads now, what it downloads
 // again. It depends on the two manifests alone, never on which records are the wallet's. Ported from UmbraDB's
 // `src/private-sync/tables/changes.ts`.

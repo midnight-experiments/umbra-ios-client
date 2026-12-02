@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// Licensed under the Apache License, Version 2.0 only (see NOTICE): the repository's MIT option does not cover this file.
 // A sync module's routes as a wallet names them: the manifests, the files, the masks route and the query route, and
 // the checks the server makes of a route's parameters. Ported from UmbraDB's `src/private-sync/tables/routes.ts` (the
 // routes' inputs; the handlers are the server's) and the paths of the web wallet's `src/net/http.ts`.

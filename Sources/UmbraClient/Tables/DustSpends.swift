@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// Licensed under the Apache License, Version 2.0 only (see NOTICE): the repository's MIT option does not cover this file.
 // The Dust spend file's format, as a wallet reads it: pure functions of bytes. Ported from UmbraDB's
 // `src/private-sync/tables/dust-spends.ts`, the reader (the encoder is the server's).
 //

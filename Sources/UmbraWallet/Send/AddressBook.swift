@@ -28,16 +28,15 @@ public struct AddressBookEntry: Equatable, Sendable {
 
 /// The book's entries as given, each address in a constant of its own.
 public enum AddressBook {
-    /// Wallet Alice's Preprod shielded address, as given: the same 132 characters as Wallet Charlie's. One of the two is
-    /// to be replaced once the right address is known.
+    /// Wallet Alice's Preprod shielded address, as given.
     public static let walletAlice =
         "mn_shield-addr_preprod12kjg9g5m3semj2gwgepst0ly45j6xmkd8q40kuakx3vz2sag8znwetwl5paffs9dl5hy3ut5gxl7tjdxjwcpncqt6wyz0vfz7ul6hgcxvypya"
     /// Wallet Bob's Preprod shielded address, as given.
     public static let walletBob =
-        "mn_shield-addr_preprod1c634r9jz3tzc49twj0sv8378muj5us52sfefr6g3rl08qd7dxjsajqdpkd32885wjvrjlnwqft3k422vcf03sk0tr9469cum4mrxgnsn8y03j"
-    /// Wallet Charlie's Preprod shielded address, as given: the same 132 characters as Wallet Alice's.
+        "mn_shield-addr_preprod1kuuqagackcfemrrkannzv0d3t6yr43wkgf7up4dpdg46k823ld2n2qemrs8dzxkz8pcdshh5xhdg2jnm0a2wtdjmmsea20hsw9263vgzuw8t8"
+    /// Wallet Charlie's Preprod shielded address, as given.
     public static let walletCharlie =
-        "mn_shield-addr_preprod12kjg9g5m3semj2gwgepst0ly45j6xmkd8q40kuakx3vz2sag8znwetwl5paffs9dl5hy3ut5gxl7tjdxjwcpncqt6wyz0vfz7ul6hgcxvypya"
+        "mn_shield-addr_preprod1c634r9jz3tzc49twj0sv8378muj5us52sfefr6g3rl08qd7dxjsajqdpkd32885wjvrjlnwqft3k422vcf03sk0tr9469cum4mrxgnsn8y03j"
 
     /// Every entry, in the order the list shows them.
     public static let entries: [AddressBookEntry] = [

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// Licensed under the Apache License, Version 2.0 only (see NOTICE): the repository's MIT option does not cover this file.
 // The IPIR+SP profile a table layout is computed for, and every byte length that follows from a table's shape: the
 // server and a wallet run the same functions. Ported from UmbraDB's `src/private-sync/tables/profile.ts`.
 //

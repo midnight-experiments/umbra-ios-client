@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// Licensed under the Apache License, Version 2.0 only (see NOTICE): the repository's MIT option does not cover this file.
 // The ledger's Merkle tree hash, from the ledger's own functions, for the Merkle library, which takes its hash as a
 // `TreeHash`. Ported from UmbraDB's `src/ledger/merkle-hash.ts`. The functions come from the Rust library (phase 3 of
 // the iOS plan joins them); this file only shapes their inputs and outputs.

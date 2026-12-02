@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// Licensed under the Apache License, Version 2.0 only (see NOTICE): the repository's MIT option does not cover this file.
 // Byte helpers shared by the client library and the wallet: hex, concatenation, little-endian integers and SHA-256.
 // Ported from the web wallet's `src/lib/bytes.ts`.
 

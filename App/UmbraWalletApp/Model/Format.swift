@@ -4,6 +4,7 @@
 // balance in specks passes 2^64; the arithmetic on them (sum, compare, difference) is done on their digits.
 
 import Foundation
+import UmbraWallet
 
 /// The shielded test tokens of Preprod the screens name; any other token type is shown by its first bytes, in base units.
 let knownTokens: [String: (symbol: String, decimals: Int)] = [
@@ -60,15 +61,10 @@ func exactUnits(_ value: String, _ decimals: Int) -> String {
     return trimmedDigits(String(padded.dropLast(decimals))) + (fraction.isEmpty ? "" : ".\(fraction)")
 }
 
-/// A decimal amount as a token's base units; nil for text that is no amount of that many decimals.
+/// A decimal amount as a token's base units; nil for text that is no amount of that many decimals. A dot or a comma is
+/// its decimal separator, and no separator of thousands is read (`amountUnits`).
 func parseUnits(_ text: String, _ decimals: Int) -> String? {
-    let t = text.trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(of: ",", with: "")
-    let parts = t.split(separator: ".", omittingEmptySubsequences: false)
-    guard (1...2).contains(parts.count), let whole = parts.first, !whole.isEmpty, whole.allSatisfy(\.isASCIIDigit) else { return nil }
-    let fraction = parts.count == 2 ? String(parts[1]) : ""
-    if parts.count == 2 && (fraction.isEmpty || !fraction.allSatisfy(\.isASCIIDigit)) { return nil }
-    if fraction.count > decimals { return nil }
-    return trimmedDigits(String(whole) + fraction.padding(toLength: decimals, withPad: "0", startingAt: 0))
+    amountUnits(text, decimals: decimals)
 }
 
 extension Character {

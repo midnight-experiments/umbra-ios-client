@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// Licensed under the Apache License, Version 2.0 only (see NOTICE): the repository's MIT option does not cover this file.
 // The manifest: one JSON document per sync module per height, holding only what a wallet cannot compute; everything
 // else follows from it by the rules of `Derive.swift`. Ported from UmbraDB's `src/private-sync/tables/manifest.ts`.
 //

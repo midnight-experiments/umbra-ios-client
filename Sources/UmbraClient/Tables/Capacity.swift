@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// Licensed under the Apache License, Version 2.0 only (see NOTICE): the repository's MIT option does not cover this file.
 // Balanced tables and capacity: how many tables a name has and the shape each allocates at a build. Ported from
 // UmbraDB's `src/private-sync/tables/capacity.ts`, without `nextRecord` (the server's step at each record).
 //

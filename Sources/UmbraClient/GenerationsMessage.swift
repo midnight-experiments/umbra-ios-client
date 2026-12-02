@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// Licensed under the Apache License, Version 2.0 only (see NOTICE): the repository's MIT option does not cover this file.
 // The `generations` topic's message, one schema for both sync modules (`docs/private-sync/common/generations-topic.md`):
 // a generation's height, and per name of a file a wallet keeps current the bytes that height added to it, as lower-case
 // hex in the form the file's document gives. Ported from UmbraDB's `src/private-sync/tables/module/topic.ts` (the

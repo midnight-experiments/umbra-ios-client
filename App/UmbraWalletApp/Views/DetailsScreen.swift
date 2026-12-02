@@ -192,6 +192,12 @@ func isSpendRead(_ r: SyncReport) -> Bool {
     r.phases.contains { $0.phase.hasPrefix("history") }
 }
 
+/// Whether a report is a sync proper, full or incremental: not the read of where coins were spent, not the files' tails
+/// read alone (`tail reads`) or put in step (`in step`).
+func isSyncProper(_ r: SyncReport) -> Bool {
+    (r.kind == "first" || r.kind == "incremental") && !isSpendRead(r)
+}
+
 /// Whether a report is an incremental sync proper: not a full one, not the read of where coins were spent.
 func isIncrementalSync(_ r: SyncReport) -> Bool {
     r.kind == "incremental" && !isSpendRead(r)

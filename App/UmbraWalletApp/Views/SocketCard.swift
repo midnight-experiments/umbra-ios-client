@@ -43,7 +43,8 @@ struct SocketCard: View {
         if state == .stopped {
             return "Stopped: no new height reaches the wallet. Resync reads what is missing from the files by byte ranges, then opens the WebSocket again."
         }
-        return "Each new height's public entries arrive here and are appended to the files held; the PIR calls stay on the schedule."
+        return "Each new height's public entries arrive here, are appended to the files held and scanned; the PIR calls run with a sync, when you "
+            + "ask."
     }
 
     var body: some View {
@@ -63,10 +64,11 @@ struct SocketCard: View {
                      valueID: "socket-heights")
                 Pair(name: "Gaps", value: int(k.gaps), valueID: "socket-gaps")
                 if k.state != .stopped {
-                    if k.everyHeights <= 1 {
-                        Pair(name: "Fetching every block", value: "as each arrives")
+                    if k.everyHeights == 0 {
+                        Pair(name: "Syncs", value: "when you ask", valueID: "socket-schedule")
                     } else {
-                        Pair(name: "Fetching every \(int(k.everyHeights)) blocks", value: "next in \(plural(Swift.max(0, k.everyHeights - k.sinceSync), "block"))")
+                        Pair(name: "A sync every \(k.everyHeights == 1 ? "block" : "\(int(k.everyHeights)) blocks")",
+                             value: "next in \(plural(Swift.max(0, k.everyHeights - k.sinceSync), "block"))", valueID: "socket-schedule")
                     }
                 }
             }

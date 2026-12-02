@@ -7,8 +7,9 @@
 // first-coins map, the change log's entries of the wallet's own records, the spend entries) and compared with the
 // wallet's keys on the device: a new output of the wallet's is a candidate, a spend of one of its coins shows at once.
 // A message applies only when it is the next height of the files; one at or below it is already held; one past the
-// next is a gap, left to the next sync. The PIR calls stay on a schedule fixed in advance: a sync every `everyHeights`
-// heights (0 or 1: at every height), and one when the subscription is taken, whatever the messages brought.
+// next is a gap, left to the next sync. A sync, which reads the manifests and the masks and makes the PIR calls, runs on
+// its user's request only: never because a message held something of the wallet's, nor when the subscription is taken.
+// The one schedule is a setting, off by default: a sync every `everyHeights` heights (0: none), whatever they brought.
 //
 // Where the web wallet runs everything on one thread, here the wallet is not an actor: a `Follow` and its wallet are
 // driven from one context, their owner's actor (the app's `WalletModel`, or a test's), one call at a time. `run`
@@ -178,7 +179,8 @@ public final class Follow {
     public static let reconnectSeconds: Double = 3
 
     let wallet: Wallet
-    /// A sync every this many heights; 0 or 1: at every height.
+    /// The setting: a sync every this many heights, whatever they brought; 0 (the default): none, a sync runs on its
+    /// user's request only.
     public let everyHeights: Int
     public private(set) var stopped = false
     private var connected = false
@@ -311,8 +313,8 @@ public final class Follow {
         return "{\"type\":\"subscribe\",\"topics\":[\(topics.map { "\"\($0)\"" }.joined(separator: ","))]}"
     }
 
-    /// A frame received. Returns whether a sync is due: when the subscription is taken, and every `everyHeights`
-    /// heights. The owner starts it, or lets it join the sync that runs.
+    /// A frame received. Returns whether a sync is due: every `everyHeights` heights when that setting is on, never
+    /// otherwise. The owner starts it, or lets it join the sync that runs.
     public func received(_ raw: String) -> Bool {
         let now = isoNow()
         switch Follow.read(raw, wallet: wallet) {
@@ -326,9 +328,9 @@ public final class Follow {
                 connected = true
                 setState(.connected)
                 _ = record(SocketFrameView(at: now, type: type, bytes: raw.utf16.count, height: nil, messages: []), raw)
-                // Whatever was published before the subscription is caught up through the routes.
+                // No sync starts here: what was published before the subscription waits for its user's request.
                 sinceSync = 0
-                return true
+                return false
             }
             if type != "height" {
                 _ = record(SocketFrameView(at: now, type: type, bytes: raw.utf16.count, height: nil, messages: []), raw)
@@ -349,8 +351,9 @@ public final class Follow {
                 records.append(view)
             }
             _ = record(SocketFrameView(at: now, type: type, bytes: raw.utf16.count, height: records.first?.height, messages: records), raw)
+            // The setting, off by default: a sync every `everyHeights` heights, whatever the messages brought.
+            guard everyHeights > 0 else { return false }
             sinceSync += 1
-            // The schedule does not depend on what the messages brought.
             if sinceSync >= everyHeights {
                 sinceSync = 0
                 return true

@@ -183,12 +183,14 @@ struct ConfigScreen: View {
                 Toggle("Follow new heights", isOn: $model.draft.follow)
                     .accessibilityIdentifier("follow-switch")
                 Stepper(value: $model.draft.every, in: 0...1000) {
-                    Text(model.draft.every <= 1 ? "A sync at every new height (\(model.draft.every))" : "A sync every \(int(model.draft.every)) heights")
+                    Text(model.draft.every == 0 ? "No sync on a schedule (0)" : model.draft.every == 1 ? "A sync at every new height (1)"
+                        : "A sync every \(int(model.draft.every)) heights")
                 }
                 .disabled(!model.draft.follow)
-                Text("0 syncs at every new height, so a coin shows as soon as its block does. Each sync makes its PIR calls whatever the height "
-                     + "brought: a longer interval uploads less and shows new coins later. The WebSocket closes when the app leaves the foreground; on "
-                     + "return the wallet syncs, then opens it again.")
+                Text("0, the default: no schedule. A sync, which reads the manifests and the masks and makes the PIR calls, runs when you ask: "
+                     + "opening the wallet, Incremental Sync, Sync now. Between syncs new heights arrive on the WebSocket, and a coin the scan finds "
+                     + "shows as incoming. A number above 0 also syncs every that many heights, whatever they brought. The WebSocket closes when the "
+                     + "app leaves the foreground and opens again on return; after a minute away the wallet reads the files' tails first.")
                     .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
             .padding(.vertical, 4)

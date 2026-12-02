@@ -1,7 +1,7 @@
 // The wallet's model: one actor that owns the open wallet and takes the requests of the web wallet's `src/worker.ts`
-// (open, configure, sync, history, measure the scan, view, follow, unfollow, close, forget), and Logout's (the wallet
-// closed, then everything stored for it deleted), one at a time in the order they came, and answers each with the state
-// the screens draw.
+// (open, configure, sync, history, measure the scan, view, follow, unfollow, close, forget), the files' tails read alone
+// (`watch`), and Logout's (the wallet closed, then everything stored for it deleted), one at a time in the order they
+// came, and answers each with the state the screens draw.
 //
 // The secret reaches it once, at open, and is not kept here: the keys stay in the Rust library behind the wallet's
 // `WalletKeys`, and the Keychain holds the secret (`KeyStore`). A move to another server or other options
@@ -12,9 +12,10 @@
 // either that scan, which falls back to the CPU's cores, or the CPU's cores alone, as Config chooses.
 //
 // Following new heights: `follow` starts the wallet's `Follow` and its socket's loop on this actor, so the frames and
-// the requests take the wallet in turn. The syncs the follower asks for (when the subscription is taken, and every N
-// heights) join the line of requests; the follower is told of every sync, and holds the frames that arrive during it,
-// or during the read of where coins were spent or the scan's measurement. After each frame the screens are told
+// the requests take the wallet in turn. A sync runs on its user's request; the follower asks for one only every N
+// heights, when that setting is on (off by default), and it joins the line of requests. The follower is told of every
+// sync, and holds the frames that arrive during it, or during the files' tails, the read of where coins were spent or
+// the scan's measurement. After each frame the screens are told
 // (`onChange`): the whole state when the wallet is idle, the socket's record alone while an operation runs on it (its
 // view is not read then). `unfollow` stops at once, ahead of the line, as the web wallet's Stop WebSocket does.
 
@@ -28,6 +29,8 @@ enum WalletRequest: Sendable {
     /// Moves the open wallet to another server or other options, with the keys it holds: no secret is given again.
     case configure(server: String, options: WalletOptions, persist: Bool, scanner: String)
     case sync
+    /// The files' tails and the scan, with no manifest, mask or call (the return to the app after a minute away).
+    case watch
     case history
     case measureScan
     case view
@@ -68,6 +71,8 @@ struct WalletState: Sendable {
 protocol OpenWallet: AnyObject {
     func currentState(version: Int, scanSetup: String?) throws -> WalletState
     func syncNow(progress: (@Sendable ([PhaseCost]) -> Void)?) async -> SyncReport
+    /// The files' tails and the scan, with no manifest, mask or call.
+    func readTails() async
     func readSpends() async -> SyncReport
     func timeScan() async throws
     func forgetData() throws
@@ -82,6 +87,8 @@ extension Wallet: OpenWallet {
     }
 
     func syncNow(progress: (@Sendable ([PhaseCost]) -> Void)?) async -> SyncReport { await sync(progress: progress) }
+
+    func readTails() async { await watch() }
 
     func readSpends() async -> SyncReport { await readSpendPlaces() }
 
@@ -198,6 +205,15 @@ actor WalletModel {
             return try state()
         case .sync:
             try await sync(progress: phases)
+            return try state()
+        case .watch:
+            guard let wallet else { throw ModelError(description: "no wallet is open") }
+            let follow = live?.following
+            follow?.holdFrames()
+            busy = true
+            await wallet.readTails()
+            busy = false
+            follow?.releaseFrames()
             return try state()
         case .history:
             guard let wallet else { throw ModelError(description: "no wallet is open") }

@@ -344,6 +344,89 @@ public final class Wallet {
         lastIncrementalSync = saved.incremental
     }
 
+    /// The last file-only recheck (`watch`'s tail reads, or `step`), in memory only: Details shows its requests beside
+    /// the last syncs'.
+    public private(set) var lastFileCheck: SyncReport?
+
+    /// The tail reads, with no manifest, mask or call: both halves' files by their tails at the same time, the scans,
+    /// and the spends and Night changes the new entries show. What the scan finds shows as incoming until a sync, which
+    /// its user asks for, settles it. A half with nothing synced reads nothing. Its report is of kind `tail reads`.
+    /// Returns the entries each half's files gained.
+    @discardableResult
+    public func watch() async -> (shielded: Int, dust: Int) {
+        let (s, d) = await beside("tail reads",
+                                  shielded: { try await watchShielded($0, self.shielded) },
+                                  dust: { try await watchDust($0, $1) })
+        return (s ?? 0, d ?? 0)
+    }
+
+    /// Runs file-only work of both halves at the same time, beside the syncs (`watch`, `step`): a meter and a report of
+    /// its own (kind `kind`, kept with the reports and as `lastFileCheck`, never as a sync's), and the files and the state
+    /// saved after it. A half whose work fails goes back to what it held before, in memory (nothing of it was saved); a
+    /// new chain or ledger era found there drops what the half holds, and its next sync, on its user's request, starts
+    /// from nothing. Returns each half's result, nil for a half not run or failed.
+    func beside<S, D>(_ kind: String, shielded runShielded: ((SyncContext) async throws -> S)?,
+                      dust runDust: ((SyncContext, DustWallet) async throws -> D)?) async -> (S?, D?) {
+        let meter = Meter()
+        let log = LogLines()
+        let startedAt = isoNow()
+        let started = monotonicMilliseconds()
+        let shieldedBefore = shielded.snapshot()
+        let dustBefore = dust?.snapshot()
+        let shieldedContext = context(.shielded, meter, log)
+        let dustContext = context(.dust, meter, log)
+        let dustHalf = runDust == nil ? nil : dust
+        async let shieldedRun: Result<S, Error>? = runShielded == nil ? nil : outcome { try await runShielded!(shieldedContext) }
+        async let dustRun: Result<D, Error>? = dustHalf == nil ? nil : outcome { try await runDust!(dustContext, dustHalf!) }
+        let (s, d) = await (shieldedRun, dustRun)
+        var errors: [String] = []
+        var results: (S?, D?) = (nil, nil)
+        switch s {
+        case let .success(value)?: results.0 = value
+        case let .failure(error)?:
+            if let restart = error as? SyncRestart {
+                log.add("mod-shielded: \(restart.message): what it held is dropped, and its next sync starts from nothing")
+                do { try shielded.forget() } catch { errors.append("shielded: \(describeError(error))") }
+            } else {
+                shielded.restore(shieldedBefore)
+                errors.append("shielded: \(describeError(error))")
+            }
+        case nil: break
+        }
+        if let dust {
+            switch d {
+            case let .success(value)?: results.1 = value
+            case let .failure(error)?:
+                if let restart = error as? SyncRestart {
+                    log.add("mod-dust: \(restart.message): what it held is dropped, and its next sync starts from nothing")
+                    do { try dust.forget() } catch { errors.append("Dust: \(describeError(error))") }
+                } else {
+                    if let dustBefore { dust.restore(dustBefore) }
+                    errors.append("Dust: \(describeError(error))")
+                }
+            case nil: break
+            }
+        }
+        do {
+            try shielded.saveFiles()
+            try dust?.saveFiles()
+        } catch {
+            errors.append("not saved: \(describeError(error))")
+        }
+        let report = SyncReport(startedAt: startedAt, wallMs: monotonicMilliseconds() - started, kind: kind, scanner: scanner.name, phases: meter.phases,
+                                totals: meter.totals(), requests: meter.requests, shielded: nil, dust: nil, log: log.all,
+                                error: errors.isEmpty ? nil : errors.joined(separator: "; "))
+        keep(report, sync: false)
+        lastFileCheck = report
+        return results
+    }
+
+    /// Saves the files the topic's messages grew and the state, between syncs.
+    public func saveFiles() throws {
+        try shielded.saveFiles()
+        try dust?.saveFiles()
+    }
+
     /// Reads, on demand, where the spent coins were spent (the nullifier table).
     public func readSpendPlaces() async -> SyncReport {
         let meter = Meter()
@@ -394,9 +477,10 @@ public final class Wallet {
     }
 
     /// Follows new heights through the topics `mod-shielded.generations` and `mod-dust.generations`: each message's
-    /// bytes are appended to the files held and compared with the wallet's keys on the device. The PIR reads stay on a
-    /// schedule fixed in advance: a sync every `everyHeights` heights, whatever the messages brought (0 or 1: at every
-    /// height). A following that runs is stopped first. The owner opens its socket (`Follow.run`) and runs its syncs.
+    /// bytes are appended to the files held and compared with the wallet's keys on the device. The PIR reads run with a
+    /// sync, on its user's request; `everyHeights` above 0 also asks for one every that many heights, whatever the
+    /// messages brought (0: never). A following that runs is stopped first. The owner opens its socket (`Follow.run`) and
+    /// runs its syncs.
     @discardableResult
     public func follow(everyHeights: Int) -> Follow {
         stopFollowing()

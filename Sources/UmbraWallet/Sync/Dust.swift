@@ -384,19 +384,36 @@ public final class DustWallet {
     /// Writes the files that changed, every block of masks, then the state. The appended files are compared by length;
     /// the generation roots, which change in place, by their digest.
     func save() throws {
-        let files: [(String, String, () -> [UInt8])] = [
+        try writeFiles(generationRoots: true)
+        let held = Set(masks.keys.map { "\(prefix)/masks/\($0)" })
+        for key in try storage.keys(prefix: "\(prefix)/masks/") where !held.contains(key) { try storage.delete(key) }
+        for (name, bytes) in masks { try storage.write("\(prefix)/masks/\(name)", Data(bytes)) }
+        try writeState()
+    }
+
+    /// Between syncs: writes the files the topic's messages or the tail reads grew (the spend file changes only by a read
+    /// of it: the entries a message brings stay in memory), then the state (the entries scanned, the candidates, the
+    /// change log's count and the Night records it changed go with them). Nothing before the first sync.
+    func saveFiles() throws {
+        guard state.manifest != nil else { return }
+        try writeFiles(generationRoots: false)
+        try writeState()
+    }
+
+    private func writeFiles(generationRoots withGenerationRoots: Bool) throws {
+        var files: [(String, String, () -> [UInt8])] = [
             ("map", signature(map), { self.map }),
             ("spends-file", spendsSignature, { self.spendsFile }),
             ("roots", signature(roots), { self.roots }),
-            ("generation-roots", Bytes.sha256Hex(generationRoots), { self.generationRoots }),
         ]
+        if withGenerationRoots { files.append(("generation-roots", Bytes.sha256Hex(generationRoots), { self.generationRoots })) }
         for (name, sign, bytes) in files where written[name] != sign {
             try storage.write("\(prefix)/\(name)", Data(bytes()))
             written[name] = sign
         }
-        let held = Set(masks.keys.map { "\(prefix)/masks/\($0)" })
-        for key in try storage.keys(prefix: "\(prefix)/masks/") where !held.contains(key) { try storage.delete(key) }
-        for (name, bytes) in masks { try storage.write("\(prefix)/masks/\(name)", Data(bytes)) }
+    }
+
+    private func writeState() throws {
         let stored = DustStored(format: DustStored.currentFormat, genesis: state.genesis, eraFirstHeight: state.eraFirstHeight,
                                 manifest: try state.manifest.map { try writeManifest($0) }, start: [state.start.spends, state.start.firstCoins],
                                 scanned: state.scanned, changesHeld: state.changesHeld, candidates: state.candidates, chains: state.chains,
@@ -685,30 +702,7 @@ private func dustSyncOnce(_ ctx: SyncContext, _ wallet: DustWallet) async throws
     // The public files by their tails, each on its own, with no manifest; each held from byte 0 checked against the ETag
     // of the answer that reached its end. The change log is not kept: a wallet that holds a count of it reads it from
     // there. `generation-paths`, changed in place, is read after the manifest.
-    let mapBefore = wallet.mapHeld
-    let spendsBefore = wallet.spendsFileHeld
-    var changeRange: [UInt8] = []
-    try await meter.phase("dust · files") { note in
-        let before = (wallet.rootsHeld, wallet.spendsFileHeld)
-        let start = wallet.state.start
-        // The four reads at the same time: with no manifest to pin them, each file is read on its own (`spends` after
-        // its entry of `spends-chunks`). Nothing of the wallet changes until all four are in.
-        let (heldMap, heldRoots, mapHash, rootsHash) = (wallet.map, wallet.roots, wallet.mapHash, wallet.rootsHash)
-        let contexts = (start.firstCoins == 0 ? wallet.context("first-coins") : nil, wallet.context("paths"))
-        async let mapRead = readTail(client, "first-coins", held: heldMap, heldFrom: start.firstCoins * firstCoinMapEntryBytes, align: firstCoinMapEntryBytes,
-                                     context: contexts.0, hash: mapHash, identity: identity)
-        async let changesRead = readChangeLog(client, from: wallet.state.changesHeld, identity: identity)
-        async let spendsRead = readSpends(client, wallet, identity: identity)
-        async let rootsRead = readTail(client, "paths", held: heldRoots, align: nodeBytes, context: contexts.1, hash: rootsHash, identity: identity)
-        let (map, changes, spends, roots) = try await (mapRead, changesRead, spendsRead, rootsRead)
-        changeRange = changes
-        apply(map, to: &wallet.map, &wallet.mapHash)
-        if let spends { try wallet.apply(spends) }
-        apply(roots, to: &wallet.roots, &wallet.rootsHash)
-        let spendsCheck = spends.map { (checked: $0.checked, word: $0.word) } ?? (checked: false, word: "spends: nothing new")
-        note("first coins \(mapBefore) → \(wallet.mapHeld), spends \(before.1) → \(wallet.spendsFileHeld), change log +\(changeRange.count / firstCoinChangeBytes), "
-             + "group roots \(before.0) → \(wallet.rootsHeld); \(checkWords([map, roots], more: [spendsCheck]))")
-    }
+    var changeRange = try await dustFiles(ctx, wallet)
 
     // The map's new entries against the wallet's key.
     var newCandidates = try await scanMap(ctx, wallet, owner: owner)
@@ -967,8 +961,63 @@ private func dustSyncOnce(_ ctx: SyncContext, _ wallet: DustWallet) async throws
                        pending: wallet.state.candidates.count, first: first)
 }
 
+/// The phase `dust · files`: the first-coins map, the change log from the count held (not kept, so not checked; returned),
+/// `spends` through its entry of `spends-chunks`, and the commitment tree's group roots `file/paths`, by their tails and
+/// at the same time (with no manifest to pin them, each file is read on its own); each held from byte 0 checked against
+/// the ETag of the answer that reached its end. Nothing of the wallet changes until all four are in. `generation-paths`,
+/// changed in place, is read after a manifest. A sync's first reads, and the topic's tail reads.
+func dustFiles(_ ctx: SyncContext, _ wallet: DustWallet) async throws -> [UInt8] {
+    let client = ctx.client
+    let identity: () async throws -> Void = { try await dustIdentity(client, wallet) }
+    return try await ctx.meter.phase("dust · files") { note in
+        let before = (wallet.mapHeld, wallet.spendsFileHeld, wallet.rootsHeld)
+        let start = wallet.state.start
+        let (heldMap, heldRoots, mapHash, rootsHash) = (wallet.map, wallet.roots, wallet.mapHash, wallet.rootsHash)
+        let contexts = (start.firstCoins == 0 ? wallet.context("first-coins") : nil, wallet.context("paths"))
+        async let mapRead = readTail(client, "first-coins", held: heldMap, heldFrom: start.firstCoins * firstCoinMapEntryBytes, align: firstCoinMapEntryBytes,
+                                     context: contexts.0, hash: mapHash, identity: identity)
+        async let changesRead = readChangeLog(client, from: wallet.state.changesHeld, identity: identity)
+        async let spendsRead = readSpends(client, wallet, identity: identity)
+        async let rootsRead = readTail(client, "paths", held: heldRoots, align: nodeBytes, context: contexts.1, hash: rootsHash, identity: identity)
+        let (map, changes, spends, roots) = try await (mapRead, changesRead, spendsRead, rootsRead)
+        apply(map, to: &wallet.map, &wallet.mapHash)
+        if let spends { try wallet.apply(spends) }
+        apply(roots, to: &wallet.roots, &wallet.rootsHash)
+        let spendsCheck = spends.map { (checked: $0.checked, word: $0.word) } ?? (checked: false, word: "spends: nothing new")
+        note("first coins \(before.0) → \(wallet.mapHeld), spends \(before.1) → \(wallet.spendsFileHeld), change log +\(changes.count / firstCoinChangeBytes), "
+             + "group roots \(before.2) → \(wallet.rootsHeld); \(checkWords([map, roots], more: [spendsCheck]))")
+        return changes
+    }
+}
+
+/// The topic's tail reads of `mod-dust`, with no manifest, mask or call: the files by their tails, the scan of the map's
+/// new entries (a match shows as incoming until a sync settles it), and the change log's entries of the wallet's own
+/// Night records applied. A wallet with nothing synced reads nothing. Returns the entries the map, the spend entries and
+/// the change log gained.
+public func watchDust(_ ctx: SyncContext, _ wallet: DustWallet) async throws -> Int {
+    guard wallet.state.manifest != nil, !wallet.state.genesis.isEmpty, let key = ctx.keys.dustPublicKey() else { return 0 }
+    let before = (wallet.mapHeld, wallet.spendsHeld, wallet.state.changesHeld ?? 0)
+    let changes = try await dustFiles(ctx, wallet)
+    _ = try await scanMap(ctx, wallet, owner: [UInt8](key))
+    try applyChanges(ctx, wallet, changes)
+    return wallet.mapHeld - before.0 + Swift.max(0, wallet.spendsHeld - before.1) + (wallet.state.changesHeld ?? 0) - before.2
+}
+
+/// Applies change log entries read from the count held on (all of them: between syncs no manifest limits them) to the
+/// wallet's own Night records, and moves the count on. Nothing for a wallet that holds no count yet.
+func applyChanges(_ ctx: SyncContext, _ wallet: DustWallet, _ changes: [UInt8]) throws {
+    guard let held = wallet.state.changesHeld, !changes.isEmpty else { return }
+    let mine = try firstCoinChangesOf(changes, indexes: Set(wallet.state.chains.map(\.index)))
+    for change in mine {
+        let i = wallet.state.chains.firstIndex { $0.index == change.index }!
+        wallet.state.chains[i].record = Data(try withSpentTime([UInt8](wallet.state.chains[i].record), spentTime: change.spentTime))
+    }
+    wallet.state.changesHeld = held + changes.count / firstCoinChangeBytes
+    ctx.log("dust change log: \(changes.count / firstCoinChangeBytes) entries applied, \(plural(mine.count, "change")) to the wallet's Night records")
+}
+
 /// The first-coins map's entries not scanned yet, against the wallet's key: every match not known is a candidate.
-private func scanMap(_ ctx: SyncContext, _ wallet: DustWallet, owner: [UInt8]) async throws -> Int {
+func scanMap(_ ctx: SyncContext, _ wallet: DustWallet, owner: [UInt8]) async throws -> Int {
     try await ctx.meter.phase("dust · scan") { note in
         let from = (wallet.state.scanned - wallet.state.start.firstCoins) * firstCoinMapEntryBytes
         let matches = try firstCoinMatches(Array(wallet.map[from...]), keys: [owner], first: wallet.state.scanned)

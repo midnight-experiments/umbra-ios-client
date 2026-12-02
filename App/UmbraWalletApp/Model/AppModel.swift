@@ -7,7 +7,14 @@
 //
 // What following new heights changes (a frame, a sync the follower asked for) reaches the screens through the model's
 // `onChange`; of the states that arrive, the latest made is kept. The WebSocket closes when the app leaves the
-// foreground and opens again, after a sync, when it returns.
+// foreground and opens again when it returns.
+//
+// A sync, which reads the manifests and the masks and makes the PIR calls, runs on the user's request only: opening the
+// wallet (at launch, Restore, Create), unlocking it (the device locked while the app was away, then unlocked: the
+// return syncs), Incremental Sync and Full Sync in the status's list, Sync now on the incoming banner, Resync on the
+// WebSocket card, Config's Save Changes and Sync; and every N heights when Config's setting is on (off by default). A
+// return after a minute or more away reads the files' tails and scans them, with no manifest, mask or call
+// (`returnAfterAMinute`, the one place that choice is made).
 //
 // The scan on the GPU (`MetalScan`) is made here, once: its kernels are compiled at launch off the main thread when
 // Config chooses Metal, and it is told whether the app is in the foreground (iOS refuses GPU work from the background;
@@ -103,10 +110,21 @@ final class AppModel: ObservableObject {
     let metal: MetalScan
     /// Whether the app is in the foreground, as the scan asks it from the wallet's thread.
     private let foreground = ForegroundFlag()
-    private var lastSync = Date.distantPast
     private var refresher: Timer?
-    /// The interval of the following the app closed when it left the foreground: on return, a sync, then the socket.
+    /// The interval of the following the app closed when it left the foreground: on return, the socket again.
     private var resumeFollowing: Int?
+    /// When the app last left the foreground; nil while it is in it.
+    private var backgroundedAt: Date?
+    /// Whether the device locked (its protected data became unavailable) since the app was last active: the return is
+    /// then the wallet unlocked, and syncs as an opening does.
+    private var lockedSinceActive = false
+
+    /// What a return to the foreground after a minute or more away does, when the device did not lock meanwhile. The
+    /// specification names no request here (questions file of project 00072, question 5): `tailReads` reads the files'
+    /// tails and scans them, with no manifest, mask or call; `sync` would sync, as the web wallet's page does when it
+    /// comes back into view after a minute.
+    enum ReturnAfterAMinute { case tailReads, sync }
+    static let returnAfterAMinute = ReturnAfterAMinute.tailReads
 
     init() {
         var fixture = false
@@ -132,6 +150,10 @@ final class AppModel: ObservableObject {
                 Task { @MainActor in self?.take(next) }
             }
             await self.launch(fixture: fixture)
+        }
+        // The device locked: the next return to the app is the wallet unlocked.
+        NotificationCenter.default.addObserver(forName: UIApplication.protectedDataWillBecomeUnavailableNotification, object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor in self?.lockedSinceActive = true }
         }
     }
 
@@ -223,9 +245,11 @@ final class AppModel: ObservableObject {
             }
             let next = try await model.handle(request, phases: report)
             take(next)
-            if case .sync = request { lastSync = Date() }
             switch request {
-            case .sync, .history:
+            case .sync:
+                // The sync's own report: the topic's tail reads may have added theirs since.
+                if let failed = next?.reports.last(where: { isSyncProper($0) })?.error { error = failed }
+            case .history:
                 if let failed = next?.reports.last?.error { error = failed }
             default:
                 break
@@ -367,23 +391,32 @@ final class AppModel: ObservableObject {
         if let next = try? await model.handle(.view), busy.isEmpty { take(next) }
     }
 
-    /// Coming back to the app. When it followed new heights as it left: a sync of what is missing, then the socket again
-    /// (whatever the sync's outcome: a server back later is reached again through the socket's own sync). Otherwise, a
-    /// minute or more after the last sync, a sync as at launch; not after Stop WebSocket, as the web wallet's.
+    /// Coming back to the app. The device locked meanwhile: the wallet was unlocked, and syncs as at an opening. Else,
+    /// after a minute or more away: what `returnAfterAMinute` says (the files' tails and the scan); not after Stop
+    /// WebSocket, which asks for nothing on its own until Resync. Under a minute: nothing read. Then the socket again when
+    /// the wallet followed as it left; files out of step with it are put in step by one manifest, with no mask or call.
     func becameActive() async {
+        let away = backgroundedAt.map { Date().timeIntervalSince($0) }
+        let unlocked = lockedSinceActive
+        backgroundedAt = nil
+        lockedSinceActive = false
         guard let s = state else { return }
-        if let every = resumeFollowing {
-            resumeFollowing = nil
+        let every = resumeFollowing
+        resumeFollowing = nil
+        if unlocked {
             await run("Syncing…", .sync)
-            await run("", .follow(everyHeights: every))
-            return
+        } else if let away, away >= 60, s.view.socket?.state != .stopped || every != nil {
+            switch Self.returnAfterAMinute {
+            case .tailReads: await run("Reading the files' tails…", .watch)
+            case .sync: await run("Syncing…", .sync)
+            }
         }
-        guard busy.isEmpty, s.view.following == nil, s.view.socket?.state != .stopped, Date().timeIntervalSince(lastSync) >= 60 else { return }
-        await run("Syncing…", .sync)
+        if let every { await run("", .follow(everyHeights: every)) }
     }
 
     /// Leaving the foreground: a socket does not live in the background, so following stops, to start again on return.
     func enteredBackground() async {
+        backgroundedAt = Date()
         guard let s = state, s.view.following != nil, let socket = s.view.socket else { return }
         resumeFollowing = socket.everyHeights
         if let next = try? await model.handle(.unfollow) { take(next) }
@@ -514,8 +547,9 @@ final class AppModel: ObservableObject {
 
     var view: WalletView? { state?.view }
 
-    /// The last sync proper that passed: a read of where coins were spent is a report too, and not a sync.
-    var lastSyncReport: SyncReport? { state?.reports.last { !isSpendRead($0) && $0.error == nil } }
+    /// The last sync proper that passed: a read of where coins were spent, the tail reads and a step are reports too,
+    /// and not syncs.
+    var lastSyncReport: SyncReport? { state?.reports.last { isSyncProper($0) && $0.error == nil } }
 
     var running: Bool { !busy.isEmpty }
 

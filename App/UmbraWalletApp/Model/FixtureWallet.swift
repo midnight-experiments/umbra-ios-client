@@ -195,6 +195,9 @@ final class FixtureWallet: OpenWallet {
         return r
     }
 
+    /// Nothing is read: the fixture sends no request.
+    func readTails() async {}
+
     func readSpends() async -> SyncReport {
         let r = report
         reports.append(r)

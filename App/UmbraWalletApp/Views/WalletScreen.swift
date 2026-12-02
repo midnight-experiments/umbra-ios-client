@@ -257,37 +257,44 @@ struct WelcomeSections: View {
     }
 }
 
-/// The banner of coins the wallet knows of and has not fetched: their records come with the next sync's PIR call.
+/// The banner of incoming coins: the scan of a height's entries (a topic's message, or the files' tails) found an output
+/// of this wallet's, or a sync left one unread. Its record, the amount with it, comes only with a sync's PIR call, which
+/// runs when the user asks (this banner's Sync now among the ways): the scan finding something never starts one, so the
+/// server cannot tell from a call's timing that a block held something of the wallet's. With the setting for a sync every
+/// N heights on, it says when the next one runs.
 struct PendingBanner: View {
     @EnvironmentObject var model: AppModel
     let coins: Int
     let dust: Int
-    /// While following with a sync every N heights: in how many heights the next fetch is due.
+    /// With the setting for a sync every N heights on, while following: in how many heights the next sync runs.
     let left: Int?
 
-    /// Nil when there is nothing to announce: no coin waits, or the wallet follows with a sync at every height (the next
-    /// block fetches them).
+    /// Nil when no coin is incoming.
     init?(coins: Int, dust: Int, socket: SocketView?) {
         if coins + dust == 0 { return nil }
-        let following = socket.map { $0.state != .stopped } ?? false
-        if following, let socket, socket.everyHeights <= 1 { return nil }
         self.coins = coins
         self.dust = dust
-        left = following ? socket.map { Swift.max(0, $0.everyHeights - $0.sinceSync) } : nil
+        if let socket, socket.state != .stopped, socket.everyHeights > 0 {
+            left = Swift.max(0, socket.everyHeights - socket.sinceSync)
+        } else {
+            left = nil
+        }
     }
 
     private var when: String {
         guard let left else { return "" }
-        return left <= 1 ? ", at the next block" : ", in \(plural(left, "block"))"
+        return left <= 1 ? "; the next sync runs at the next block" : "; the next sync runs in \(plural(left, "block"))"
     }
 
     var body: some View {
         Section {
             VStack(alignment: .leading, spacing: 8) {
-                let what = [coins > 0 ? plural(coins, "new coin") : "", dust > 0 ? plural(dust, "new Dust coin") : ""].filter { !$0.isEmpty }
+                let what = [coins > 0 ? plural(coins, "incoming coin") : "", dust > 0 ? plural(dust, "incoming Dust coin") : ""].filter { !$0.isEmpty }
                     .joined(separator: " and ")
-                Text("\(what) not fetched yet").font(.headline)
-                Text("Seen on the chain; \(coins + dust == 1 ? "its amount arrives" : "their amounts arrive") with the next fetch\(when).").font(.footnote)
+                Text(what).font(.headline)
+                    .accessibilityIdentifier("pending-what")
+                Text("Seen on the chain by this device's scan; a sync confirms \(coins + dust == 1 ? "it and reads its amount" : "them and reads their amounts")\(when).")
+                    .font(.footnote)
                     .accessibilityIdentifier("pending-when")
                 Button(model.running ? "Syncing…" : "Sync now") { Task { await model.sync() } }
                     .buttonStyle(.borderedProminent).tint(.white).foregroundStyle(Brand.blue)

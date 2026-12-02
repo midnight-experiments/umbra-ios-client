@@ -86,7 +86,8 @@ struct AppConfig: Codable, Equatable {
     var scanner: String
     var persist: Bool
     var follow: Bool
-    /// A sync every this many heights while following; 0 or 1 is every height.
+    /// While following, a sync every this many heights, whatever they brought; 0, the default: none (a sync runs when
+    /// the user asks). A configuration saved before this meaning (0 or 1: every height) reads 0 as none.
     var every: Int
     /// The proof server a transfer would be proved at, and the node it would be submitted to.
     var prover: String

@@ -16,7 +16,7 @@ The iOS shell of the IPIR+SP client: a Swift package over the static libraries a
 | `Sources/umbra-sync/` | the macOS command line: one sync of a wallet, its reading written as the web wallet's `scripts/headless-sync.ts` writes it |
 | `Tests/UmbraWalletTests/` | the web wallet's tests ported case for case (`shielded`, `padding`, `pir`, `dust`), the vectors that need the ledger's functions (Dust first coins, commitment and generation paths, the walk and the check of the chains), the requests, the tail reads and the `ETag` check, the incremental path and its delay, the stores and the journal a failed sync rolls back; the following of new heights (`FollowTests`; `TopicTests`, the web wallet's own test of its follower ported, against a stand-in module) and against a real server (`FollowLiveTests`) |
 | `scripts/stand-in-server.mjs`, `compare-web-wallet.*`, `dust-value-at.mts`, `failure-cases.sh` | the tools that compare `umbra-sync` with the web wallet against a real server, and its failure cases; the stand-in pins every file at one height with that height's `ETag` (`--pin`), relays the topics' WebSocket, with made-up frames between the server's (`--topics --made-up-frames`), and has control routes a running test calls to mark its log, hold a request, close a module's requests, cut the WebSocket or turn the made-up frames off (`--control`) |
-| `Sources/UmbraWallet/Send/` | a transfer, ported from the web wallet's `src/send/` and `src/wallet.ts`: the coins and their paths, the Dust coin that pays and its paths, the Rust library's `draftTransfer` (see "Sending" below); the node's client; the root against the node, the node's verdict and the submission, with a time for a node that does not answer (`Sending.swift`); the transfers sent, their marks on the coins and their settling after a sync (`SentTransfer.swift`) |
+| `Sources/UmbraWallet/Send/` | a transfer, ported from the web wallet's `src/send/` and `src/wallet.ts`: the coins and their paths, the Dust coin that pays and its paths, the Rust library's `draftTransfer` (see "Sending" below); the node's client; the root against the node, the node's verdict and the submission, with a time for a node that does not answer (`Sending.swift`); the transfers sent, their marks on the coins and their settling after a sync (`SentTransfer.swift`); the Send form's fixed address book and the entries a wallet is offered (`AddressBook.swift`) |
 | `scripts/transfer-web-wallet.mts`, `compare-transfer.*`, `draft-web-wallet.mts`, `prove-transfer.mts` | the web wallet's answers for a synthetic chain of made-up keys (`TransferTests`' fixture); a wallet's transfers drafted by `umbra-sync --draft` and by the web wallet's own code, compared; the made-up wallet's transfers proved by a local proof server and judged by a native ledger verifier |
 | `scripts/stand-in-node.mjs`, `node-web-wallet.mts`, `compare-node.sh` | a stand-in Midnight node on `127.0.0.1` (JSON-RPC over a WebSocket; it takes nothing further; a made-up chain's root, the transactions it is sent kept for a verifier, and ways to refuse, expire a root or not answer, for the Send sheet's UI tests); the web wallet's node client on a recorded metadata (`NodeTests`' fixture) and against the stand-in; the two clients compared over real sockets |
 | `App/project.yml` | the iOS app "UmbraDB PIR Wallet" and its UI tests, generated with XcodeGen into `App/UmbraWalletApp.xcodeproj` (not committed) |
@@ -493,6 +493,15 @@ here (kept over launches), or "not measured on this device yet"; when the provin
 downloads it from Config's source; Send now needs the material and a node. While a transfer runs the sheet cannot be
 closed, so a second one cannot start.
 
+**The address book** (`Sources/UmbraWallet/Send/AddressBook.swift`): beside the field "To (a shielded address)" a button
+opens a fixed list of named addresses that comes with the app (Wallet Alice, Wallet Bob and Wallet Charlie, Preprod;
+each address one constant of `AddressBook`; Alice's and Charlie's are the same address as given); a choice puts the
+whole address in the field. A wallet is offered the entries of its own network whose address is not its own
+(`addressBookEntries`); with none left the button is not shown. Nothing is added, changed or removed in the app.
+Tested on 2026-12-02: `AddressBookTests` 6 of 6 on the Mac; `testAddressBook` on "iPhone Air" at the default and at a
+large accessibility text size (the fixture wallet on Preprod offered the three entries; the transfer fixture, of
+network `local-test`, no button).
+
 **After a transfer** (`Sources/UmbraWallet/Send/SentTransfer.swift`, the web wallet's `SentTransfer` and
 `#settleSent`): the record (recipient, token, amount, fee, the transaction's hash, the node's verdict, the blocks that took
 it, the coins spent and the change, the reason of a failure) is kept with the wallet's data (`transfers.json` under its
@@ -511,6 +520,7 @@ genesis and root; it keeps what it is sent, and sends nothing anywhere). A real 
 
 ```sh
 swift test --filter SentTransferTests      # the records, the marks, settling, Full Sync's drop, the expired verdicts
+swift test --filter AddressBookTests       # the address book: its entries, the own address and other networks left out
 SIMULATOR=<UDID> MATERIAL=<folder of the 12 files> SEND=1 OUT=<folder> scripts/ui-test.sh tests
 ```
 
@@ -706,7 +716,7 @@ text that is not JSON, a topic of no wallet's module, a type the wallet does not
 appends a byte to a wallet's files, though the gap and the unreadable frame put the files out of step, so the wallet
 puts them in step by an update that reads every file as of one height; its control routes let a test mark its log,
 hold a request, close a module's requests (by a path's start, or a regular expression over it), count the requests
-received, cut the WebSocket or turn the made-up frames off while the test runs), and runs forty-five tests: with
+received, cut the WebSocket or turn the made-up frames off while the test runs), and runs forty-six tests: with
 `MATERIAL` (a folder holding the proving material) it starts a second stand-in, `scripts/stand-in-material.mjs`, the
 prover's tests download from (without it they are skipped), with `MATERIAL_PUBLIC=1` the one that downloads from
 Midnight's data provider runs too, and with `SEND=1` a stand-in node, `scripts/stand-in-node.mjs`, for the sending
@@ -724,6 +734,7 @@ public servers or tests them: a test that opens a live wallet first types the st
 | `testReceiveAndSendInTheTabBar` | the tab bar: Wallet, Details and Config with no wallet open; with the fixture wallet, Wallet, Receive, Send, Details and Config; each sheet opened on the first tap from each of the three screens, twice in a row, and after it closes the same screen shown and selected, Receive and Send never selected; Logout takes the two entries away |
 | `testTokenRows` | the fixture wallet: a token's balance and counts, its coins, a coin's position, path and spend height, the Dust chains |
 | `testSendForm` | the fixture wallet, its sync held 8 s: opening Send starts a sync, said on the sheet, and Review pressed during it waits and then checks the form; each refusal of the form in the web wallet's words (no address, not an address, another kind of address, the wallet's own, a bad amount, more than can be sent, a coin waiting for a sync), Max, the review's coins and change, Send now disabled while the proving material is missing, and the review saying so |
+| `testAddressBook` | the fixture wallet (Preprod): the address book's button beside the address, labelled; its list, the three entries in order, each its name and its address shortened; a choice replacing what the field held with the whole address, a second choice replacing the first, Close leaving it; the review reached with Wallet Bob's address and with Wallet Charlie's; the transfer fixture (network `local-test`, no entry of it): no button. With `TEXT_SIZE` the app runs at that text size |
 | `testSendAccepted` | with `SEND` and `MATERIAL`, the transfer fixture: the review's estimate ("not measured on this device yet") and the material missing, downloaded from the review; Send now: build, the root against the node, prove (5 proofs), the node's verdict and submit, each seen running and done; "Accepted: finalized in block 1,001" and the hash; the coins spent "sent, not seen yet"; the record in Details' Transfers sent; the fixture's sync: the coins spent, the change a new coin; the record and the coins over a new launch; none after Full Sync, nor after Logout. The transaction the stand-in received is kept for a verifier outside the app |
 | `testSendRefused` | the node takes the transaction, then reports it invalid: refused, no coin marked, the record refused with the reason; then refused by the node's verdict: nothing submitted, no record |
 | `testSendNodeDoesNotAnswer` | a node that answers nothing (the root's step fails after 5 s), a port where nothing listens (unreachable), a node that never answers the submission (no coin marked; the record "no answer") |
@@ -780,7 +791,8 @@ and 36 again after Config's buttons changed (task 7.0.10); 09 to 12, 37 and 38 a
 folded (task 7.0.11); 08 again, and 39 to 42 by the status's UI tests (39 and 40 the fixture wallet's, 41 and 42
 the public test phrase's through the stand-in), after the status's popover became a list (task 7.0.12); 43 by a UI
 test after the two sync reports were saved (task 7.0.13); 44 to 49 by the sending UI tests on "iPhone Air" (the transfer
-fixture's made-up chain and the stand-in node; project 00068, phase 5); 34
+fixture's made-up chain and the stand-in node; project 00068, phase 5); 52 and 53 by `testAddressBook` on "iPhone Air"
+on 2026-12-02 (the fixture wallet; project 00068, task 5.4); 34
 and 35 are the public test phrase's first sync through the stand-in server, held and failed by UI tests (task 7.0.8).
 The others are by hand, Release build: wallet A of the plan's tests (its addresses, coins and balances are public chain
 data) against the local Preprod server; the new wallet's words are those of a wallet made for the screenshot and thrown
@@ -825,6 +837,8 @@ them.
 | Send's review on the transfer fixture: the coins and the change, the 5 proofs it takes on this device (not measured here yet), the proving material missing and its download | Send now under way: Build and the root against the node done, Prove running, Cancel | Accepted, finalized in block 1,001 (the stand-in node), each step with its time, the transaction's hash |
 | <img src="docs/app/47-wallet-sent-not-seen.png" width="230" alt="The Wallet screen: the two coins spent shown sent, not seen yet"> | <img src="docs/app/48-details-transfers-sent.png" width="230" alt="Details: Transfers sent, the record finalized at height 1,001"> | <img src="docs/app/49-send-cancelling.png" width="230" alt="Cancel during the proofs: the proof cannot be stopped, it is still ending"> |
 | The Wallet screen after it: the two coins spent "sent, not seen yet" until a sync sees them spent | Details' Transfers sent: the token and amount, the recipient, the fee, the height, the coins and the change, the hash | Cancel during the proofs: a proof cannot be stopped, so it is still ending; its result is discarded and nothing is submitted |
+| <img src="docs/app/52-send-address-book.png" width="230" alt="Send: the address book's button beside the field To"> | <img src="docs/app/53-send-address-book-list.png" width="230" alt="The address book: Wallet Alice, Wallet Bob and Wallet Charlie, each with its address shortened"> |  |
+| Send: the address book's button beside the field "To (a shielded address)" | The address book: each entry's name and its address shortened; a choice puts the whole address in the field |  |
 
 ### What was measured
 

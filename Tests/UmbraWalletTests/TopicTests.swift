@@ -269,6 +269,33 @@ final class TopicTests: XCTestCase {
         XCTAssertEqual(wallet.lastUpdate?.requests.filter { $0.status == 409 }.count, lines.filter { $0.hasSuffix(" 409") }.count, "each refusal counted")
     }
 
+    /// A missed height that no server reached (a frame 1,000 heights ahead, as the stand-in server's made-up frames send):
+    /// the first read as of it is refused `409` with the server's committed height below it, and the update takes that
+    /// height at once, not waiting; a later update's target is the server's height, not the frame's, which raised
+    /// `heightSeen`.
+    func testAMissedHeightAheadOfTheServerTakesTheServersHeight() async throws {
+        let module = try StandInShielded(height: 5)
+        let wallet = try self.wallet(module, at: 3)
+        wallet.see(1005)
+        let started = Date()
+        let outcome = await wallet.update(readFiles: true, height: 1005)
+        XCTAssertLessThan(Date().timeIntervalSince(started), 5, "no wait for a height the server did not commit")
+        XCTAssertNil(wallet.lastUpdate?.error)
+        XCTAssertFalse(outcome.privateRead)
+        XCTAssertEqual(wallet.shielded.state.filesHeight, 5)
+        XCTAssertEqual(wallet.filesAt.shielded, 5)
+        let lines = module.lines()
+        XCTAssertTrue(lines.contains { $0.hasPrefix("mod-shielded/1005/file/") && $0.hasSuffix(" 409") }, lines.joined(separator: "\n"))
+        XCTAssertEqual(lines.filter { $0.hasSuffix(" 206") }.sorted(), ["mod-shielded/5/file/commitments bytes=252- 206", "mod-shielded/5/file/nullifiers bytes=42- 206"])
+        XCTAssertFalse(lines.contains(Self.probe), "the refusal's own X-Umbra-Height: no request for the server's height")
+        module.height = 6
+        let before = module.count
+        await wallet.update(readFiles: true)
+        XCTAssertNil(wallet.lastUpdate?.error)
+        XCTAssertEqual(wallet.shielded.state.filesHeight, 6, "the server's height, not the frame's 1005")
+        XCTAssertFalse(module.lines(from: before).contains { $0.contains("/1005/") })
+    }
+
     /// A target height that left the server's window (`410 height-gone`): the update moves to the latest height the
     /// refusal names and reads every file as of it.
     func testATargetGoneMovesEveryFileToTheLatestHeight() async throws {

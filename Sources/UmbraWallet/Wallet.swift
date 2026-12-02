@@ -205,9 +205,9 @@ public final class Wallet {
     /// Whether an earlier session left a synced state.
     public var synced: Bool { shielded.state.manifest != nil }
 
-    private func context(_ module: SyncModule, _ meter: Meter, _ log: LogLines) -> SyncContext {
+    private func context(_ module: SyncModule, _ meter: Meter, _ log: LogLines, waitsBeyondCommitted: Bool = true) -> SyncContext {
         SyncContext(client: ModuleClient(base: server, module: module, transport: transport, meter: meter, heightAheadWait: options.heightAheadSeconds,
-                                         onWait: { log.add($0) }),
+                                         waitsBeyondCommitted: waitsBeyondCommitted, onWait: { log.add($0) }),
                     meter: meter, keys: keys, options: options, scanner: scanner, now: monotonicMilliseconds, log: { log.add($0) })
     }
 
@@ -301,12 +301,13 @@ public final class Wallet {
     }
 
     /// The target height T of a sync or an update that no topic message gave one: the server's height now (the
-    /// `X-Umbra-Height` of a first answer, `ModuleClient.serverHeight`), never below a height the wallet saw or holds
-    /// its files at (a server behind that is answered `409 height-ahead` and waited for).
+    /// `X-Umbra-Height` of a first answer, `ModuleClient.serverHeight`), never below a height the wallet holds its files
+    /// at (a server behind that is answered `409 height-ahead` and waited for). Not the heights the topic's frames named
+    /// (`heightSeen`): a frame may name a height no server reached.
     private func targetHeight(_ meter: Meter) async throws -> Int {
         try await meter.phase("height") { note in
             let served = try await ModuleClient(base: server, module: .shielded, transport: transport, meter: meter).serverHeight("commitments")
-            let target = Swift.max(served, heightSeen ?? 0, shielded.filesHeight ?? 0, dust?.filesHeight ?? 0)
+            let target = Swift.max(served, shielded.filesHeight ?? 0, dust?.filesHeight ?? 0)
             note("the server at \(served): every file is read as of height \(target)")
             return target
         }
@@ -335,6 +336,9 @@ public final class Wallet {
         var mismatched: Set<Half> = []
         var tails = readFiles
         var moves = 0
+        // A missed message's height is not waited for beyond the server's committed height: a frame may name a height no
+        // server reached, or one of another server behind the same address. The server's own height is then taken.
+        var waits = !(readFiles && given != nil)
         // The entries each half scanned and the candidates it found in the run, its passes added up: its summary's.
         var scanned = (shielded: 0, dust: 0)
         var found = (shielded: 0, dust: 0)
@@ -353,7 +357,14 @@ public final class Wallet {
             moves += 1
             let latest = gone.values.compactMap(\.latest).max() ?? 0
             do {
-                target = Swift.max(target + 1, latest > 0 ? latest : try await targetHeight(meter))
+                if let ahead = gone.values.first(where: \.ahead), let served = ahead.latest {
+                    // T was a message's, above the server's committed height: the server's own, the files never moved
+                    // back below their height.
+                    target = Swift.max(served, shielded.filesHeight ?? 0, dust?.filesHeight ?? 0)
+                    waits = true
+                } else {
+                    target = Swift.max(target + 1, latest > 0 ? latest : try await targetHeight(meter))
+                }
             } catch {
                 for half in gone.keys { fail(half, error) }
                 return false
@@ -365,7 +376,7 @@ public final class Wallet {
         while !alive.isEmpty {
             // (1) and (2): every file's missing bytes as of T, the scans, the spends and changes they show.
             let how = UpdateHow(target: target, tails: tails, privateRead: false, readsChain: !sync)
-            let (s, d) = await pass(meter, log, shielded: alive.contains(.shielded), dust: alive.contains(.dust), how: how)
+            let (s, d) = await pass(meter, log, shielded: alive.contains(.shielded), dust: alive.contains(.dust), how: how, waitsBeyondCommitted: waits)
             var gone: [Half: TargetGone] = [:]
             switch s {
             case let .passed(r)?:
@@ -450,13 +461,13 @@ public final class Wallet {
     /// One pass of both halves at once on `meter` (`UpdateHow`): what each did. A half that failed, or whose target
     /// height is gone, goes back to what it held before the pass, in memory and in storage (`SyncJournal`); the other's
     /// result stands. Both failing: storage goes back whole.
-    private func pass(_ meter: Meter, _ log: LogLines, shielded runShielded: Bool, dust runDust: Bool, how: UpdateHow)
+    private func pass(_ meter: Meter, _ log: LogLines, shielded runShielded: Bool, dust runDust: Bool, how: UpdateHow, waitsBeyondCommitted: Bool = true)
         async -> (HalfResult<ModuleUpdate<ShieldedSummary>>?, HalfResult<ModuleUpdate<DustSummary>>?) {
         let shieldedBefore = shielded.snapshot()
         let dustBefore = dust?.snapshot()
         let recordBefore = stateFile.record
-        let shieldedContext = context(.shielded, meter, log)
-        let dustContext = context(.dust, meter, log)
+        let shieldedContext = context(.shielded, meter, log, waitsBeyondCommitted: waitsBeyondCommitted)
+        let dustContext = context(.dust, meter, log, waitsBeyondCommitted: waitsBeyondCommitted)
         let dustHalf = runDust ? dust : nil
         journal.begin()
         async let shieldedRun: Result<ModuleUpdate<ShieldedSummary>, Error>? = runShielded ? outcome { try await updateShielded(shieldedContext, self.shielded, how) } : nil

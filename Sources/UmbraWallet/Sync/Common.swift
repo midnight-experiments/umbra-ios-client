@@ -69,9 +69,11 @@ public struct UpdateHow: Sendable {
 /// again at a newer T for both modules, every file read as of it.
 public struct TargetGone: Error, CustomStringConvertible, Sendable {
     public let target: Int
-    /// The latest height the refusal named, when it named one.
+    /// The latest height the refusal named, when it named one: for `ahead`, the server's committed height.
     public let latest: Int?
     public let message: String
+    /// T was above the server's committed height (`TargetAhead`): the update takes the server's height instead.
+    public var ahead = false
     public var description: String { message }
 }
 
@@ -79,6 +81,9 @@ public struct TargetGone: Error, CustomStringConvertible, Sendable {
 /// era (`height-gone`, `file-changed`), or a file's bytes of T that changed between two answers (`412`).
 public func targetGone(_ error: Error, target: Int) -> TargetGone? {
     if let gone = error as? TargetGone { return gone }
+    if let ahead = error as? TargetAhead {
+        return TargetGone(target: target, latest: ahead.served, message: ahead.description, ahead: true)
+    }
     if let moved = error as? MovedOn {
         return TargetGone(target: target, latest: nil, message: "\(moved.file): its bytes of height \(target) changed between two answers")
     }

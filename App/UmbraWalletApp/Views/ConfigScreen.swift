@@ -187,7 +187,7 @@ struct ConfigScreen: View {
                 }
                 .accessibilityIdentifier("delay-stepper")
                 Text("When an update finds something of this wallet's in the new bytes (a coin, a Dust chain that moved), it shows as incoming, "
-                     + "and the wallet reads it privately (the manifest of the files' height, the masks that changed, the calls) after this many blocks; 0, the default, "
+                     + "and the wallet reads it privately (the manifest, the masks that changed, the calls) after this many blocks; 0, the default, "
                      + "reads it at once. With nothing found an update sends no call. Incremental Sync reads everything at once. The WebSocket closes "
                      + "when the app leaves the foreground; after a minute away the wallet updates on return.")
                     .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)

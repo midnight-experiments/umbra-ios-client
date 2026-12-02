@@ -111,7 +111,7 @@ Measured on 2026-12-02 (UTC) against a local Preprod server of UmbraDB `96998ed9
 |---|---|---|---|---|
 | First sync, wallet A (`SyncLiveTests`) | 25 | 5 | 2.49 MB | 5.71 MB |
 | Second sync, wallet A, a few seconds later | 17 | 5 | 341.7 kB | 99.7 kB |
-| First and second sync, the web wallet's (its README, same server build) | 25; 17 to 18 | 5 | | |
+| First and second sync, the web wallet's at the same height (`compare-web-wallet.sh`) | 25; 17 | 5 | 2.49 MB | 5.71 MB |
 | An update that finds nothing, the WebSocket down (each 10 s) | 9 | 0 | 0 | the files' new bytes |
 | An update at a missed height, finding nothing | 8 | 0 | 0 | the files' new bytes |
 | In step with the WebSocket, a minute of heights | 0 | 0 | 0 | 0 |
@@ -120,8 +120,11 @@ A first sync: the server's height, the 7 files as of it, the 2 manifests of that
 `generation-paths`, the 5 calls, the ledger parameters. A second sync: the height, every file's tail (a `416` when it
 did not grow; the chunk of `spends` still filling, `spends-chunks`), the 2 manifests, the masks that changed, the 5
 calls, the parameters. Every request but the server's height and the parameters names T; none reads the latest
-manifest. Both test wallets' readings (every coin field, the balances, the Dust chains) are those before the change:
-wallet A 28 coins (19 spent), wallet B 16 coins (none spent), Dust 50,000 in 2 chains each. Not measured: a phone, and a
+manifest. Both test wallets' readings (every coin field, the balances, the Dust chains and their value at two times)
+equal the web wallet's at the same height (`compare-web-wallet.sh`, the web wallet at `24d3685`), and those before the
+change: wallet A 28 coins (19 spent), wallet B 16 coins (none spent), Dust 50,000 in 2 chains each. The requests are
+the web wallet's but one: `generation-paths` as of T carries the manifest's `etag` in `If-Match` here (the
+specification's FR-011), none there; the phases are named apart (the web wallet's `· check` phases). Not measured: a phone, and a
 wallet with a Night spent or a chain that moved between two syncs (neither test wallet has one).
 
 ### Updates between syncs, and following new heights

@@ -61,7 +61,7 @@ final class UmbraWalletAppUITests: XCTestCase {
     }
 
     /// Restore's field for the words in either state: a secure text field while they are hidden (at each opening of the
-    /// screen; its value is dots), the text view while the eye (`words-eye`) shows them.
+    /// screen; its value is dots), the text editor while the eye (`words-eye`) shows them.
     func wordsField(_ app: XCUIApplication) -> XCUIElement {
         el(app, "mnemonic-field")
     }

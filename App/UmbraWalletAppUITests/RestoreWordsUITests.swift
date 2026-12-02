@@ -1,33 +1,57 @@
-// Restore's field for the words (plan 00067, task 7.0.14), as a UI test on the simulator: the words hidden at each
-// opening of the screen (a secure text field, its value dots), the eye showing them and hiding them again with what was
-// typed kept, Back emptying the field, a paste while hidden staying hidden and being the pasted text once shown, OK from
-// the hidden state opening the wallet with no alert, sheet or password offer after it, and the eye and the buttons under
-// the field in the same place in both states, at the default and the largest accessibility text size.
+// Restore's field for the words (plan 00067, tasks 7.0.14 and 7.0.21), as a UI test on the simulator: the words hidden
+// at each opening of the screen (a secure text field, its value dots) in a box one line high, empty or holding the
+// phrase; the eye showing them in a field that starts one line high, grows a line at a time with the words typed, stops
+// at its cap (120 points at the default text size, scaled as the text is) and scrolls; the eye hiding them again
+// with what was typed kept; Back emptying the field, the box one line again; a paste while hidden staying hidden and
+// being the pasted text once shown; a paste while shown; OK from the hidden state opening the wallet with no alert,
+// sheet or password offer after it. At every step the eye at the box's top trailing corner with the same frame and
+// clear of the field, and OK, Back and Paste directly under the box, moving with it; at the default, a large and the
+// largest accessibility text size.
 //
 // The wallet is the fixture's (`-UmbraUITestFixture`: it sends no request), opened with the BIP-39 test phrase of zero
-// entropy (public), the one phrase typed or pasted here; at the largest size no wallet is opened. What the test reads is
+// entropy (public), the one phrase typed or pasted here; at the large sizes no wallet is opened. What the test reads is
 // written to `CHECKS/words.txt`, the screenshots to `SHOTS`.
 
 import UIKit
 import XCTest
 
 extension UmbraWalletAppUITests {
-    /// The eye at the field's trailing edge.
+    /// The box's height at the default text size once the shown field holds more lines than it shows.
+    static let wordsCap: CGFloat = 120
+
+    /// The eye at the box's top trailing corner.
     func wordsEye(_ app: XCUIApplication) -> XCUIElement {
         app.buttons["words-eye"]
     }
 
-    /// Whether the words are hidden: the secure text field there and the text view not, or the other way round.
+    /// The box around the field (its border): as high as the field.
+    func wordsBox(_ app: XCUIApplication) -> XCUIElement {
+        el(app, "words-box")
+    }
+
+    /// The field while the words are shown: the element with the field's identifier that is not a secure text field.
+    func shownWordsField(_ app: XCUIApplication) -> XCUIElement {
+        let notSecure = NSPredicate(format: "identifier == 'mnemonic-field' AND elementType != %lu",
+                                    XCUIElement.ElementType.secureTextField.rawValue)
+        return app.descendants(matching: .any).matching(notSecure).firstMatch
+    }
+
+    /// Paste, under its identifier or its label.
+    func pasteWords(_ app: XCUIApplication) -> XCUIElement {
+        app.buttons["paste-words"].exists ? app.buttons["paste-words"] : app.buttons["Paste"]
+    }
+
+    /// Whether the words are hidden: the secure text field there and the shown field not, or the other way round.
     func wordsHidden(_ app: XCUIApplication, file: StaticString = #filePath, line: UInt = #line) -> Bool {
         let hidden = app.secureTextFields["mnemonic-field"].exists
-        XCTAssertNotEqual(hidden, app.textViews["mnemonic-field"].exists, "one field at a time", file: file, line: line)
+        XCTAssertNotEqual(hidden, shownWordsField(app).exists, "one field at a time", file: file, line: line)
         return hidden
     }
 
     /// Taps the eye and checks the state it leaves, and the eye's label for the next tap.
     func tapEye(_ app: XCUIApplication, expectHidden: Bool, file: StaticString = #filePath, line: UInt = #line) {
         wordsEye(app).tap()
-        let field = expectHidden ? app.secureTextFields["mnemonic-field"] : app.textViews["mnemonic-field"]
+        let field = expectHidden ? app.secureTextFields["mnemonic-field"] : shownWordsField(app)
         XCTAssertTrue(field.waitForExistence(timeout: 5), expectHidden ? "hidden" : "shown", file: file, line: line)
         XCTAssertEqual(wordsHidden(app, file: file, line: line), expectHidden, file: file, line: line)
         XCTAssertEqual(wordsEye(app).label, expectHidden ? "Show the words" : "Hide the words", file: file, line: line)
@@ -39,12 +63,6 @@ extension UmbraWalletAppUITests {
         XCTAssertFalse(value.isEmpty, "the hidden field holds something", file: file, line: line)
         XCTAssertFalse(value.contains("abandon") || value.contains("art"), "no word in the hidden field's value", file: file, line: line)
         return value
-    }
-
-    /// The frames of what must not move when the eye is tapped: the eye, OK, Back and Paste.
-    func restoreFrames(_ app: XCUIApplication) -> [String: CGRect] {
-        let paste = app.buttons["paste-words"].exists ? app.buttons["paste-words"] : app.buttons["Paste"]
-        return ["eye": wordsEye(app).frame, "ok": app.buttons["open-wallet"].frame, "back": app.buttons["back"].frame, "paste": paste.frame]
     }
 
     /// Anything on the screen that offers to save, fill or suggest a password: an alert or sheet of the app or of the
@@ -61,6 +79,80 @@ extension UmbraWalletAppUITests {
         return found
     }
 
+    /// Launches the app with no wallet at a text size and opens Restore wallet.
+    func openRestore(size: String) -> XCUIApplication {
+        let app = XCUIApplication()
+        app.launchArguments = ["-UmbraUITestReset", "-UIPreferredContentSizeCategoryName", size]
+        app.launch()
+        XCTAssertTrue(app.buttons["restore-wallet"].waitForExistence(timeout: 20))
+        app.buttons["restore-wallet"].tap()
+        XCTAssertTrue(wordsField(app).waitForExistence(timeout: 5))
+        return app
+    }
+
+    /// An element's frame once it has stopped moving (a row of the list follows the box's height).
+    func settledFrame(_ element: XCUIElement) -> CGRect {
+        var last = element.frame
+        for _ in 0..<12 {
+            Thread.sleep(forTimeInterval: 0.25)
+            let now = element.frame
+            if now == last { return now }
+            last = now
+        }
+        return last
+    }
+
+    /// Whether two frames share more than a sliver.
+    func overlap(_ a: CGRect, _ b: CGRect) -> Bool {
+        let i = a.intersection(b)
+        return !i.isNull && i.width > 0.5 && i.height > 0.5
+    }
+
+    /// The first step's layout at one text size, which every later step is held to: the eye's size, and how far under
+    /// the box OK, Back and Paste each are.
+    struct RestoreLayout {
+        var eye: CGSize
+        var under: [String: CGFloat]
+    }
+
+    /// Reads the box, the field, the eye and the buttons once the box has stopped moving, and checks: the eye at the
+    /// box's top trailing corner, its size the first step's; the field inside the box and ending before the eye starts
+    /// (no word under it); OK, Back and Paste under the box, each as far under it as at the first step, none of them
+    /// over the eye, the row's tallest directly under it (a shorter button sits at the row's middle). Writes what it
+    /// read and returns the box's height.
+    @discardableResult
+    func checkRestoreLayout(_ app: XCUIApplication, _ step: String, _ reference: inout RestoreLayout?,
+                            file: StaticString = #filePath, line: UInt = #line) -> CGFloat {
+        let box = settledFrame(wordsBox(app))
+        let field = wordsField(app).frame
+        let eye = wordsEye(app).frame
+        let buttons = ["ok": app.buttons["open-wallet"].frame, "back": app.buttons["back"].frame, "paste": pasteWords(app).frame]
+        XCTAssertEqual(eye.minY, box.minY, accuracy: 0.5, "\(step): the eye at the box's top", file: file, line: line)
+        XCTAssertEqual(eye.maxX, box.maxX, accuracy: 0.5, "\(step): the eye at the box's trailing edge", file: file, line: line)
+        XCTAssertTrue(field.minX >= box.minX - 0.5 && field.minY >= box.minY - 0.5 && field.maxY <= box.maxY + 0.5,
+                      "\(step): the field \(field) inside the box \(box)", file: file, line: line)
+        XCTAssertLessThanOrEqual(field.maxX, eye.minX + 0.5, "\(step): the field ends before the eye starts", file: file, line: line)
+        var under: [String: CGFloat] = [:]
+        for (name, frame) in buttons {
+            under[name] = frame.minY - box.maxY
+            XCTAssertGreaterThanOrEqual(frame.minY, box.maxY - 0.5, "\(step): \(name) under the box", file: file, line: line)
+            XCTAssertFalse(overlap(frame, eye), "\(step): \(name) clear of the eye", file: file, line: line)
+        }
+        XCTAssertLessThanOrEqual(under.values.min() ?? .infinity, 30, "\(step): the buttons directly under the box", file: file, line: line)
+        if let r = reference {
+            XCTAssertEqual(eye.width, r.eye.width, accuracy: 0.5, "\(step): the eye's frame unchanged", file: file, line: line)
+            XCTAssertEqual(eye.height, r.eye.height, accuracy: 0.5, "\(step): the eye's frame unchanged", file: file, line: line)
+            for (name, gap) in under {
+                XCTAssertEqual(gap, r.under[name] ?? .nan, accuracy: 0.5, "\(step): \(name) moved with the box", file: file, line: line)
+            }
+        } else {
+            reference = RestoreLayout(eye: eye.size, under: under)
+        }
+        let gaps = under.sorted { $0.key < $1.key }.map { "\($0.key) \($0.value)" }.joined(separator: ", ")
+        record("words.txt", "\(step)\tbox \(box.height) high \(box); eye \(eye); field \(field); under the box: \(gaps)")
+        return box.height
+    }
+
     func testRestoreWordsHidden() throws {
         let app = XCUIApplication()
         app.launchArguments = ["-UmbraUITestReset", "-UmbraUITestFixture"]
@@ -68,35 +160,41 @@ extension UmbraWalletAppUITests {
         XCTAssertTrue(el(app, "token-twUSDC").waitForExistence(timeout: 20))
         logout(app)
 
-        // Hidden at the opening of the screen; the phrase typed shows as dots.
+        // Hidden at the opening of the screen, the box one line high; the phrase typed shows as dots, the box still one
+        // line high.
         app.buttons["restore-wallet"].tap()
         let field = wordsField(app)
         XCTAssertTrue(field.waitForExistence(timeout: 5))
         XCTAssertTrue(wordsHidden(app), "hidden at the opening")
         XCTAssertEqual(wordsEye(app).label, "Show the words")
+        var layout: RestoreLayout?
+        let oneLine = checkRestoreLayout(app, "hidden, empty", &layout)
         field.tap()
         field.typeText(Self.publicPhrase)
         let dots = checkDots(app)
         record("words.txt", "typed while hidden\t\(dots.count) characters of dots for \(Self.publicPhrase.count) typed; keyboard \(app.keyboards.count > 0 ? "up" : "down")")
         XCTAssertEqual(passwordOffers(app), [], "no password offer while the hidden field is being typed in")
-        let hiddenFrames = restoreFrames(app)
-        record("words.txt", "frames hidden\t\(hiddenFrames.sorted { $0.key < $1.key }.map { "\($0.key) \($0.value)" }.joined(separator: "; "))")
+        XCTAssertEqual(checkRestoreLayout(app, "hidden, the phrase typed", &layout), oneLine, accuracy: 0.5,
+                       "one line while hidden, holding the phrase")
         try shot("restore-hidden")
 
-        // The eye shows them, then hides them again: the same text, nothing moved.
+        // The eye shows them: the same text, the box taller and at its cap; then hides them again: one line.
         tapEye(app, expectHidden: false)
         XCTAssertEqual(wordsField(app).value as? String, Self.publicPhrase)
         record("words.txt", "shown\tthe phrase typed; keyboard \(app.keyboards.count > 0 ? "up" : "down")")
-        XCTAssertEqual(restoreFrames(app), hiddenFrames, "the eye and the buttons stay put when the words show")
+        let capped = checkRestoreLayout(app, "shown, the phrase", &layout)
+        XCTAssertGreaterThan(capped, oneLine + 0.5, "taller with the phrase")
+        XCTAssertLessThanOrEqual(capped, Self.wordsCap + 0.5, "never above the cap")
         try shot("restore-shown")
         tapEye(app, expectHidden: true)
         XCTAssertEqual(checkDots(app), dots)
-        XCTAssertEqual(restoreFrames(app), hiddenFrames, "and when they hide again")
+        XCTAssertEqual(checkRestoreLayout(app, "hidden again, the phrase", &layout), oneLine, accuracy: 0.5)
         tapEye(app, expectHidden: false)
         XCTAssertEqual(wordsField(app).value as? String, Self.publicPhrase, "the text kept through both taps")
+        XCTAssertEqual(checkRestoreLayout(app, "shown again, the phrase", &layout), capped, accuracy: 0.5)
 
-        // Read, not asserted: what typing does in the hidden field once it holds words and takes the keyboard again (iOS
-        // empties a secure text field at the first key typed after it starts editing again).
+        // Read, not asserted: what typing does in the hidden field once it holds words and takes the keyboard again
+        // (iOS empties a secure text field at the first key typed after it starts editing again).
         tapEye(app, expectHidden: true)
         wordsField(app).tap()
         wordsField(app).typeText(" x")
@@ -104,27 +202,92 @@ extension UmbraWalletAppUITests {
         let after = wordsField(app).value as? String ?? ""
         record("words.txt", "typed \" x\" in the hidden field again\t\(after == Self.publicPhrase + " x" ? "kept: the phrase and \" x\"" : "the field holds \(after.count) characters, the phrase \(after.hasPrefix(Self.publicPhrase) ? "kept" : "gone")")")
 
-        // Back from the shown state empties the field; the screen opens again hidden, and empty.
+        // Back from the shown state empties the field; the screen opens again hidden and empty, one line high, and one
+        // line high shown.
         app.buttons["back"].tap()
         XCTAssertTrue(app.buttons["create-wallet"].waitForExistence(timeout: 5))
         app.buttons["restore-wallet"].tap()
         XCTAssertTrue(field.waitForExistence(timeout: 5))
         XCTAssertTrue(wordsHidden(app), "hidden again at the next opening")
+        XCTAssertEqual(checkRestoreLayout(app, "hidden, empty after Back", &layout), oneLine, accuracy: 0.5)
+        tapEye(app, expectHidden: false)
+        XCTAssertEqual(wordsField(app).value as? String ?? "", "", "Back emptied the field")
+        XCTAssertEqual(checkRestoreLayout(app, "shown, empty", &layout), oneLine, accuracy: 0.5, "one line shown when empty")
+
+        // The words typed one at a time while shown: the box grows a line at a time, never shrinks, stops at its cap.
+        let words = Self.publicPhrase.split(separator: " ").map(String.init)
+        shownWordsField(app).tap()
+        var heights: [CGFloat] = [oneLine]
+        for (i, word) in words.enumerated() {
+            shownWordsField(app).typeText(i == 0 ? word : " " + word)
+            let height = settledFrame(wordsBox(app)).height
+            if abs(height - heights.last!) > 0.5 {
+                XCTAssertEqual(checkRestoreLayout(app, "shown, \(i + 1) words typed", &layout), height, accuracy: 0.5)
+            }
+            heights.append(height)
+        }
+        XCTAssertEqual(wordsField(app).value as? String, Self.publicPhrase, "the phrase typed while shown")
+        XCTAssertEqual(passwordOffers(app), [], "no password offer while the shown field is being typed in")
+        let rises = zip(heights, heights.dropFirst()).map { $1 - $0 }
+        let lines = rises.filter { $0 > 0.5 }
+        record("words.txt", "heights, a word at a time while shown\t\(heights.map { "\($0)" }.joined(separator: " ")); rises \(lines)")
+        XCTAssertTrue(rises.allSatisfy { $0 > -0.5 }, "the box never shrinks while words are typed")
+        XCTAssertGreaterThanOrEqual(lines.count, 3, "a line at a time")
+        let fullLines = Array(lines.dropLast())
+        let line = fullLines.reduce(0, +) / CGFloat(max(fullLines.count, 1))
+        for rise in fullLines { XCTAssertEqual(rise, line, accuracy: 1, "each rise one line") }
+        XCTAssertLessThanOrEqual(lines.last ?? 0, line + 1, "the last rise no more than a line, to the cap")
+        XCTAssertLessThanOrEqual(heights.max() ?? 0, Self.wordsCap + 0.5, "never above the cap")
+        XCTAssertEqual(heights.last ?? 0, Self.wordsCap, accuracy: 0.5, "the cap reached, the rest scrolls")
+        XCTAssertEqual(capped, Self.wordsCap, accuracy: 0.5, "the phrase at the cap")
+        // The box's room around the field, above and below: what of the cap does not scale with the text.
+        let padding = capped - wordsField(app).frame.height
+        XCTAssertEqual(checkRestoreLayout(app, "shown, the phrase typed", &layout), capped, accuracy: 0.5)
+        tapEye(app, expectHidden: true)
+        XCTAssertEqual(checkRestoreLayout(app, "hidden, the phrase typed while shown", &layout), oneLine, accuracy: 0.5)
+
+        // Back from the hidden state; the screen opens again empty. A paste while shown fills the field, the box at its
+        // cap; the pasteboard is emptied.
+        app.buttons["back"].tap()
+        XCTAssertTrue(app.buttons["create-wallet"].waitForExistence(timeout: 5))
+        app.buttons["restore-wallet"].tap()
+        XCTAssertTrue(field.waitForExistence(timeout: 5))
+        XCTAssertTrue(wordsHidden(app))
+        tapEye(app, expectHidden: false)
+        XCTAssertEqual(wordsField(app).value as? String ?? "", "", "Back emptied the field")
+        XCTAssertEqual(checkRestoreLayout(app, "shown, empty after Back", &layout), oneLine, accuracy: 0.5, "one line again after Back")
+        UIPasteboard.general.string = Self.publicPhrase
+        XCTAssertTrue(pasteWords(app).waitForExistence(timeout: 5))
+        pasteWords(app).tap()
+        XCTAssertTrue(poll(5) { (shownWordsField(app).value as? String) == Self.publicPhrase }, "the paste reached the shown field")
+        XCTAssertFalse(UIPasteboard.general.hasStrings, "the app emptied the pasteboard")
+        XCTAssertEqual(checkRestoreLayout(app, "shown, the phrase pasted", &layout), capped, accuracy: 0.5)
+        record("words.txt", "pasted while shown\tthe phrase, the box at its cap, the pasteboard empty")
+
+        // Back again, and the screen opens hidden and empty.
+        app.buttons["back"].tap()
+        XCTAssertTrue(app.buttons["create-wallet"].waitForExistence(timeout: 5))
+        app.buttons["restore-wallet"].tap()
+        XCTAssertTrue(field.waitForExistence(timeout: 5))
+        XCTAssertTrue(wordsHidden(app))
         tapEye(app, expectHidden: false)
         XCTAssertEqual(wordsField(app).value as? String ?? "", "", "Back emptied the field")
         tapEye(app, expectHidden: true)
 
-        // A paste while hidden stays hidden, and is the pasted text once shown; the pasteboard is emptied.
+        // A paste while hidden stays hidden, one line high, and is the pasted text once shown; the pasteboard is
+        // emptied.
         UIPasteboard.general.string = Self.publicPhrase
-        let paste = app.buttons["paste-words"].exists ? app.buttons["paste-words"] : app.buttons["Paste"]
+        let paste = pasteWords(app)
         XCTAssertTrue(paste.waitForExistence(timeout: 5))
         paste.tap()
         XCTAssertTrue(poll(5) { (app.secureTextFields["mnemonic-field"].value as? String ?? "").count > 0 }, "the paste reached the field")
         XCTAssertTrue(wordsHidden(app), "still hidden after the paste")
         _ = checkDots(app)
         XCTAssertFalse(UIPasteboard.general.hasStrings, "the app emptied the pasteboard")
+        XCTAssertEqual(checkRestoreLayout(app, "hidden, the phrase pasted", &layout), oneLine, accuracy: 0.5)
         tapEye(app, expectHidden: false)
         XCTAssertEqual(wordsField(app).value as? String, Self.publicPhrase, "the pasted text, once shown")
+        XCTAssertEqual(checkRestoreLayout(app, "shown, the phrase pasted while hidden", &layout), capped, accuracy: 0.5)
         record("words.txt", "pasted while hidden\tstill hidden, the pasted phrase once shown, the pasteboard empty")
         tapEye(app, expectHidden: true)
 
@@ -139,30 +302,61 @@ extension UmbraWalletAppUITests {
         try shot("restore-after-ok")
         app.terminate()
 
-        // A large and the largest accessibility text size, no wallet opened: the eye and the buttons in place in both
-        // states, the field's height the same.
+        // A large and the largest accessibility text size, no wallet opened: one line hidden and shown empty, a line
+        // more once the words wrap, the cap with the phrase and no higher with more; the eye and the
+        // buttons held to the box as at the default size. The app is launched again in place of Back, which can lie
+        // partly off the screen at the largest size (issue 00074).
         for (name, size) in [("large", "UICTContentSizeCategoryAccessibilityL"), ("largest", Self.largestText)] {
-            let large = XCUIApplication()
-            large.launchArguments = ["-UmbraUITestReset", "-UIPreferredContentSizeCategoryName", size]
-            large.launch()
-            XCTAssertTrue(large.buttons["restore-wallet"].waitForExistence(timeout: 20))
-            large.buttons["restore-wallet"].tap()
+            var large = openRestore(size: size)
+            XCTAssertTrue(wordsHidden(large))
+            var largeLayout: RestoreLayout?
+            let largeLine = checkRestoreLayout(large, "\(name) size, hidden, empty", &largeLayout)
+
+            // Shown and empty: one line; words typed until the first rise, which is one line's height.
+            tapEye(large, expectHidden: false)
+            XCTAssertEqual(checkRestoreLayout(large, "\(name) size, shown, empty", &largeLayout), largeLine, accuracy: 0.5,
+                           "one line shown when empty at the \(name) size")
+            shownWordsField(large).tap()
+            var rise: CGFloat = 0
+            for i in 0..<6 where rise == 0 {
+                shownWordsField(large).typeText(i == 0 ? "abandon" : " abandon")
+                let height = settledFrame(wordsBox(large)).height
+                if height > largeLine + 0.5 { rise = height - largeLine }
+            }
+            XCTAssertGreaterThan(rise, 0, "a line more once the words wrap at the \(name) size")
+            record("words.txt", "\(name) size, one line\t\(rise) points")
+            large.terminate()
+
+            // Hidden, the phrase typed: one line.
+            large = openRestore(size: size)
             let largeField = wordsField(large)
-            XCTAssertTrue(largeField.waitForExistence(timeout: 5))
             XCTAssertTrue(wordsHidden(large))
             largeField.tap()
             largeField.typeText(Self.publicPhrase)
             _ = checkDots(large)
-            let largeHidden = restoreFrames(large)
             XCTAssertTrue(wordsEye(large).isHittable, "the eye can be tapped at the \(name) size")
+            XCTAssertEqual(checkRestoreLayout(large, "\(name) size, hidden, the phrase", &largeLayout), largeLine, accuracy: 0.5,
+                           "one line while hidden at the \(name) size")
             let screen = large.frame
-            record("words.txt", "\(name) size, hidden\tframes \(largeHidden.sorted { $0.key < $1.key }.map { "\($0.key) \($0.value)" }.joined(separator: "; ")); field \(largeField.frame); screen \(screen.width) wide; outside the screen: \(largeHidden.filter { !screen.contains($0.value) }.keys.sorted().joined(separator: ", "))")
+            let outside = ["eye": wordsEye(large).frame, "ok": large.buttons["open-wallet"].frame, "back": large.buttons["back"].frame,
+                           "paste": pasteWords(large).frame].filter { !screen.contains($0.value) }.keys.sorted()
+            record("words.txt", "\(name) size\tscreen \(screen.width) wide; outside the screen: \(outside.joined(separator: ", "))")
             try shot("restore-hidden-\(name)")
+
+            // Shown: at the cap; more words typed scroll inside, the box no higher.
             tapEye(large, expectHidden: false)
             XCTAssertEqual(wordsField(large).value as? String, Self.publicPhrase)
-            XCTAssertEqual(restoreFrames(large), largeHidden, "the eye and the buttons stay put at the \(name) size")
-            record("words.txt", "\(name) size, shown\tfield \(wordsField(large).frame)")
+            let largeCap = checkRestoreLayout(large, "\(name) size, shown, the phrase", &largeLayout)
+            // The cap scales as the text does: its height over the default size's is a line's height over the default line's.
+            let scaled = padding + (Self.wordsCap - padding) * rise / line
+            record("words.txt", "\(name) size, the cap\t\(largeCap) points; scaled as the line \(scaled)")
+            XCTAssertGreaterThan(largeCap, largeLine + 2 * rise - 1, "taller than three lines at the \(name) size")
+            XCTAssertEqual(largeCap, scaled, accuracy: scaled * 0.03, "the cap scaled as the line at the \(name) size")
             try shot("restore-shown-\(name)")
+            shownWordsField(large).tap()
+            shownWordsField(large).typeText(" abandon abandon")
+            XCTAssertEqual(checkRestoreLayout(large, "\(name) size, shown, more words", &largeLayout), largeCap, accuracy: 0.5,
+                           "no higher than the cap at the \(name) size")
             large.terminate()
         }
     }

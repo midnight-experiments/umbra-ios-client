@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// Licensed under the Apache License, Version 2.0 only (see NOTICE): the repository's MIT option does not cover this file.
 // The formats of `mod-dust`'s first coins that a wallet and the server both read: pure functions of bytes. Ported from
 // UmbraDB's `src/private-sync/tables/dust-first-coins.ts`.
 //

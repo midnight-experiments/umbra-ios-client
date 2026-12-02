@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// Licensed under the Apache License, Version 2.0 only (see NOTICE): the repository's MIT option does not cover this file.
 // A record's bytes as a table's cells, and back: a wallet reads a record from the cells of its answer's row. Ported
 // from UmbraDB's `src/private-sync/tables/cells.ts`, the wallet's half (the runs a server writes are not ported).
 //

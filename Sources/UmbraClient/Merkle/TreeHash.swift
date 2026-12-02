@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// Licensed under the Apache License, Version 2.0 only (see NOTICE): the repository's MIT option does not cover this file.
 // The shape of a ledger Merkle tree and the hash it is built with. The library takes the hash from its caller (a
 // `TreeHash`) and computes none itself, so the same code runs in the wallet with the Rust library's hash and in tests
 // with a stand-in. Ported from UmbraDB's `src/private-sync/merkle/hash.ts`.

@@ -195,8 +195,8 @@ when the proof ends.
 
 On an Apple M4 Max; no figure is from a phone yet.
 
-- **A first sync** of the Preprod test wallet A from the public server: 7.60 s, 24 requests, 5 PIR calls, 2.49 MB up,
-  5.65 MB down ("iPhone 17" simulator, Release build, 2026-12-01).
+- **A first sync** of the Preprod test wallet A: 25 requests, 5 PIR calls, 2.49 MB up, 5.71 MB down; a second sync a
+  few seconds later, 17 requests (`umbra-sync` on the Mac against a local server, 2026-12-02).
 - **The scan on the GPU**: 0.70 µs an entry with Metal against 12.44 µs on 8 CPU threads, a file of 1,000,000 entries
   ("iPhone 17" simulator, 2026-12-01).
 - **A transfer on Preprod**, 1 pssUSD from test wallet A to test wallet B: 4 proofs in 3.03 s on 8 threads, finalized
@@ -237,6 +237,10 @@ stand-ins and the table of UI tests: [docs/tests.md](docs/tests.md).
 
 Licensed under either of Apache License, Version 2.0 ([`LICENSE-APACHE`](LICENSE-APACHE)) or MIT license
 ([`LICENSE-MIT`](LICENSE-MIT)) at your option.
+
+Two parts are derived from Apache-2.0 work and are licensed under Apache-2.0 only: `Sources/UmbraClient/` (a port of
+UmbraDB's private-sync client) and the two files of `Sources/UmbraWallet/Metal/`. [`NOTICE`](NOTICE) names them and
+what else the repository holds or links of others.
 
 Unless you explicitly state otherwise, any contribution intentionally submitted for inclusion in this work by you, as
 defined in the Apache-2.0 license, shall be dual licensed as above, without any additional terms or conditions.

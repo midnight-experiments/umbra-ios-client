@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// Licensed under the Apache License, Version 2.0 only (see NOTICE): the repository's MIT option does not cover this file.
 // Unsigned LEB128: seven bits a byte, low bits first, the high bit set on every byte but the last. Values up to
 // 2^64 − 1, read only in their shortest form, so every value has one encoding. Ported from UmbraDB's
 // `src/private-sync/tables/files/leb128.ts`.

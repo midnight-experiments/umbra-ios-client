@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// Licensed under the Apache License, Version 2.0 only (see NOTICE): the repository's MIT option does not cover this file.
 // A 128-bit unsigned integer for the values that pass 2^64: a Dust spend's fee (below 2^128 specks) and a first coin's
 // initial value (below 2^96 specks). The TypeScript holds them as `bigint`. Swift's own `UInt128` needs iOS 18 and
 // macOS 15; the package supports iOS 16, so the library has its own.

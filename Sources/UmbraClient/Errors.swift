@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// Licensed under the Apache License, Version 2.0 only (see NOTICE): the repository's MIT option does not cover this file.
 // The errors the client library throws, one type for each kind the TypeScript throws: a value out of range, a failure
 // of the server or of a seam, a manifest refused, and the call errors of a route.
 

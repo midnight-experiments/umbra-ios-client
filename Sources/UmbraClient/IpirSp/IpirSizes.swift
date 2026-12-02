@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// Licensed under the Apache License, Version 2.0 only (see NOTICE): the repository's MIT option does not cover this file.
 // The IPIR+SP profile `ipir-sp-1` as the wallet sees it: its constants, the shapes it allows, and every byte length as
 // a function of a table's shape. The same numbers as the Rust client crate's `profile` module. Ported from UmbraDB's
 // `src/private-sync/ipir-sp/client/sizes.ts`.

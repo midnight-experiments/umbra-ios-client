@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// Licensed under the Apache License, Version 2.0 only (see NOTICE): the repository's MIT option does not cover this file.
 // Deriving the rest: every rule that turns a manifest into what a wallet reads, on top of the table layout. The server
 // and a wallet run the same functions, so they agree on every place, size and route. Ported from UmbraDB's
 // `src/private-sync/tables/derive.ts`, as far as a wallet calls it.

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// Licensed under the Apache License, Version 2.0 only (see NOTICE): the repository's MIT option does not cover this file.
 // JSON as the client library reads and writes it: a strict parser that keeps each object's keys in their order, keeps a
 // number's text so an integer is read exactly, and names every key written twice in one object; and a compact writer
 // that writes keys in the order given, as `JSON.stringify` does. Foundation's parser keeps neither the order nor the

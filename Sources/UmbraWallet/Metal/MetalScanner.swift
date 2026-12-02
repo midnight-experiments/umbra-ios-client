@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// Licensed under the Apache License, Version 2.0 only (see NOTICE): the repository's MIT option does not cover this file.
 // Copied from midnight-experiments/ios-shielded-umbra-sync, `ios/metal/MetalScanner.swift` at commit dcaf0d3
 // (dcaf0d304ebf0bcc910dff541f14b4345c663324; the file is unchanged since ae9e30d). The wallet runs it with the
 // 32-bit-limb kernels of `PssScanW32.msl` beside it (`Field.limbs32`), behind `MetalScan` (`../MetalScan.swift`), which

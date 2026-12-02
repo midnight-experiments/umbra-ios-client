@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// Licensed under the Apache License, Version 2.0 only (see NOTICE): the repository's MIT option does not cover this file.
 // The answer of the core's ledger parameters route, `GET /core-ledger-parameters/v1/parameters[?height=…]`
 // (`docs/private-sync/common/parameters.md`): the parameters in force after a block. A wallet reads how long its paths
 // stay valid (`shieldedRootTtl`, the Dust grace period) and the parameters it prices a transaction with. Integers are

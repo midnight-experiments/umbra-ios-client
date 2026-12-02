@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// Licensed under the Apache License, Version 2.0 only (see NOTICE): the repository's MIT option does not cover this file.
 // Where a record lies: from its key to its table, row and columns, and back. The wallet runs it to know which row to
 // request and which columns of the answer to decode. Ported from UmbraDB's `src/private-sync/tables/placement.ts`.
 //

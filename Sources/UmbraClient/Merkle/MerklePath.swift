@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// Licensed under the Apache License, Version 2.0 only (see NOTICE): the repository's MIT option does not cover this file.
 // The wallet's half of the Merkle library: a position's path, from what layout C′ serves, with no hash but the one
 // given. Ported from UmbraDB's `src/private-sync/merkle/path.ts`.
 //

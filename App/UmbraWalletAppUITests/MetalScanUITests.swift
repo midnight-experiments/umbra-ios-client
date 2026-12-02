@@ -139,7 +139,7 @@ extension UmbraWalletAppUITests {
         control("mark", body: "hold the commitments file, home")
         control("hold", body: #"{"match":"^/mod-shielded/[0-9]+/file/commitments","ms":20000,"times":1}"#)
         app.buttons["restore-wallet"].tap()
-        let field = app.textViews["mnemonic-field"]
+        let field = wordsField(app)
         XCTAssertTrue(field.waitForExistence(timeout: 5))
         field.tap()
         field.typeText(Self.publicPhrase)

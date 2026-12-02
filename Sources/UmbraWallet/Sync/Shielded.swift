@@ -151,6 +151,13 @@ public final class ShieldedWallet {
     public var nullifiersHeld: Int { state.start.nullifiers + nullifiers.count / nullifierEntryBytes }
     public var rootsHeld: Int { roots.count / nodeBytes }
 
+    /// The manifest's height when the files hold exactly its counts (a sync's end, unless its manifest was behind the
+    /// files), else nil: the height the topic's next message must follow.
+    public var filesHeight: Int? {
+        guard let m = state.manifest, commitmentsHeld == m.names["commitments"]?.entries, nullifiersHeld == m.names["nullifiers"]?.entries else { return nil }
+        return m.height
+    }
+
     public var tree: TreeId { TreeId.zswapCommitments(genesis: state.genesis) }
 
     /// The `etag` context of one of `mod-shielded`'s files: the wallet's genesis, era 0.
@@ -325,15 +332,19 @@ private func syncOnce(_ ctx: SyncContext, _ wallet: ShieldedWallet) async throws
     try await meter.phase("shielded · files") { note in
         let heldBefore = (wallet.commitmentsHeld, wallet.nullifiersHeld, wallet.rootsHeld)
         let start = wallet.state.start
-        let c = try await readTail(client, "commitments", held: wallet.commitments, heldFrom: start.commitments * commitmentEntryBytes,
-                                   align: commitmentEntryBytes, context: start.commitments == 0 ? wallet.context("commitments") : nil,
-                                   hash: wallet.commitmentsHash, identity: identity)
-        let n = try await readTail(client, "nullifiers", held: wallet.nullifiers, heldFrom: start.nullifiers * nullifierEntryBytes,
-                                   align: nullifierEntryBytes, context: start.nullifiers == 0 ? wallet.context("nullifiers") : nil,
-                                   hash: wallet.nullifiersHash, identity: identity)
-        let p = readsPaths
-            ? try await readTail(client, "paths", held: wallet.roots, align: nodeBytes, context: wallet.context("paths"), hash: wallet.rootsHash, identity: identity)
-            : nil
+        // The three tails at the same time: with no manifest to pin them, each file is read on its own. Nothing of the
+        // wallet changes until all three are in.
+        let (commitments, nullifiers, roots) = (wallet.commitments, wallet.nullifiers, wallet.roots)
+        let (commitmentsHash, nullifiersHash, rootsHash) = (wallet.commitmentsHash, wallet.nullifiersHash, wallet.rootsHash)
+        let contexts = (start.commitments == 0 ? wallet.context("commitments") : nil, start.nullifiers == 0 ? wallet.context("nullifiers") : nil,
+                        wallet.context("paths"))
+        async let commitmentsRead = readTail(client, "commitments", held: commitments, heldFrom: start.commitments * commitmentEntryBytes,
+                                             align: commitmentEntryBytes, context: contexts.0, hash: commitmentsHash, identity: identity)
+        async let nullifiersRead = readTail(client, "nullifiers", held: nullifiers, heldFrom: start.nullifiers * nullifierEntryBytes,
+                                            align: nullifierEntryBytes, context: contexts.1, hash: nullifiersHash, identity: identity)
+        async let rootsRead = readTailIf(readsPaths, client, "paths", held: roots, align: nodeBytes, context: contexts.2, hash: rootsHash,
+                                         identity: identity)
+        let (c, n, p) = try await (commitmentsRead, nullifiersRead, rootsRead)
         apply(c, to: &wallet.commitments, &wallet.commitmentsHash)
         apply(n, to: &wallet.nullifiers, &wallet.nullifiersHash)
         if let p { apply(p, to: &wallet.roots, &wallet.rootsHash) }

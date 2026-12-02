@@ -107,7 +107,8 @@ func pad(_ text: String, _ width: Int, left: Bool = false) -> String {
 }
 
 func printReport(_ report: SyncReport) {
-    var out = "\n\(report.kind) sync at \(report.startedAt) (scan: \(report.scanner))\(report.error.map { "  FAILED: \($0)" } ?? "")\n"
+    let wall = report.wallMs.map { String(format: " in %.0f ms", $0) } ?? ""
+    var out = "\n\(report.kind) sync at \(report.startedAt)\(wall) (scan: \(report.scanner))\(report.error.map { "  FAILED: \($0)" } ?? "")\n"
     out += pad("phase", 28, left: true) + pad("requests", 9) + pad("calls", 6) + pad("up", 11) + pad("down", 11) + pad("time", 10) + pad("network", 10) + "  note\n"
     func row(_ name: String, requests: Int, calls: Int, up: Int, down: Int, ms: Double, network: Double, note: String) {
         out += pad(name, 28, left: true) + pad(String(requests), 9) + pad(String(calls), 6) + pad(kb(up), 11) + pad(kb(down), 11)
@@ -117,7 +118,8 @@ func printReport(_ report: SyncReport) {
         row(p.phase, requests: p.requests, calls: p.calls, up: p.bytesUp, down: p.bytesDown, ms: p.ms, network: p.networkMs, note: p.note ?? "")
     }
     let t = report.totals
-    row("total", requests: t.requests, calls: t.calls, up: t.bytesUp, down: t.bytesDown, ms: t.ms, network: t.networkMs, note: "")
+    row("total", requests: t.requests, calls: t.calls, up: t.bytesUp, down: t.bytesDown, ms: t.ms, network: t.networkMs,
+        note: "the phases' times added up; the two halves run at the same time")
     for line in report.log { out += "  log: \(line)\n" }
     FileHandle.standardOutput.write(Data(out.utf8))
 }

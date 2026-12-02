@@ -106,6 +106,13 @@ public func readTail(_ client: ModuleClient, _ name: String, held: [UInt8], held
                     word: "\(name) read whole again (the copy did not hash to the ETag)")
 }
 
+/// `readTail` when `read`, else nil: a file a sync reads only when the server serves it.
+public func readTailIf(_ read: Bool, _ client: ModuleClient, _ name: String, held: [UInt8], heldFrom: Int = 0, align: Int, context: FileEtagContext?,
+                       hash: RunningHash, identity: () async throws -> Void) async throws -> TailRead? {
+    guard read else { return nil }
+    return try await readTail(client, name, held: held, heldFrom: heldFrom, align: align, context: context, hash: hash, identity: identity)
+}
+
 /// Whether a copy held from byte 0 hashes to an `etag` (a manifest's, for a file read under it), with its running hash.
 func copyMatches(_ bytes: [UInt8], _ context: FileEtagContext, etag: String, hash: inout RunningHash) throws -> Bool {
     try fileEtag(context, contentHash: hash.digest(bytes)) == etag

@@ -1,7 +1,8 @@
 // A wallet's state on one server as one property list, `<prefix>/wallet.plist`: what the syncs found (the shielded half
 // and the Dust half), never a secret. The public files and the masks are files of their own beside it
 // (`Sync/Shielded.swift`, `Sync/Dust.swift`). The property list is written last at a save, so a save cut short leaves
-// the last whole state.
+// the last whole state. The two halves sync at the same time and each saves its part: a change is made under a lock, so
+// neither half's write loses the other's.
 
 import Foundation
 
@@ -12,39 +13,45 @@ public struct WalletRecord: Codable, Sendable {
 }
 
 /// The property list of one wallet on one server.
-public final class WalletStateFile {
+public final class WalletStateFile: @unchecked Sendable {
     public let storage: Storage
     public let key: String
-    public private(set) var record: WalletRecord
+    private let lock = NSLock()
+    private var held: WalletRecord
+    public var record: WalletRecord { lock.withLock { held } }
 
     public init(storage: Storage, key: String) throws {
         self.storage = storage
         self.key = key
         if let data = try storage.read(key) {
-            record = try PropertyListDecoder().decode(WalletRecord.self, from: data)
+            held = try PropertyListDecoder().decode(WalletRecord.self, from: data)
         } else {
-            record = WalletRecord()
+            held = WalletRecord()
         }
     }
 
     /// Changes the record and writes it.
     public func update(_ change: (inout WalletRecord) -> Void) throws {
-        var next = record
-        change(&next)
-        let encoder = PropertyListEncoder()
-        encoder.outputFormat = .binary
-        try storage.write(key, try encoder.encode(next))
-        record = next
+        try lock.withLock {
+            var next = held
+            change(&next)
+            let encoder = PropertyListEncoder()
+            encoder.outputFormat = .binary
+            try storage.write(key, try encoder.encode(next))
+            held = next
+        }
     }
 
     /// Removes the property list.
     public func delete() throws {
-        try storage.delete(key)
-        record = WalletRecord()
+        try lock.withLock {
+            try storage.delete(key)
+            held = WalletRecord()
+        }
     }
 
     /// Puts back the record held in memory, after a sync that failed (storage is put back by `SyncJournal`).
     func restore(_ previous: WalletRecord) {
-        record = previous
+        lock.withLock { held = previous }
     }
 }

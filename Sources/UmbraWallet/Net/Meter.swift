@@ -1,7 +1,9 @@
 // What a sync cost: for each phase, the requests it sent, the bytes up and down (bodies only), and its time, split into
 // the time spent waiting for the server and the wallet's own work. Ported from the web wallet's `src/net/meter.ts`.
 //
-// Requests of one phase may run at once (the masks' blocks): the meter is safe to use from several tasks.
+// Requests of one phase may run at once (the masks' blocks), and phases too (the shielded and the Dust syncs, the files'
+// tails): the meter is safe to use from several tasks, and counts a request to the phase of the task that sent it (a
+// task-local value, which child tasks inherit).
 
 import Foundation
 
@@ -72,12 +74,20 @@ public func monotonicMilliseconds() -> Double {
     Double(DispatchTime.now().uptimeNanoseconds) / 1_000_000
 }
 
+/// The phase a task runs in, of one meter.
+struct PhaseMark: Sendable {
+    let meter: ObjectIdentifier
+    let index: Int
+}
+
 /// The phases and requests of one sync.
 public final class Meter: @unchecked Sendable {
+    /// The phase of the running task, per meter.
+    @TaskLocal static var mark: PhaseMark?
+
     private let lock = NSLock()
     private var phaseList: [PhaseCost] = []
     private var requestList: [RequestLog] = []
-    private var current: Int?
     private let now: () -> Double
 
     public init(now: @escaping () -> Double = monotonicMilliseconds) {
@@ -90,30 +100,30 @@ public final class Meter: @unchecked Sendable {
     /// Every request sent so far, in the order they ended.
     public var requests: [RequestLog] { lock.withLock { requestList } }
 
-    /// Runs `body` as phase `name`; requests made meanwhile are counted to it. Phases do not nest: a phase started
-    /// inside another counts its requests to itself, and the outer one's count again after it.
+    /// Runs `body` as phase `name`; requests the task and its child tasks make meanwhile are counted to it. Phases of
+    /// other tasks may run at the same time, each counting its own. Phases do not nest: a phase started inside another
+    /// counts its requests to itself, and the outer one's count again after it.
     public func phase<T>(_ name: String, _ body: (_ note: @escaping (String) -> Void) async throws -> T) async rethrows -> T {
-        let (index, outer) = lock.withLock { () -> (Int, Int?) in
+        let index = lock.withLock { () -> Int in
             phaseList.append(PhaseCost(phase: name))
-            let outer = current
-            current = phaseList.count - 1
-            return (phaseList.count - 1, outer)
+            return phaseList.count - 1
         }
         let started = now()
         defer {
             let ms = now() - started
-            lock.withLock {
-                phaseList[index].ms = ms
-                current = outer
-            }
+            lock.withLock { phaseList[index].ms = ms }
         }
-        return try await body { [weak self] text in
-            self?.lock.withLock { self?.phaseList[index].note = text }
+        return try await Meter.$mark.withValue(PhaseMark(meter: ObjectIdentifier(self), index: index)) {
+            try await body { [weak self] text in
+                self?.lock.withLock { self?.phaseList[index].note = text }
+            }
         }
     }
 
-    /// Counts a request to the current phase.
+    /// Counts a request to the phase of the task that sent it.
     public func record(method: String, path: String, status: Int, bytesUp: Int, bytesDown: Int, ms: Double) {
+        let mark = Meter.mark
+        let current = mark?.meter == ObjectIdentifier(self) ? mark?.index : nil
         lock.withLock {
             let phase = current.map { phaseList[$0].phase } ?? "(none)"
             requestList.append(RequestLog(phase: phase, method: method, path: path, status: status, bytesUp: bytesUp, bytesDown: bytesDown, ms: ms))

@@ -223,10 +223,11 @@ public final class Follow {
         holding = true
     }
 
-    /// After a sync that passed: the files are at the manifests' heights. The messages that arrived while it ran are
-    /// applied now, those of heights the sync already read left out.
+    /// After a sync that passed: the files are at the manifests' heights, unless a manifest was behind the files (the
+    /// files are read before it): that module's files are then at no known height, and its messages wait for the next
+    /// sync. The messages that arrived while it ran are applied now, those of heights the sync already read left out.
     public func synced() {
-        synced(shielded: wallet.shielded.state.manifest?.height, dust: wallet.dust?.state.manifest?.height)
+        synced(shielded: wallet.shielded.filesHeight, dust: wallet.dust?.filesHeight)
     }
 
     /// `synced()` with the heights given: what a test's stand-in sync reached.

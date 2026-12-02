@@ -79,8 +79,8 @@ final class SyncProgressTests: XCTestCase {
         }
     }
 
-    /// The genesis manifest and the date map, read before the files at a first sync with a start date, take the files'
-    /// place: not done yet.
+    /// The genesis manifest and the date map, read before the files at a first sync with a start date, are named while
+    /// they run and count nothing.
     func testTheGenesisAndTheDateMapTakeTheFilesPlace() {
         var withMap = [PhaseCost(phase: "shielded · genesis")]
         XCTAssertEqual(SyncProgress(phases: withMap, dust: true).done, 0)
@@ -95,41 +95,70 @@ final class SyncProgressTests: XCTestCase {
         XCTAssertEqual(SyncProgress(phases: withMap, dust: true).done, 0)
     }
 
-    /// After the manifest, the files brought to its counts and the scan of what they brought (earlier places): the share
-    /// does not go back, and the words say what runs.
+    /// After the manifest, the files brought to its counts and the scan of what they brought: the scan counts once, the
+    /// share stays, and the words say what runs.
     func testTheBarOnlyMovesForward() {
         var list = phases(Self.recorded, 3, ended: true)
         let afterManifest = SyncProgress(phases: list, dust: true)
         XCTAssertEqual(afterManifest.done, 3)
         list.append(PhaseCost(phase: "shielded · files to the manifest"))
         XCTAssertEqual(SyncProgress(phases: list, dust: true).step, "Reading the files to the server's height")
+        XCTAssertEqual(SyncProgress(phases: list, dust: true).done, 3)
         list[list.count - 1].ms = 2
         list.append(PhaseCost(phase: "shielded · scan"))
         let raw = SyncProgress(phases: list, dust: true)
-        XCTAssertEqual(raw.done, 1)
+        XCTAssertEqual(raw.done, 3, "the scan again counts once")
+        XCTAssertEqual(raw.step, "Scanning for this wallet's coins")
         let shown = raw.notBehind(afterManifest)
         XCTAssertEqual(shown.done, 3)
-        XCTAssertEqual(shown.step, "Scanning for this wallet's coins")
-        // A later place moves it on.
         list[list.count - 1].ms = 2
         list.append(PhaseCost(phase: "shielded · masks"))
-        XCTAssertEqual(SyncProgress(phases: list, dust: true).notBehind(shown).done, 3)
         XCTAssertEqual(SyncProgress(phases: list, dust: true).done, 3)
         list[list.count - 1].ms = 2
         list.append(PhaseCost(phase: "shielded · read coins"))
         XCTAssertEqual(SyncProgress(phases: list, dust: true).notBehind(shown).done, 4)
+        let behind = SyncProgress(done: 2, total: 18, step: "x")
+        XCTAssertEqual(behind.notBehind(shown).done, 3, "never behind an earlier share")
         // Nothing earlier, or another sync's total: as it is.
         XCTAssertEqual(raw.notBehind(nil), raw)
         XCTAssertEqual(raw.notBehind(SyncProgress(done: 5, total: 9, step: "")), raw)
     }
 
-    /// A phase that is not in the list (another request's) keeps the place of the last known phase before it.
+    /// A phase that is not in the list (another request's) counts nothing and is named while it runs.
     func testAPhaseNotInTheList() {
         var list = phases(Self.recorded, 5, ended: true)
         list.append(PhaseCost(phase: "something new"))
         let p = SyncProgress(phases: list, dust: true)
-        XCTAssertEqual(p.done, 4)
+        XCTAssertEqual(p.done, 5)
         XCTAssertEqual(p.step, "something new")
         XCTAssertEqual(SyncProgress(phases: [PhaseCost(phase: "history · manifest")], dust: true).done, 0)
+    }
+
+    /// The shielded and the Dust syncs at the same time: their phases interleave; the share counts the ended ones, and
+    /// the words name each phase under way, the shielded half's first.
+    func testBothHalvesAtTheSameTime() {
+        var list = [PhaseCost(phase: "shielded · files"), PhaseCost(phase: "dust · files")]
+        var p = SyncProgress(phases: list, dust: true)
+        XCTAssertEqual(p.done, 0)
+        XCTAssertEqual(p.step, "Reading the commitments file; Reading the Dust files")
+        list[1].ms = 4
+        list.append(PhaseCost(phase: "dust · scan"))
+        p = SyncProgress(phases: list, dust: true)
+        XCTAssertEqual(p.done, 1)
+        XCTAssertEqual(p.step, "Reading the commitments file; Finding this wallet's Dust")
+        list[0].ms = 9
+        list[2].ms = 1
+        list.append(PhaseCost(phase: "dust · manifest"))
+        list.append(PhaseCost(phase: "shielded · scan"))
+        p = SyncProgress(phases: list, dust: true)
+        XCTAssertEqual(p.done, 3)
+        XCTAssertEqual(p.step, "Scanning for this wallet's coins; Asking the server what it holds of the Dust")
+        // Every phase of both halves ended, in any order: the whole.
+        let all = Self.recorded.reversed().map { name -> PhaseCost in
+            var c = PhaseCost(phase: name)
+            c.ms = 1
+            return c
+        }
+        XCTAssertEqual(SyncProgress(phases: all, dust: true).fraction, 1)
     }
 }

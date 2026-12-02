@@ -232,6 +232,43 @@ final class ModuleClientTests: XCTestCase {
         XCTAssertEqual(ModuleRoutes.range(from: 36), "bytes=36-")
     }
 
+    /// A transport that answers `200` after a pause, so requests of two tasks interleave.
+    final class SlowTransport: HTTPTransport, @unchecked Sendable {
+        func send(_ request: HTTPRequest) async throws -> HTTPResponse {
+            try await Task.sleep(nanoseconds: 15_000_000)
+            return HTTPResponse(status: 200, headers: [:], body: Data([1, 2, 3]))
+        }
+    }
+
+    func testTwoPhasesAtOnceCountTheirOwnRequests() async throws {
+        let meter = Meter()
+        let transport = SlowTransport()
+        let genesis = String(repeating: "ab", count: 32)
+        func reads(_ module: SyncModule, _ phase: String) async throws {
+            let client = ModuleClient(base: "http://stand-in", module: module, transport: transport, meter: meter)
+            try await meter.phase(phase) { _ in
+                // Two requests at once inside the phase, then one more.
+                async let a = client.masks(height: 1, name: "paths", table: 0, block: 0, genesis: genesis)
+                async let b = client.masks(height: 1, name: "paths", table: 0, block: 1, genesis: genesis)
+                _ = try await (a, b)
+                _ = try await client.masks(height: 1, name: "paths", table: 0, block: 2, genesis: genesis)
+            }
+        }
+        async let shielded: Void = reads(.shielded, "shielded · files")
+        async let dust: Void = reads(.dust, "dust · files")
+        _ = try await (shielded, dust)
+        XCTAssertEqual(meter.phases.map(\.requests), [3, 3])
+        XCTAssertEqual(meter.phases.map(\.bytesDown), [9, 9])
+        for request in meter.requests {
+            XCTAssertEqual(request.path.hasPrefix("mod-shielded/"), request.phase == "shielded · files", "\(request.phase): \(request.path)")
+        }
+        // A request outside every phase is counted to none.
+        _ = try await ModuleClient(base: "http://stand-in", module: .dust, transport: transport, meter: meter).masks(height: 1, name: "paths", table: 0, block: 0,
+                                                                                                                genesis: genesis)
+        XCTAssertEqual(meter.requests.last?.phase, "(none)")
+        XCTAssertEqual(meter.totals().requests, 6)
+    }
+
     func testMovedOnARefusalAndTheRetry() async throws {
         let transport = StandInTransport { request, n in
             if request.url.path.hasSuffix("/file/nullifiers") { return HTTPResponse(status: 412, headers: [:], body: Data()) }

@@ -6,10 +6,11 @@
 // (`<prefix>/reports.plist`, `SavedReports`) when a sync of that kind ends, and read when the wallet is opened, so the
 // screens show them at the next launch; a file of another format, or one that cannot be read, is taken as none.
 //
-// A sync that fails leaves the wallet as it was before it, both halves: what it holds in memory goes back to the state
-// the sync started from, and storage goes back byte for byte (`SyncJournal`: the shielded half saves before the Dust
-// half syncs), so the reason is in the report and the next sync starts from the same counts. (The web wallet keeps in
-// memory, unsaved, what the failed sync had read, and the shielded half it saved.)
+// The shielded and the Dust syncs run at the same time (each reads its files' tails at the same time too). A half whose
+// sync fails is left as it was before it: what it holds in memory goes back to the state the sync started from, and its
+// storage goes back byte for byte (`SyncJournal`), so the reason is in the report and its next sync starts from the same
+// counts; the other half's result stands, its summary in the report. (The web wallet keeps in memory, unsaved, what a
+// failed sync had read.)
 
 import Foundation
 import PsClient
@@ -35,6 +36,9 @@ public struct WalletOptions: Sendable {
 /// What one sync did and cost.
 public struct SyncReport: Equatable, Sendable, Codable {
     public let startedAt: String
+    /// The sync's own time, from its start to its end, in milliseconds: its phases' times add up to more when the two
+    /// halves run at once. Nil in a report of a build before it.
+    public let wallMs: Double?
     public let kind: String
     public let scanner: String
     public let phases: [PhaseCost]
@@ -46,9 +50,10 @@ public struct SyncReport: Equatable, Sendable, Codable {
     public let log: [String]
     public let error: String?
 
-    public init(startedAt: String, kind: String, scanner: String, phases: [PhaseCost], totals: CostTotals, requests: [RequestLog],
-                shielded: ShieldedSummary?, dust: DustSummary?, log: [String], error: String?) {
+    public init(startedAt: String, wallMs: Double? = nil, kind: String, scanner: String, phases: [PhaseCost], totals: CostTotals,
+                requests: [RequestLog], shielded: ShieldedSummary?, dust: DustSummary?, log: [String], error: String?) {
         self.startedAt = startedAt
+        self.wallMs = wallMs
         self.kind = kind
         self.scanner = scanner
         self.phases = phases
@@ -233,6 +238,7 @@ public final class Wallet {
         let meter = Meter()
         let log = LogLines()
         let startedAt = isoNow()
+        let started = monotonicMilliseconds()
         let kind = synced ? "incremental" : "first"
         let ticker = progress.map { tell in
             Task {
@@ -246,12 +252,48 @@ public final class Wallet {
             ticker?.cancel()
             progress?(meter.phases)
         }
+        let shieldedBefore = shielded.snapshot()
+        let dustBefore = dust?.snapshot()
+        let recordBefore = stateFile.record
+        journal.begin()
+        // Both halves at once; each one's failure is its own.
+        async let shieldedRun = outcome { try await syncShielded(self.context(.shielded, meter, log), self.shielded) }
+        async let dustRun: Result<DustSummary, Error>? = dust == nil ? nil : outcome { try await syncDust(self.context(.dust, meter, log), self.dust!) }
+        let (s, d) = await (shieldedRun, dustRun)
+        var errors: [String] = []
         var shieldedSummary: ShieldedSummary?
         var dustSummary: DustSummary?
-        let error = await keepingStateOnFailure {
-            shieldedSummary = try await syncShielded(context(.shielded, meter, log), shielded)
-            if let dust { dustSummary = try await syncDust(context(.dust, meter, log), dust) }
-            // The ledger parameters, read at each sync: how long a path stays valid, and the fee prices of the last sync.
+        var undo: [() throws -> Void] = []
+        switch s {
+        case let .success(summary): shieldedSummary = summary
+        case let .failure(error):
+            errors.append("shielded sync: \(describeError(error))")
+            shielded.restore(shieldedBefore)
+            undo.append { try self.journal.rollback(prefix: self.shielded.prefix + "/") }
+            undo.append { try self.stateFile.update { $0.shielded = recordBefore.shielded } }
+        }
+        if let d, let dust, let dustBefore {
+            switch d {
+            case let .success(summary): dustSummary = summary
+            case let .failure(error):
+                errors.append("Dust sync: \(describeError(error))")
+                dust.restore(dustBefore)
+                undo.append { try self.journal.rollback(prefix: dust.prefix + "/") }
+                undo.append { try self.stateFile.update { $0.dust = recordBefore.dust } }
+            }
+        }
+        if !errors.isEmpty && shieldedSummary == nil && (dust == nil || dustSummary == nil) {
+            // Nothing passed: storage goes back whole.
+            do { try journal.rollback() } catch { errors.append("and storage could not be put back: \(describeError(error))") }
+            stateFile.restore(recordBefore)
+        } else {
+            for step in undo {
+                do { try step() } catch { errors.append("and storage could not be put back: \(describeError(error))") }
+            }
+            journal.commit()
+        }
+        // The ledger parameters, read at each sync that passed in part: how long a path stays valid, and the fee prices.
+        if errors.isEmpty || shieldedSummary != nil || dustSummary != nil {
             await meter.phase("parameters") { note in
                 do {
                     let read = try await ModuleClient(base: server, module: .shielded, transport: transport, meter: meter).parameters()
@@ -262,13 +304,9 @@ public final class Wallet {
                 }
             }
         }
-        // A sync that failed changed nothing: its summaries describe nothing the wallet holds.
-        if error != nil {
-            shieldedSummary = nil
-            dustSummary = nil
-        }
-        let report = SyncReport(startedAt: startedAt, kind: kind, scanner: scanner.name, phases: meter.phases, totals: meter.totals(),
-                                requests: meter.requests, shielded: shieldedSummary, dust: dustSummary, log: log.all, error: error)
+        let report = SyncReport(startedAt: startedAt, wallMs: monotonicMilliseconds() - started, kind: kind, scanner: scanner.name, phases: meter.phases,
+                                totals: meter.totals(), requests: meter.requests, shielded: shieldedSummary, dust: dustSummary, log: log.all,
+                                error: errors.isEmpty ? nil : errors.joined(separator: "; "))
         keep(report)
         return report
     }
@@ -501,6 +539,11 @@ public func feeChains(keys: WalletKeys, wallet: DustWallet) throws -> [FeeChain]
         out.append(FeeChain(chain: chain, value: value, ctime: UInt64(ctime / 1000), height: m.height))
     }
     return out.sorted { compareDecimal($0.value, $1.value) > 0 }
+}
+
+/// What a throwing body gave, as a value.
+func outcome<T>(_ body: () async throws -> T) async -> Result<T, Error> {
+    do { return .success(try await body()) } catch { return .failure(error) }
 }
 
 /// The time now as `toISOString` writes it: `2026-11-30T12:34:56.789Z`.

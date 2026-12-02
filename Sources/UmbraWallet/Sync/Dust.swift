@@ -265,6 +265,14 @@ public final class DustWallet {
     /// Entries of the file's bytes held: where the next read of the file goes on from.
     public var spendsFileHeld: Int { state.start.spends + spendsFileEntries }
 
+    /// The manifest's height when the files hold exactly its counts (a sync's end, unless its manifest was behind the
+    /// files), else nil: the height the topic's next message must follow.
+    public var filesHeight: Int? {
+        guard let m = state.manifest, mapHeld == m.names["first-coins"]?.entries, spendsHeld == m.names["spends"]?.entries,
+              state.changesHeld.map({ $0 == m.names["first-coins-changes"]?.entries }) ?? true else { return nil }
+        return m.height
+    }
+
     /// Puts the bytes of `file/spends` read from the start of chunk `k` (`from`, a byte of the file) in place of what the
     /// copy holds from there, and the entries they hold in place of those in memory from chunk `k`'s first entry. The
     /// chunks are decoded first: bytes that are not whole chunks from `k` change nothing.
@@ -683,18 +691,17 @@ private func dustSyncOnce(_ ctx: SyncContext, _ wallet: DustWallet) async throws
     try await meter.phase("dust · files") { note in
         let before = (wallet.rootsHeld, wallet.spendsFileHeld)
         let start = wallet.state.start
-        let map = try await readTail(client, "first-coins", held: wallet.map, heldFrom: start.firstCoins * firstCoinMapEntryBytes, align: firstCoinMapEntryBytes,
-                                     context: start.firstCoins == 0 ? wallet.context("first-coins") : nil, hash: wallet.mapHash, identity: identity)
-        if let held = wallet.state.changesHeld {
-            do {
-                changeRange = try await client.fileTail("first-coins-changes", from: held * firstCoinChangeBytes, align: firstCoinChangeBytes).bytes
-            } catch is FileShorterThanHeld {
-                try await identity()
-            }
-        }
-        let spends = try await readSpends(client, wallet, identity: identity)
-        let roots = try await readTail(client, "paths", held: wallet.roots, align: nodeBytes, context: wallet.context("paths"), hash: wallet.rootsHash,
-                                       identity: identity)
+        // The four reads at the same time: with no manifest to pin them, each file is read on its own (`spends` after
+        // its entry of `spends-chunks`). Nothing of the wallet changes until all four are in.
+        let (heldMap, heldRoots, mapHash, rootsHash) = (wallet.map, wallet.roots, wallet.mapHash, wallet.rootsHash)
+        let contexts = (start.firstCoins == 0 ? wallet.context("first-coins") : nil, wallet.context("paths"))
+        async let mapRead = readTail(client, "first-coins", held: heldMap, heldFrom: start.firstCoins * firstCoinMapEntryBytes, align: firstCoinMapEntryBytes,
+                                     context: contexts.0, hash: mapHash, identity: identity)
+        async let changesRead = readChangeLog(client, from: wallet.state.changesHeld, identity: identity)
+        async let spendsRead = readSpends(client, wallet, identity: identity)
+        async let rootsRead = readTail(client, "paths", held: heldRoots, align: nodeBytes, context: contexts.1, hash: rootsHash, identity: identity)
+        let (map, changes, spends, roots) = try await (mapRead, changesRead, spendsRead, rootsRead)
+        changeRange = changes
         apply(map, to: &wallet.map, &wallet.mapHash)
         if let spends { try wallet.apply(spends) }
         apply(roots, to: &wallet.roots, &wallet.rootsHash)
@@ -972,6 +979,18 @@ private func scanMap(_ ctx: SyncContext, _ wallet: DustWallet, owner: [UInt8]) a
         wallet.state.scanned = wallet.mapHeld
         note("\(scanned) map entries: \(plural(added.count, "candidate"))")
         return added.count
+    }
+}
+
+/// The change log's tail from entry `from` (a wallet that holds a count of it; none else reads it). Not kept, so not
+/// checked; a log shorter than the count asks `identity`, then reads nothing.
+private func readChangeLog(_ client: ModuleClient, from: Int?, identity: () async throws -> Void) async throws -> [UInt8] {
+    guard let from else { return [] }
+    do {
+        return try await client.fileTail("first-coins-changes", from: from * firstCoinChangeBytes, align: firstCoinChangeBytes).bytes
+    } catch is FileShorterThanHeld {
+        try await identity()
+        return []
     }
 }
 

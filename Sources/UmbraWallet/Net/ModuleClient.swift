@@ -67,10 +67,34 @@ public final class URLSessionTransport: HTTPTransport, @unchecked Sendable {
 /// The most bytes a file route of a sync module answers at once (`FILE_READ_BYTES`).
 public let fileReadLimit = fileReadBytes
 
-/// A file read answered `412`: the file moved on since the manifest whose `etag` the read named.
+/// A file read answered `412`: the file moved on since the `etag` the read named (a manifest's, or a tail's first
+/// answer's).
 public struct MovedOn: Error, CustomStringConvertible, Sendable {
     public let file: String
-    public var description: String { "\(file) moved on since the manifest read" }
+    public var description: String { "\(file) moved on since the etag the read named" }
+}
+
+/// A tail read answered `416` with a size below the bytes the wallet holds: the server's file is not the one the wallet
+/// holds (another chain, a new ledger era, a server behind another). Nothing of the read is appended; the wallet reads
+/// the manifest.
+public struct FileShorterThanHeld: Error, CustomStringConvertible, Sendable {
+    public let file: String
+    /// The byte the read asked from.
+    public let held: Int
+    /// The file's size, as the `416` gives it.
+    public let size: Int
+    public var description: String { "\(file) is \(size) bytes on the server, fewer than the \(held) the wallet holds" }
+}
+
+/// What a tail read brought: the file's bytes from the byte it began at to the file's end, as the last answer gives
+/// it, the file's size, and the last answer's `ETag` (the file's, at that size).
+public struct FileTail: Equatable, Sendable {
+    public let bytes: [UInt8]
+    public let size: Int
+    /// The opaque tag, unquoted; nil when the answer had none.
+    public let etag: String?
+    /// The first answer's `ETag`: the one a pinned read names in `If-Match` on its further ranges.
+    public let firstEtag: String?
 }
 
 /// An error of the wallet's own, with its message (the web wallet's plain `Error`).
@@ -87,6 +111,7 @@ public func describeError(_ error: Error) -> String {
         if case .refusal = e { return "Refusal: \(e.description)" }
         return "ServerError: \(e.description)"
     case let e as MovedOn: return "MovedOn: \(e.description)"
+    case let e as FileShorterThanHeld: return "FileShorterThanHeld: \(e.description)"
     case let e as SyncRestart: return "Restart: \(e.message)"
     case let e as WalletError: return "Error: \(e.message)"
     case let e as URLError: return "NetworkError: \(e.localizedDescription) (\(e.code.rawValue))"
@@ -189,6 +214,85 @@ public final class ModuleClient: @unchecked Sendable {
             at = last
         }
         return out
+    }
+
+    /// The tail of `file/<name>`: its bytes from `from` to its end, with no manifest (`common/public-files.md`, "Reading a
+    /// file's tail"). `Range: bytes=<from>-` with no `If-Match`; each `206`'s `Content-Range` gives what it holds and
+    /// the file's size, and the read goes on from the byte after the last received until an answer ends at the file's
+    /// last byte (the server sends at most its limit, 8 MiB, an answer). A `200` (a range ignored) is the whole file:
+    /// its bytes from `from` on. A `416` whose size is the byte asked from is nothing new; of a smaller size it throws
+    /// `FileShorterThanHeld`. The bytes of all answers together must be whole entries of `align` bytes, else nothing is
+    /// returned. `pinned` (the spend file, whose last chunk a block rewrites): every range after the first names the
+    /// first answer's `ETag` in `If-Match`, and a `412` throws `MovedOn`.
+    public func fileTail(_ name: String, from: Int, align: Int = 1, pinned: Bool = false,
+                         progress: ((Int, Int) -> Void)? = nil) async throws -> FileTail {
+        precondition(from >= 0 && align >= 1, "a tail read from a byte, in entries of at least one byte")
+        let path = ModuleRoutes.file(module, name: name)
+        let what = "file/\(name)"
+        var out: [UInt8] = []
+        var at = from
+        var size = from
+        var etag: String?
+        var firstEtag: String?
+        var answers = 0
+        func done() throws -> FileTail {
+            if out.count % align != 0 {
+                throw RouteAnswerError.server(status: 206, code: "partial-entry",
+                                              message: "\(what): a tail of \(out.count) bytes from byte \(from) is not whole entries of \(align) bytes")
+            }
+            return FileTail(bytes: out, size: size, etag: etag, firstEtag: firstEtag)
+        }
+        func malformed(_ response: HTTPResponse, _ why: String) -> Error {
+            RouteAnswerError.server(status: response.status, code: "wrong-range", message: "\(what): asked bytes from \(at), \(why)")
+        }
+        while true {
+            var headers = ["Range": ModuleRoutes.range(from: at)]
+            if pinned, answers > 0, let firstEtag { headers["If-Match"] = ModuleRoutes.ifMatch(firstEtag) }
+            let (response, started) = try await send("GET", path, headers: headers)
+            answers += 1
+            let down = response.status == 206 || response.status == 200 ? response.body.count : 0
+            count("GET", path, status: response.status, up: 0, down: down, started: started)
+            let tag = entityTag(response.headers["etag"])
+            if answers == 1 { firstEtag = tag }
+            switch response.status {
+            case 206:
+                let header = response.headers["content-range"]
+                guard let range = ContentRange(header), let first = range.first, let last = range.last, let total = range.size else {
+                    throw malformed(response, "got a 206 whose Content-Range is \(header ?? "missing")")
+                }
+                guard first == at else { throw malformed(response, "got bytes \(first) to \(last)") }
+                guard response.body.count == last - first + 1 else {
+                    throw malformed(response, "got \(response.body.count) bytes for the range \(first) to \(last)")
+                }
+                out += response.body
+                size = total
+                etag = tag
+                progress?(out.count, total - from)
+                if last == total - 1 { return try done() }
+                at = last + 1
+            case 200:
+                // A range ignored: the whole file, which replaces what earlier answers brought.
+                if response.body.count < from { throw FileShorterThanHeld(file: what, held: from, size: response.body.count) }
+                out = [UInt8](response.body[response.body.startIndex.advanced(by: from)...])
+                size = response.body.count
+                etag = tag
+                return try done()
+            case 416:
+                let header = response.headers["content-range"]
+                guard let range = ContentRange(header), range.first == nil, let total = range.size else {
+                    throw malformed(response, "got a 416 whose Content-Range is \(header ?? "missing")")
+                }
+                if total < at { throw FileShorterThanHeld(file: what, held: at, size: total) }
+                if total > at { throw malformed(response, "got a 416 for a file of \(total) bytes") }
+                size = total
+                etag = tag
+                return try done()
+            case 412:
+                throw MovedOn(file: what)
+            default:
+                throw failure(response, what)
+            }
+        }
     }
 
     /// `file/<name>` from byte `start` to its end, for a file whose length the manifest does not give (the Dust spend

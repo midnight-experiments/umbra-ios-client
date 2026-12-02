@@ -51,6 +51,185 @@ final class ModuleClientTests: XCTestCase {
         XCTAssertEqual(transport.sent.count, 4)
     }
 
+    // MARK: - The tail read
+
+    /// A stand-in file route: a file that the test may grow or change between two answers, answered as the server
+    /// answers a tail (`206` with at most `limit` bytes and `Content-Range`, `416` with `bytes */<size>`, the `ETag` of
+    /// the file as it is), or with `200` and the whole file when `ignoreRange`.
+    final class TailServer: @unchecked Sendable {
+        var file: [UInt8]
+        var limit: Int
+        var ignoreRange = false
+        /// Called after each answer, with the number of answers so far: a block may land.
+        var after: ((TailServer, Int) -> Void)?
+        private(set) var answers = 0
+
+        init(file: [UInt8], limit: Int) {
+            self.file = file
+            self.limit = limit
+        }
+
+        static func tag(_ bytes: [UInt8]) -> String { Bytes.sha256Hex(bytes) }
+
+        func answer(_ request: HTTPRequest) -> HTTPResponse {
+            defer {
+                answers += 1
+                after?(self, answers)
+            }
+            let tag = TailServer.tag(file)
+            var headers = ["etag": "\"\(tag)\""]
+            if let match = request.headers["If-Match"], match != "\"\(tag)\"" { return HTTPResponse(status: 412, headers: headers, body: Data()) }
+            if ignoreRange { return HTTPResponse(status: 200, headers: headers, body: Data(file)) }
+            let spec = request.headers["Range"]!.dropFirst("bytes=".count)
+            let ends = spec.split(separator: "-", omittingEmptySubsequences: false)
+            let first = Int(ends[0])!
+            if first >= file.count {
+                headers["content-range"] = "bytes */\(file.count)"
+                return HTTPResponse(status: 416, headers: headers, body: Data())
+            }
+            var last = ends[1].isEmpty ? file.count - 1 : Swift.min(Int(ends[1])!, file.count - 1)
+            last = Swift.min(last, first + limit - 1)
+            headers["content-range"] = "bytes \(first)-\(last)/\(file.count)"
+            return HTTPResponse(status: 206, headers: headers, body: Data(file[first...last]))
+        }
+    }
+
+    private func bytes(_ n: Int, seed: Int = 1) -> [UInt8] { (0..<n).map { UInt8(truncatingIfNeeded: ($0 &+ seed) &* 31) } }
+
+    func testATailGrowingBetweenTwoAnswers() async throws {
+        let server = TailServer(file: bytes(36 * 60), limit: 1000)
+        // A block lands after the first answer: 72 bytes more.
+        server.after = { s, n in if n == 1 { s.file += self.bytes(72, seed: 9) } }
+        let transport = StandInTransport { request, _ in server.answer(request) }
+        let meter = Meter()
+        let client = ModuleClient(base: "http://stand-in", module: .shielded, transport: transport, meter: meter)
+        let tail = try await client.fileTail("commitments", from: 36, align: 36)
+        XCTAssertEqual(tail.bytes, Array(server.file[36...]))
+        XCTAssertEqual(tail.size, server.file.count)
+        XCTAssertEqual(tail.etag, TailServer.tag(server.file))
+        XCTAssertEqual(transport.sent.map { $0.headers["Range"]! }, ["bytes=36-", "bytes=1036-", "bytes=2036-"])
+        XCTAssertTrue(transport.sent.allSatisfy { $0.headers["If-Match"] == nil }, "no precondition on an append-only file")
+        XCTAssertEqual(meter.requests.map(\.status), [206, 206, 206])
+        XCTAssertEqual(meter.requests.map(\.bytesDown).reduce(0, +), tail.bytes.count)
+    }
+
+    func testATailInOneAnswerAndNothingNew() async throws {
+        let server = TailServer(file: bytes(36 * 5), limit: 1 << 20)
+        let transport = StandInTransport { request, _ in server.answer(request) }
+        let client = ModuleClient(base: "http://stand-in", module: .shielded, transport: transport, meter: Meter())
+        let all = try await client.fileTail("commitments", from: 0, align: 36)
+        XCTAssertEqual(all, FileTail(bytes: server.file, size: 180, etag: TailServer.tag(server.file), firstEtag: TailServer.tag(server.file)))
+        // A 416 whose size is the byte asked from: nothing new, with the file's etag.
+        let none = try await client.fileTail("commitments", from: 180, align: 36)
+        XCTAssertEqual(none, FileTail(bytes: [], size: 180, etag: TailServer.tag(server.file), firstEtag: TailServer.tag(server.file)))
+        XCTAssertEqual(transport.sent.map { $0.headers["Range"]! }, ["bytes=0-", "bytes=180-"])
+    }
+
+    func testA416OfASmallerSizeIsAnErrorOfItsOwn() async throws {
+        let server = TailServer(file: bytes(36 * 5), limit: 1 << 20)
+        let transport = StandInTransport { request, _ in server.answer(request) }
+        let client = ModuleClient(base: "http://stand-in", module: .shielded, transport: transport, meter: Meter())
+        do {
+            _ = try await client.fileTail("commitments", from: 216, align: 36)
+            XCTFail("a file shorter than held")
+        } catch let error as FileShorterThanHeld {
+            XCTAssertEqual(error.held, 216)
+            XCTAssertEqual(error.size, 180)
+            XCTAssertEqual(describeError(error), "FileShorterThanHeld: file/commitments is 180 bytes on the server, fewer than the 216 the wallet holds")
+        }
+    }
+
+    func testA200ForARangeIsTheWholeFile() async throws {
+        let server = TailServer(file: bytes(36 * 40), limit: 100)
+        server.ignoreRange = true
+        let transport = StandInTransport { request, _ in server.answer(request) }
+        let client = ModuleClient(base: "http://stand-in", module: .shielded, transport: transport, meter: Meter())
+        let tail = try await client.fileTail("commitments", from: 360, align: 36)
+        XCTAssertEqual(tail.bytes, Array(server.file[360...]))
+        XCTAssertEqual(tail.size, server.file.count)
+        XCTAssertEqual(transport.sent.count, 1)
+        // The whole file, shorter than the bytes held.
+        do {
+            _ = try await client.fileTail("commitments", from: 36 * 41, align: 36)
+            XCTFail("a whole file shorter than held")
+        } catch let error as FileShorterThanHeld {
+            XCTAssertEqual(error.size, 36 * 40)
+        }
+    }
+
+    func testAShortAnswerAndAnAnswerThatIsNotWholeEntries() async throws {
+        // A 206 whose body is shorter than its Content-Range.
+        let short = StandInTransport { _, _ in
+            HTTPResponse(status: 206, headers: ["content-range": "bytes 0-99/100", "etag": "\"ab\""], body: Data(count: 60))
+        }
+        do {
+            _ = try await ModuleClient(base: "http://stand-in", module: .shielded, transport: short, meter: Meter()).fileTail("nullifiers", from: 0)
+            XCTFail("a short answer")
+        } catch let error as RouteAnswerError {
+            XCTAssertTrue(error.description.contains("got 60 bytes for the range 0 to 99"), error.description)
+        }
+        // A 206 of other bytes than asked.
+        let elsewhere = StandInTransport { _, _ in
+            HTTPResponse(status: 206, headers: ["content-range": "bytes 0-9/100", "etag": "\"ab\""], body: Data(count: 10))
+        }
+        do {
+            _ = try await ModuleClient(base: "http://stand-in", module: .shielded, transport: elsewhere, meter: Meter()).fileTail("nullifiers", from: 7)
+            XCTFail("another range")
+        } catch let error as RouteAnswerError {
+            XCTAssertTrue(error.description.contains("got bytes 0 to 9"), error.description)
+        }
+        // 50 bytes of a file of 36-byte entries: nothing is returned.
+        let server = TailServer(file: bytes(36 + 50), limit: 1 << 20)
+        let transport = StandInTransport { request, _ in server.answer(request) }
+        do {
+            _ = try await ModuleClient(base: "http://stand-in", module: .shielded, transport: transport, meter: Meter()).fileTail("commitments", from: 36, align: 36)
+            XCTFail("not whole entries")
+        } catch let error as RouteAnswerError {
+            XCTAssertTrue(error.description.contains("is not whole entries of 36 bytes"), error.description)
+        }
+    }
+
+    func testThePinnedFormNamesTheFirstAnswersEtagAndReportsA412() async throws {
+        let server = TailServer(file: bytes(2500), limit: 1000)
+        let transport = StandInTransport { request, _ in server.answer(request) }
+        let client = ModuleClient(base: "http://stand-in", module: .dust, transport: transport, meter: Meter())
+        let tail = try await client.fileTail("spends", from: 100, pinned: true)
+        XCTAssertEqual(tail.bytes, Array(server.file[100...]))
+        XCTAssertEqual(tail.etag, tail.firstEtag)
+        let tag = "\"\(TailServer.tag(server.file))\""
+        XCTAssertEqual(transport.sent.map { $0.headers["If-Match"] }, [nil, tag, tag])
+        // The last chunk rewritten between two answers: the next range's If-Match fails.
+        server.after = { s, n in if n == 4 { s.file[2400] ^= 0xff } }
+        do {
+            _ = try await client.fileTail("spends", from: 100, pinned: true)
+            XCTFail("a 412")
+        } catch let error as MovedOn {
+            XCTAssertEqual(error.file, "file/spends")
+        }
+        XCTAssertEqual(transport.sent.count, 5)
+    }
+
+    func testContentRangeAndEntityTag() {
+        XCTAssertEqual(ContentRange("bytes 0-9/10"), ContentRange("bytes 0-9/10"))
+        let r = ContentRange("bytes 2700000-2739887/2739888")
+        XCTAssertEqual(r?.first, 2_700_000)
+        XCTAssertEqual(r?.last, 2_739_887)
+        XCTAssertEqual(r?.size, 2_739_888)
+        let none = ContentRange("bytes */2739888")
+        XCTAssertNil(none?.first)
+        XCTAssertEqual(none?.size, 2_739_888)
+        XCTAssertEqual(ContentRange("bytes 0-9/*")?.size, Optional<Int>.none)
+        XCTAssertNotNil(ContentRange("bytes 0-9/*"))
+        for bad in [nil, "", "bytes 9-0/10", "bytes 0-10/10", "items 0-9/10", "bytes */*", "bytes 0-/10", "bytes -1-9/10", "bytes 0-9"] {
+            XCTAssertNil(ContentRange(bad), bad ?? "nil")
+        }
+        XCTAssertEqual(entityTag("\"ab12\""), "ab12")
+        XCTAssertNil(entityTag("W/\"ab12\""))
+        XCTAssertNil(entityTag("ab12"))
+        XCTAssertNil(entityTag(nil))
+        XCTAssertEqual(ModuleRoutes.range(from: 36), "bytes=36-")
+    }
+
     func testMovedOnARefusalAndTheRetry() async throws {
         let transport = StandInTransport { request, n in
             if request.url.path.hasSuffix("/file/nullifiers") { return HTTPResponse(status: 412, headers: [:], body: Data()) }

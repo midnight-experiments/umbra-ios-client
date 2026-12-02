@@ -192,3 +192,14 @@ extension Wallet {
         return changed || recordsChanged
     }
 }
+
+/// Specks as DUST with 6 decimals, cut and not rounded, as the web wallet's draft note writes them (one DUST is 10^15
+/// specks). Text that is not a whole number of specks gives "0.000000".
+public func dustText(specks: String) -> String {
+    guard !specks.isEmpty, specks.allSatisfy({ $0.isASCII && $0.isNumber }) else { return "0.000000" }
+    // The last 9 digits are below a millionth of a DUST; of what is left, the last 6 are the decimals.
+    let padded = String(repeating: "0", count: max(0, 16 - specks.count)) + specks
+    let micro = padded.dropLast(9)
+    let whole = micro.dropLast(6).drop(while: { $0 == "0" })
+    return "\(whole.isEmpty ? "0" : String(whole)).\(micro.suffix(6))"
+}

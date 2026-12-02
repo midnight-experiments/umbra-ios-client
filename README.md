@@ -548,11 +548,24 @@ servers' new file `ETag`, syncs on request only) was merged under sending:
   balances as before), Send opened and its sync (137 ms, 18 requests at 3,670,549), the review of 1 pssUSD to test
   wallet B (one coin of 100, change 99, the root of 3,670,549, 4 proofs "not measured on this device yet", the
   material missing, Send now disabled), then closed: nothing proved, nothing sent.
-- **Not tested**: a real node (nothing was submitted to, or asked a verdict of, any node but the stand-in); a test
-  wallet's transfer past its review; a phone; a transfer that never reaches a block until its `goodUntil` passes, in
-  the app (the library's settling of it is a Mac test); the review's estimate against a phone's proof times; the
-  transfers sent settled by an update that reads privately (a sync settles them in the UI tests; the update's settling
-  follows the web wallet's `#run` and has no test of its own).
+
+One transfer on Preprod from the same simulator, on 2026-12-02 (UTC): test wallet A to test wallet B, the Debug app,
+this Mac's server and the node `wss://preprod-rpc.zkdojo.com`:
+
+- 1 pssUSD: one coin of 100 spent (position 69,420), change 99, the root of height 3,672,975 (the sync opening Send
+  made). The proving material downloaded from the review (12 files, 30.9 MB on disk). Send now: Build 56 ms, the root
+  against the node 1.12 s, Prove 3.03 s (4 proofs, 8 threads, 18.5 kB), the node's verdict 1.18 s ("the node would take
+  it now"), Submit 18.84 s to "finalized in block 3,672,993" (4.6 s to the block). Hash
+  `3c735564630cad92729737a12bd3343d1a070f876bc84b4e4cb0c16ee823269f`.
+- The fee, 385,524,859,401,903 specks (0.3855 DUST) from Dust chain 1052, equals the drafts of the same transfer by
+  `umbra-sync` and by the web wallet at height 3,672,939. The app wrote it as "0.000000 DUST" in the Build step's note
+  and in Transfers sent; a fee under 1 DUST now keeps its digits ("0.385524 DUST", `dustText`).
+- Test wallet B, read with `umbra-sync`: pssUSD 400 to 401, one new coin of 1 at position 76,119. Test wallet A, in the
+  app: an update that read privately showed the coin of 100 spent and the change of 99 at position 76,118 (pssUSD
+  3,850 to 3,849) and settled Transfers sent ("A sync saw its coins spent").
+- **Not tested**: a phone; a refusal, an expired root or a silence from a real node (the stand-in's only); a transfer
+  that never reaches a block until its `goodUntil` passes, in the app (the library's settling of it is a Mac test); the
+  review's estimate against a phone's proof times.
 
 ## The app: UmbraDB PIR Wallet
 

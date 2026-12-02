@@ -246,4 +246,20 @@ final class SentTransferTests: XCTestCase {
             XCTAssertEqual((error as? WalletError)?.message, "the transfer's Dust spend is too old for the chain to take: prepare it again")
         }
     }
+
+    /// A fee's text: specks as DUST with 6 decimals, cut, a fee under 1 DUST included (the fee of the transfer made on
+    /// Preprod on 2026-12-02 was 385,524,859,401,903 specks).
+    func testDustText() {
+        XCTAssertEqual(dustText(specks: "385524859401903"), "0.385524")
+        XCTAssertEqual(dustText(specks: "1980000000000000"), "1.980000")
+        XCTAssertEqual(dustText(specks: "999999999999999"), "0.999999")
+        XCTAssertEqual(dustText(specks: "1000000000000000"), "1.000000")
+        XCTAssertEqual(dustText(specks: "1000000000"), "0.000001")
+        XCTAssertEqual(dustText(specks: "999999999"), "0.000000")
+        XCTAssertEqual(dustText(specks: "0"), "0.000000")
+        XCTAssertEqual(dustText(specks: "50000000000000000000"), "50000.000000")
+        XCTAssertEqual(dustText(specks: "123456789012345678901234567890"), "123456789012345.678901")
+        XCTAssertEqual(dustText(specks: ""), "0.000000")
+        XCTAssertEqual(dustText(specks: "-5"), "0.000000")
+    }
 }

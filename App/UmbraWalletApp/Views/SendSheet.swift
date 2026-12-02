@@ -1,5 +1,8 @@
 // The Send sheet: the web wallet's form (`sendSheet` in `src/ui/main.ts`): the token with what can be sent now, the
-// shielded address to send to, the amount with Max, and Review, which checks them. Opening the sheet starts a sync
+// shielded address to send to, the amount with Max, and Review, which checks them. Beside the address, a button opens
+// the app's fixed address book (`AddressBook` in the package): the entries of the wallet's network but its own address,
+// each its name and its address shortened; a choice puts the whole address in the field, in place of what it held. With
+// no entry left, no button. Nothing is added to the book, changed or removed in the app. Opening the sheet starts a sync
 // (specification 00072, FR-013): the form says so while it runs, Review waits for it, and a sync that failed is said
 // with its reason (Send now then syncs first when the last sync that passed is over 3 minutes old). The review shows
 // the figures that need no proof (the amount, where it goes, the coins the transfer would spend and the change back to
@@ -20,6 +23,8 @@ struct SendSheet: View {
     @EnvironmentObject var prover: ProverModel
     @EnvironmentObject var transfer: TransferModel
     @Environment(\.dismiss) private var dismiss
+    /// Whether the address book's list is open.
+    @State private var bookOpen = false
 
     var body: some View {
         NavigationStack {
@@ -56,6 +61,9 @@ struct SendSheet: View {
     @ViewBuilder
     private func form(_ view: WalletView) -> some View {
         let types = types(view)
+        // The address book's entries this wallet is offered: of its network (the one the address is checked against),
+        // not its own address.
+        let book = addressBookEntries(ownAddress: view.addresses.shielded, network: view.network)
         if types.isEmpty {
             List {
                 syncState
@@ -75,12 +83,24 @@ struct SendSheet: View {
                     .accessibilityIdentifier("send-token")
                 }
                 Section {
-                    // One line that scrolls: a field that wraps an address hyphenates it where it breaks.
-                    TextField("mn_shield-addr_\(view.network)1…", text: $model.send.address)
-                        .font(.callout.monospaced())
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                        .accessibilityIdentifier("send-address")
+                    HStack {
+                        // One line that scrolls: a field that wraps an address hyphenates it where it breaks.
+                        TextField("mn_shield-addr_\(view.network)1…", text: $model.send.address)
+                            .font(.callout.monospaced())
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                            .accessibilityIdentifier("send-address")
+                        if !book.isEmpty {
+                            // Bordered, as Max is: a tap on the row's field does not reach it.
+                            Button { bookOpen = true } label: {
+                                Image(systemName: "book.closed")
+                            }
+                            .buttonStyle(.bordered)
+                            .accessibilityLabel("Address book")
+                            .accessibilityHint("Puts one of the app's named addresses in the field.")
+                            .accessibilityIdentifier("send-address-book")
+                        }
+                    }
                 } header: {
                     Text("To (a shielded address)")
                 }
@@ -121,6 +141,9 @@ struct SendSheet: View {
             .scrollDismissesKeyboard(.interactively)
             .onAppear {
                 if !types.contains(model.send.type) { model.send.type = types[0] }
+            }
+            .sheet(isPresented: $bookOpen) {
+                AddressBookList(entries: book) { model.send.address = $0.address }
             }
         }
     }
@@ -383,6 +406,69 @@ struct SendSheet: View {
         case .failed: return .danger
         case .skipped: return .warning
         case .waiting, .running: return .plain
+        }
+    }
+}
+
+/// The address book's list, over the Send sheet: each entry offered, its name and its address shortened; a tap gives the
+/// entry to `choose` and closes the list. It only reads the book.
+private struct AddressBookList: View {
+    let entries: [AddressBookEntry]
+    let choose: (AddressBookEntry) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.dynamicTypeSize) private var textSize
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section {
+                    ForEach(entries, id: \.name) { entry in
+                        Button {
+                            choose(entry)
+                            dismiss()
+                        } label: {
+                            // The text's own colours: in a list a button's `.primary` and `.secondary` are shades of the tint.
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(entry.name).foregroundStyle(Color.primary)
+                                Text(shortAddress(entry.address)).font(.footnote.monospaced()).foregroundStyle(Color.secondary)
+                            }
+                            .fixedSize(horizontal: false, vertical: true)
+                        }
+                        // VoiceOver reads the name, then the address shortened.
+                        .accessibilityLabel(entry.name)
+                        .accessibilityValue(shortAddress(entry.address))
+                        .accessibilityHint("Puts this address in the field To.")
+                        .accessibilityIdentifier("address-book-" + entry.name.lowercased().split(separator: " ").joined(separator: "-"))
+                    }
+                } footer: {
+                    Text("Named addresses that come with the app. A choice puts its whole address in the field To; none can be added or "
+                         + "changed here.")
+                }
+            }
+            .navigationTitle("Address book")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Close") { dismiss() }
+                        .accessibilityIdentifier("address-book-close")
+                }
+            }
+        }
+        // Half the screen, which three entries fill; the whole screen at an accessibility text size, where each wraps.
+        .presentationDetents(textSize.isAccessibilitySize ? [.large] : [.medium, .large])
+        .opaqueSheet()
+    }
+}
+
+private extension View {
+    /// The list's own background under the sheet, where iOS 16.4 and later allow it: a sheet at half the screen is
+    /// otherwise see-through on iOS 26, and the form's Review button shows through it as a blurred shape.
+    @ViewBuilder
+    func opaqueSheet() -> some View {
+        if #available(iOS 16.4, *) {
+            presentationBackground(Color(uiColor: .systemGroupedBackground))
+        } else {
+            self
         }
     }
 }

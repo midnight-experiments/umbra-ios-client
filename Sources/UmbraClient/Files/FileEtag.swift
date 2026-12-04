@@ -11,14 +11,15 @@
 //                    ‖ 0x00
 //                    ‖ genesis                    32 bytes
 //                    ‖ era                        8 bytes, unsigned, little-endian
-//                    ‖ length(module) ‖ module    1 byte, then ASCII
-//                    ‖ length(name)   ‖ name      1 byte, then ASCII
+//                    ‖ length(module) ‖ module    unsigned LEB128, then ASCII
+//                    ‖ length(name)   ‖ name      unsigned LEB128, then ASCII
 //                    ‖ content hash ) )           32 bytes
 // ```
 //
-// `era` is the manifest's `eraFirstHeight`, and 0 for a module whose manifest has none (`mod-shielded`). Only the content
-// hash depends on the file's size: `ContentHash` keeps it running, so a wallet that appends a tail hashes the tail's
-// bytes alone, then about a hundred bytes around the hash.
+// `era` is the manifest's `eraFirstHeight`, and 0 for a module whose manifest has none (`mod-shielded`). A length is
+// unsigned LEB128, which under 128 is one byte holding the length; a name is at most 64 characters (`isName`), so each
+// length is written here as that one byte. Only the content hash depends on the file's size: `ContentHash` keeps it
+// running, so a wallet that appends a tail hashes the tail's bytes alone, then about a hundred bytes around the hash.
 
 import CryptoKit
 import Foundation

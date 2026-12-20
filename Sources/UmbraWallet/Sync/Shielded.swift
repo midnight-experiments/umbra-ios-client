@@ -1,15 +1,15 @@
 // The shielded half's part of an update against `mod-shielded` at one target height T, as the client documents give it
-// (UmbraDB `96998ed9`, `docs/private-sync/common/public-files.md`, "Every file at one height"). Ported from the web
+// (UmbraDB `07fe2633`, `docs/private-sync/common/public-files.md`, "Every file at one height"). Ported from the web
 // wallet's `src/sync/shielded.ts`:
 //
 // 1. `file/commitments`, `file/nullifiers` and the group roots `file/paths`, each's missing bytes as of T
-//    (`GET /mod-shielded/<T>/file/<name>`, `Range: bytes=<held>-`, no precondition), at the same time; each copy held
+//    (`GET /shielded/<T>/file/<name>`, `Range: bytes=<held>-`, no precondition), at the same time; each copy held
 //    from byte 0 checked against T's `ETag` of the answer that reached its end (`FileCheck.swift`); at a first sync with
 //    a start date, the date map first, read whole as of T, for where each file starts;
 // 2. the scan of the new commitment entries on the device (every match a candidate, found at T), and every coin's
 //    nullifier compared with the new nullifier entries, with no request;
 // 3. for a private read (a sync, or what was found due after the wallet's delay), or a wallet that knows no chain yet:
-//    the manifest of T (`GET /mod-shielded/<T>/manifest`), each file's count its count and each file held from byte 0
+//    the manifest of T (`GET /shielded/<T>/manifest`), each file's count its count and each file held from byte 0
 //    checked against its etag (a first sync's files, and the bytes the topic's messages appended, are checked here);
 // 4. for a private read: the masks that changed at T, the candidates' records in a padded call to `commitments` at T
 //    (each settled by decrypting the coin and recomputing its commitment), and one padded call to `paths` for the groups

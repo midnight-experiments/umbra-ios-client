@@ -186,8 +186,8 @@ extension UmbraWalletAppUITests {
             // timeout), or about 120 s at the largest size, where the checks scroll through eight rows: a request times out
             // after 60 s and is sent again (twice at most), so the first two are held 61 s each and the third is answered.
             control("mark", body: "status: a sync held\(suffix)")
-            control("hold", body: size == nil ? #"{"match":"^/mod-shielded/[0-9]+/manifest","ms":58000,"times":1}"#
-                : #"{"match":"^/mod-shielded/[0-9]+/manifest","ms":61000,"times":2}"#)
+            control("hold", body: size == nil ? #"{"match":"^/shielded/[0-9]+/manifest","ms":58000,"times":1}"#
+                : #"{"match":"^/shielded/[0-9]+/manifest","ms":61000,"times":2}"#)
             tab(app, "Wallet")
             openStatus(app)
             app.buttons["sync-incremental"].tap()
@@ -203,7 +203,7 @@ extension UmbraWalletAppUITests {
 
             // A problem: every Dust request closed.
             control("mark", body: "status: a problem\(suffix)")
-            control("fail", body: #"{"prefix":"/mod-dust/"}"#)
+            control("fail", body: #"{"prefix":"/dust/"}"#)
             tab(app, "Wallet")
             openStatus(app)
             app.buttons["sync-incremental"].tap()
@@ -232,7 +232,7 @@ extension UmbraWalletAppUITests {
         tab(app, "Details")
         let before = syncHeader(app, full: true).label
         control("mark", body: "Full Sync")
-        let files = received("/mod-shielded/file/commitments")
+        let files = received("/shielded/file/commitments")
         Thread.sleep(forTimeInterval: 1.5)
         openStatus(app)
         XCTAssertEqual(statusValue(app, "status-socket"), "Yes, connected")
@@ -242,7 +242,7 @@ extension UmbraWalletAppUITests {
         wait(for: [expectation(for: following, evaluatedWith: app.buttons["sync-status"])], timeout: 60)
         let after = syncHeader(app, full: true).label
         XCTAssertNotEqual(after, before, "a new full sync")
-        XCTAssertGreaterThan(received("/mod-shielded/file/commitments"), files, "the commitments file read again")
+        XCTAssertGreaterThan(received("/shielded/file/commitments"), files, "the commitments file read again")
         record("status.txt", "full sync, live\t\(before) → \(after)\t\(try walletStores().joined(separator: " "))")
         // The key kept: a new launch opens the wallet from the Keychain, with no words typed.
         app.terminate()

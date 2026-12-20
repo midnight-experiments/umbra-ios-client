@@ -66,7 +66,7 @@ case "$MODE" in
     node "$HERE/scripts/stand-in-server.mjs" --upstream "$UPSTREAM" --port "$PORT" --log "$OUT/stand-in.jsonl" --topics --made-up-frames --control \
       > "$OUT/stand-in.log" 2>&1 &
     STAND_IN_PID=$!
-    for _ in $(seq 1 60); do curl -s -o /dev/null "http://127.0.0.1:$PORT/mod-shielded/manifest" && break; sleep 0.5; done
+    for _ in $(seq 1 60); do curl -s -o /dev/null "http://127.0.0.1:$PORT/shielded/manifest" && break; sleep 0.5; done
     setenv STAND_IN "http://127.0.0.1:$PORT"
     # A port where nothing listens, for the Config tests' wrong addresses, and the node the good one names.
     CLOSED=""

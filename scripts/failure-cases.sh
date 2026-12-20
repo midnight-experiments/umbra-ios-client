@@ -74,7 +74,7 @@ case_run wrong-genesis fails --manifest-genesis 11111111111111111111111111111111
 case_run 412-always fails --fail-file nullifiers --fail-times 1000
 case_run gone-mid-sync fails --gone-after 1
 case_run gone-port fails
-case_run dust-gone fails --gone-path /mod-dust/
+case_run dust-gone fails --gone-path /dust/
 
 # A height out of the window: the stand-in pins the latest manifest, the wallet waits until that height has left the
 # real server's window of 20 heights, then syncs: the server refuses the pinned height.
@@ -83,7 +83,7 @@ sync --syncs 0 --out "$OUT/height-gone-before.json" > /dev/null 2>&1
 before=$(digest)
 pinned=$(grep -oE 'mod-shielded at [0-9]+' "$OUT/window-pin-stand-in.log")
 sleep "${WINDOW_WAIT:-150}"
-oldest=$(curl -s "$SERVER/mod-shielded/manifest" | node -e 'let t = ""; process.stdin.on("data", (d) => (t += d)).on("end", () => console.log(JSON.parse(t).oldestHeight))')
+oldest=$(curl -s "$SERVER/shielded/manifest" | node -e 'let t = ""; process.stdin.on("data", (d) => (t += d)).on("end", () => console.log(JSON.parse(t).oldestHeight))')
 sync --out "$OUT/height-gone-after.json" > "$OUT/height-gone.log" 2>&1
 status=$?
 stop

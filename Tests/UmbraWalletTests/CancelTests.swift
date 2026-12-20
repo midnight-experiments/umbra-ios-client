@@ -123,7 +123,7 @@ final class CancelTests: XCTestCase {
         let outcome = await wallet.update(readFiles: true)
         XCTAssertNil(wallet.lastUpdate?.error)
         XCTAssertEqual(outcome.shielded, 6 + 6, "commitment entries 5 to 10 and nullifier entries 4 to 9, as from height 2")
-        XCTAssertTrue(module.lines(from: from).contains("mod-shielded/5/file/nullifiers bytes=28- 206"), module.lines(from: from).joined(separator: "\n"))
+        XCTAssertTrue(module.lines(from: from).contains("shielded/5/file/nullifiers bytes=28- 206"), module.lines(from: from).joined(separator: "\n"))
         XCTAssertEqual(wallet.shielded.state.filesHeight, 5)
     }
 

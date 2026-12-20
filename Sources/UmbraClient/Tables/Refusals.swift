@@ -112,7 +112,7 @@ public struct ServedState: Sendable {
     public let oldest: Int?
     /// `mod-dust`: the first height of the ledger era served.
     public let eraFirstHeight: Int?
-    /// The route prefix of the module, `/mod-shielded`.
+    /// The route prefix of the module, its area: `/shielded`.
     public let prefix: String
     private let manifests: [Int: Manifest]
 

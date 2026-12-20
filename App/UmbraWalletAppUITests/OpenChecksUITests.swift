@@ -63,10 +63,17 @@ extension UmbraWalletAppUITests {
         return digits.first.flatMap { Int($0) } ?? -1
     }
 
+    /// How many text frames the stand-in received so far on the topics' sockets whose text is exactly `text`.
+    func frames(_ text: String) -> Int {
+        let answer = control("count?frame=\(text.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? text)", method: "GET")
+        let digits = answer.split(whereSeparator: { !$0.isNumber })
+        return digits.first.flatMap { Int($0) } ?? -1
+    }
+
     /// A file's route, as of a height or the latest (the server's height): what an update with nothing found sends.
-    static let fileRoutes = "^/mod-(shielded|dust)/([0-9]+/)?file/"
+    static let fileRoutes = "^/(shielded|dust)/([0-9]+/)?file/"
     /// A manifest's route, of a height or the latest.
-    static let manifestRoutes = "^/mod-(shielded|dust)/([0-9]+/)?manifest"
+    static let manifestRoutes = "^/(shielded|dust)/([0-9]+/)?manifest"
 
     /// Appends a line to `CHECKS/<file>`, when `CHECKS` is set.
     func record(_ file: String, _ line: String) {
@@ -518,7 +525,7 @@ extension UmbraWalletAppUITests {
 
         // Following: Incremental Sync, held in its Dust half (the follower starts no sync of its own).
         control("mark", body: "hold while following")
-        control("hold", body: #"{"match":"^/mod-dust/[0-9]+/manifest","ms":20000,"times":1}"#)
+        control("hold", body: #"{"match":"^/dust/[0-9]+/manifest","ms":20000,"times":1}"#)
         let held = { self.control("held", method: "GET").contains(#""waiting":1"#) }
         openStatus(app)
         app.buttons["sync-incremental"].tap()
@@ -542,7 +549,7 @@ extension UmbraWalletAppUITests {
         save(app, expect: "Saved and synced.")
         tab(app, "Wallet")
         control("mark", body: "hold, not following")
-        control("hold", body: #"{"match":"^/mod-dust/[0-9]+/manifest","ms":20000,"times":1}"#)
+        control("hold", body: #"{"match":"^/dust/[0-9]+/manifest","ms":20000,"times":1}"#)
         openStatus(app)
         app.buttons["sync-incremental"].tap()
         XCTAssertTrue(poll(60, held), "a request held")
@@ -578,7 +585,7 @@ extension UmbraWalletAppUITests {
         wait(for: [expectation(for: following, evaluatedWith: status)], timeout: 60)
         tab(app, "Details")
         control("mark", body: "Dust routes failing")
-        control("fail", body: #"{"prefix":"/mod-dust/"}"#)
+        control("fail", body: #"{"prefix":"/dust/"}"#)
         openStatus(app)
         app.buttons["sync-incremental"].tap()
         // The failure shows in the header of the last incremental sync.

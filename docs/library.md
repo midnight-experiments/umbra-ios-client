@@ -36,7 +36,11 @@ TypeScript (each file names its source): the table layer (profile, shapes, place
 calls, refusals, routes, changes), the record formats (shielded, Dust spends and first coins, the date map, LEB128), the
 file `ETag`, the topics' messages, the ledger parameters, the Merkle paths with the tree hash given by the caller, the
 IPIR+SP sizes and the masks file. Its tests run UmbraDB's client vectors, copied into `vendor/umbradb/` by
-`scripts/vendor-umbradb-vectors.sh` from one UmbraDB commit (`vendor/umbradb/COMMIT`). What only the ledger computes
+`scripts/vendor-umbradb-vectors.sh` from one UmbraDB commit (`vendor/umbradb/COMMIT`, now `07fe2633`, the first with
+the routes and topics named by area). A sync module's name (`mod-shielded`, `mod-dust`, `SyncModule`'s raw value) is its
+identity in a manifest's checks and a file's `ETag`; its routes and its topic are under its area (`SyncModule.area`:
+`/shielded/…` and `shielded.generations`, `/dust/…` and `dust.generations`), and the ledger parameters are
+`/chain/parameters`. What only the ledger computes
 (the tree hash, Dust coins derived from a record or a spend) is asserted by `UmbraWallet`'s tests, with the Rust
 library.
 
@@ -47,14 +51,14 @@ every file at one block height T. The shielded half and the Dust half run at the
 the same time. A half whose sync fails goes back to what it held, in memory and in storage
 (`Storage/SyncJournal.swift`); the other half's result stands.
 
-| Step | Shielded (`mod-shielded`) | Dust (`mod-dust`) |
+| Step | Shielded (`mod-shielded`, under `/shielded`) | Dust (`mod-dust`, under `/dust`) |
 |---|---|---|
 | The target height T | A topic message's height, or the server's height: the `X-Umbra-Height` of a `416` to a range no file reaches; never below a height the wallet saw or holds its files at | The same T |
 | The files as of T, at the same time | `commitments`, `nullifiers` and the group roots of `paths`: from the bytes held to the file's end (a first sync from byte 0, or from the date map's pointer when a start date is set). T is stored with the files | The first-coins map and its change log, the commitment tree's group roots, `spends` from the chunk holding its next entry |
 | T refused | `409 height-ahead`: asked again after 1, 2, 4, 8, then every 10 s. `410`: every file read again as of the `latest` the refusal names, at most 5 times; a new chain or era starts the half again | The same |
 | The files checked (`Sync/FileCheck.swift`) | A copy held from byte 0 hashes, with the genesis, the era, the module and the name, to T's `ETag`; a difference appends nothing and the file is read whole again. A first sync checks against the manifest of T | The same, `spends` included; `generation-paths` against the manifest's `etag` |
 | On the device | The scan of the new commitment entries (Metal, or the CPU's threads): every match is a candidate; every coin's nullifier against the new nullifier entries | The map against the Dust public key; the change log's entries of the wallet's own Night records |
-| The manifest of T | `GET /mod-shielded/<T>/manifest`, its genesis and era checked; never the latest manifest | The same; the generation tree's group roots as of T |
+| The manifest of T | `GET /shielded/<T>/manifest`, its genesis and era checked; never the latest manifest | The same; the generation tree's group roots as of T |
 | Masks | The blocks served of `commitments` and `paths` at T; a returning wallet only the blocks that changed | The same for `paths`, `first-coins`, `generation-paths` |
 | PIR calls, padded, at T | `commitments`: the candidates' records, each settled by decrypting the coin and recomputing its commitment. `paths`: the groups of the coins without a full record | `first-coins`: the candidates' records. `paths`: the group of every coin the walk reached. `generation-paths`: the chains' Night records |
 | With no request | Spends, from the nullifier file's 7 bytes an entry | Where a chain goes, from the spend file's 4 bytes an entry (the walk) |
@@ -102,7 +106,7 @@ A private read is due once something waits and the wallet's delay (`WalletOption
 0 by default) has passed since it was found. With nothing found an update sends no manifest, mask or call.
 
 `Follow.swift` keeps one WebSocket to the server (`ws://` for `http://`, `wss://` for `https://`), subscribed to
-`mod-shielded.generations` and `mod-dust.generations`:
+`shielded.generations` and `dust.generations`:
 
 - **A message in step** (its height follows the files' height): its bytes are appended to the files held and compared
   with the wallet's keys on the device; nothing is sent unless a private read is due.

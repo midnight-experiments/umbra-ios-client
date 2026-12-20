@@ -71,6 +71,12 @@ DEVELOPMENT_TEAM=<team identifier> scripts/run-device.sh
 | Midnight node | `wss://preprod-rpc.zkdojo.com` |
 | Proving material | `https://srs.midnight.network/` |
 
+**The server's revision**: the app asks UmbraDB's routes and topics by area, as UmbraDB serves them from `07fe2633`
+on: `/shielded/…`, `/dust/…`, `/chain/parameters`, and the topics `shielded.generations` and `dust.generations`. An
+earlier server, which named them by module (`/mod-shielded/…`, `mod-shielded.generations`), answers each route `404`
+and the subscription with a `not-found` error frame, and the app does not sync from it. Synced data kept on the device
+from before stays valid.
+
 A server of one's own is typed in Config, or set as a build's default (`SERVER` and `NODE` of
 `scripts/run-device.sh`; `UMBRA_DEFAULT_SERVER` and `UMBRA_DEFAULT_NODE` in `App/project.yml`). Plain HTTP is allowed
 to local addresses only. UmbraDB's

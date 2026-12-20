@@ -293,6 +293,18 @@ final class UmbraWalletAppUITests: XCTestCase {
         let server = testAddress(app, "server", Self.localServer)
         XCTAssertTrue(server.hasPrefix("Works"), server)
         XCTAssertTrue(server.contains("genesis as expected; mod-shielded answers; mod-dust answers; the topics' WebSocket subscribes"), server)
+        // The same Test through the stand-in, which counts what it is sent: the three routes and the subscription, each
+        // once, under the areas' names, and nothing else (no wallet is open).
+        if !standIn.isEmpty {
+            let routes = ["^/chain/parameters$", "^/shielded/manifest$", "^/dust/manifest$"]
+            let subscribe = #"{"type":"subscribe","topics":["shielded.generations"]}"#
+            let before = routes.map { received(match: $0) } + [frames(subscribe), received("/")]
+            let through = testAddress(app, "server", standIn)
+            XCTAssertTrue(through.hasPrefix("Works"), through)
+            XCTAssertTrue(through.contains("mod-shielded answers; mod-dust answers; the topics' WebSocket subscribes"), through)
+            let after = routes.map { received(match: $0) } + [frames(subscribe), received("/")]
+            XCTAssertEqual(zip(after, before).map { $0 - $1 }, [1, 1, 1, 1, 3], "the Test's requests and its subscription, as the stand-in received them")
+        }
         let wrongServer = testAddress(app, "server", "http://127.0.0.1:\(closed)")
         XCTAssertTrue(wrongServer.hasPrefix("Failed: unreachable"), wrongServer)
 
@@ -405,7 +417,7 @@ final class UmbraWalletAppUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["shielded · scan"].waitForExistence(timeout: 5))
         XCTAssertTrue(el(app, "requests-full").exists)
         el(app, "requests-full").tap()
-        XCTAssertTrue(app.staticTexts["GET /mod-shielded/3652800/manifest"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["GET /shielded/3652800/manifest"].waitForExistence(timeout: 5))
         app.openSection("scan")
         app.reveal(app.buttons["measure-scan"])
         app.buttons["measure-scan"].tap()

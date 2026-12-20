@@ -1,5 +1,5 @@
-// Following new heights: the wallet's WebSocket to the server's topics `mod-shielded.generations` and
-// `mod-dust.generations` (UmbraDB's `docs/private-sync/common/generations-topic.md`), the files kept current between
+// Following new heights: the wallet's WebSocket to the server's topics `shielded.generations` and
+// `dust.generations` (UmbraDB's `docs/private-sync/common/generations-topic.md`), the files kept current between
 // syncs, and the socket's record. Ported from the class `Follow` of the web wallet's `src/wallet.ts` and its socket's
 // record (`SocketView`, the last 50 frames).
 //

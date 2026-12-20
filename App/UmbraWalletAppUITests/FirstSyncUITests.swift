@@ -31,8 +31,8 @@ extension UmbraWalletAppUITests {
         let app = launch(fixture: false)
         try configureStandIn(app, persist: false, follow: false)
         control("mark", body: "first sync, held at the commitments file and at the ledger parameters")
-        control("hold", body: #"{"match":"^/mod-shielded/[0-9]+/file/commitments","ms":12000,"times":1}"#)
-        control("hold", body: #"{"prefix":"/core-ledger-parameters/","ms":12000,"times":1}"#)
+        control("hold", body: #"{"match":"^/shielded/[0-9]+/file/commitments","ms":12000,"times":1}"#)
+        control("hold", body: #"{"prefix":"/chain/parameters","ms":12000,"times":1}"#)
         openPublicPhrase(app)
 
         let title = app.staticTexts["first-sync-title"]
@@ -70,7 +70,7 @@ extension UmbraWalletAppUITests {
         let app = launch(fixture: false)
         try configureStandIn(app, persist: false, follow: false)
         control("mark", body: "first sync, the shielded routes failing")
-        control("fail", body: #"{"prefix":"/mod-shielded/"}"#)
+        control("fail", body: #"{"prefix":"/shielded/"}"#)
         openPublicPhrase(app)
 
         let retry = app.buttons["first-sync-retry"]

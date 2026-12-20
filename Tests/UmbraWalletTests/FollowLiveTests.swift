@@ -61,7 +61,7 @@ final class FollowLiveTests: XCTestCase {
         while Date().timeIntervalSince(started) < 120 {
             try await Task.sleep(nanoseconds: 500_000_000)
             let view = await owner.view()
-            applied = view.log.flatMap(\.messages).filter { $0.topic == "mod-shielded.generations" && $0.outcome == .applied }.count
+            applied = view.log.flatMap(\.messages).filter { $0.topic == "shielded.generations" && $0.outcome == .applied }.count
             if applied >= 3 { break }
         }
         await owner.stop()

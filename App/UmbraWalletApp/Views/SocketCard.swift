@@ -125,7 +125,6 @@ struct FrameRow: View {
     private var cells: [(String, String)] {
         frame.messages.flatMap { m -> [(String, String)] in
             var topic = m.topic
-            if topic.hasPrefix("mod-") { topic.removeFirst(4) }
             if topic.hasSuffix(".generations") { topic.removeLast(".generations".count) }
             return [("\(topic): result", m.outcome.rawValue)] + m.entries.map { ("\(topic): \($0.name)", $0.bytes == 0 ? "empty" : bytes($0.bytes)) }
         }

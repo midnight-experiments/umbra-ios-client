@@ -387,7 +387,7 @@ final class NodeLiveTests: XCTestCase {
 
         // The public node: reads only (the genesis, a root, the metadata); nothing is validated or submitted there.
         guard let preprod = environment["UMBRA_PREPROD_NODE"], let server = environment["UMBRA_ROOT_SERVER"], let p = web["preprod"] else { return }
-        let (body, _) = try await URLSession.shared.data(from: URL(string: "\(server)/mod-shielded/manifest")!)
+        let (body, _) = try await URLSession.shared.data(from: URL(string: "\(server)/shielded/manifest")!)
         let manifest = try JSON.value(String(decoding: body, as: UTF8.self))
         let height = manifest["height"]!.int!
         let node = try await NodeConnection.open(preprod)

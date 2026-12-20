@@ -3,6 +3,10 @@
 // server (`--upstream`), records each request it received, and can change what the wallet sees in one way at a time.
 // It only reads from the upstream server. Node 18 or later, no dependency.
 //
+// The routes are UmbraDB's by area: `/shielded/…` for `mod-shielded`, `/dust/…` for `mod-dust`, `/chain/parameters`,
+// and the topics `shielded.generations` and `dust.generations`. A path under a module's name is forwarded like any
+// other path, and the real server answers it 404.
+//
 //   node scripts/stand-in-server.mjs --upstream http://127.0.0.1:10540 --port 10901 --log requests.jsonl
 //        [--pin [--hold-back-nullifiers K]] [--manifest-genesis HEX] [--fail-file NAME --fail-times K] [--gone-after N]
 //        [--topics [--made-up-frames [--made-up-every K]]] [--control]
@@ -18,7 +22,7 @@
 // --pin                 the latest manifest of each module stays the one read when the stand-in started (height H), so
 //                       two wallets run one after the other read the same height: the latest file route answers with
 //                       `X-Umbra-Height: H` (what a wallet asks the server's height from), and the routes as of H,
-//                       `GET /<module>/H/manifest` and `GET /<module>/H/file/<name>`, are answered as at the pin (the
+//                       `GET /<area>/H/manifest` and `GET /<area>/H/file/<name>`, are answered as at the pin (the
 //                       routes as of another height are forwarded). Every file is answered as it was at
 //                       H, as the real server answers a range (`206` with `Content-Range` of H's length, `416` with
 //                       `bytes */<H's length>` past its end, `200` whole without a range), with H's `ETag`: a closed
@@ -31,8 +35,9 @@
 //                       the bytes' SHA-256), and answered from memory; so is `spends-chunks`, which no manifest names,
 //                       cut to the chunks of H's `spends` and given the etag of those bytes. The masks and the query
 //                       routes name their height themselves and are forwarded as they are: once H leaves the real
-//                       server's window (20 heights), they are refused `410 height-gone` by the real server. The core's
-//                       ledger parameters route is answered with what it answered when the stand-in started.
+//                       server's window (20 heights), they are refused `410 height-gone` by the real server. The ledger
+//                       parameters route (`/chain/parameters`) is answered with what it answered when the stand-in
+//                       started.
 // --save-pinned DIR     with --pin: writes each pinned manifest's text to DIR/<module>-manifest.json.
 // --second-pin S        with --pin: S seconds after the first pin, the latest manifests (height H2) and their files that
 //                       change in place are pinned too ("pinned again" in the output); then the latest file route
@@ -56,7 +61,7 @@
 // --manifest-genesis    every manifest is answered with this genesis instead of the real one.
 // --fail-file NAME      the first K reads of `file/NAME` (any module) are answered `412`, as when the file moves on.
 // --gone-after N        after N requests, every connection is closed without an answer, as when the server is gone.
-// --gone-path PREFIX    every request whose path starts with PREFIX (`/mod-dust/`, say) is closed without an answer:
+// --gone-path PREFIX    every request whose path starts with PREFIX (`/dust/`, say) is closed without an answer:
 //                       one module's routes gone while the other's answer.
 // --control             routes under `/__stand-in/` that a running test calls to change what the wallet sees from then
 //                       on; they are answered by the stand-in and never forwarded:
@@ -68,9 +73,10 @@
 //                         POST /__stand-in/fail     {"prefix" or "match"}: every request whose path starts with `prefix`
 //                                                   (or matches `match`) is closed without an answer, until `clear`
 //                         POST /__stand-in/clear    ends the holds and failures set
-//                         GET  /__stand-in/count?prefix=P   or   ?match=R
+//                         GET  /__stand-in/count?prefix=P   or   ?match=R   or   ?frame=T
 //                                                   {"count"}: the requests received so far whose path starts with P,
-//                                                   or matches the regular expression R
+//                                                   or matches the regular expression R; or the text frames received
+//                                                   on the topics' sockets so far whose text is exactly T
 //                         POST /__stand-in/socket   {"open"}: false closes every topics socket opened and refuses new
 //                                                   upgrades (the wallet's WebSocket cut), true accepts them again
 //                         POST /__stand-in/made-up  {"on"}: whether --made-up-frames sends its made-up frames from then
@@ -117,6 +123,11 @@ if (!Number.isInteger(port) || port <= 10000 || port > 65535) {
 writeFileSync(values.log, "");
 
 const MODULES = ["mod-shielded", "mod-dust"];
+/**
+ * The area each module's routes and topic are served under: `/<area>/…` and `<area>.generations`. The module's name
+ * stays what a file's etag hashes, what the output and `--save-pinned` name, and the key of the pinned state.
+ */
+const AREA = { "mod-shielded": "shielded", "mod-dust": "dust" };
 
 /**
  * A public file's etag (UmbraDB `src/private-sync/tables/files/etag.ts`): SHA-256 of "umbradb-file-etag-1", a zero byte,
@@ -163,7 +174,7 @@ async function wholeFile(module, manifest, name) {
   const etag = manifest[name].etag;
   const parts = [];
   for (let at = 0; ; at += FILE_READ_BYTES) {
-    const r = await fetch(`${upstream}/${module}/file/${name}`, { headers: { range: `bytes=${at}-${at + FILE_READ_BYTES - 1}`, "if-match": `"${etag}"` } });
+    const r = await fetch(`${upstream}/${AREA[module]}/file/${name}`, { headers: { range: `bytes=${at}-${at + FILE_READ_BYTES - 1}`, "if-match": `"${etag}"` } });
     const bytes = Buffer.from(await r.arrayBuffer());
     if (r.status === 412) return null;
     if (r.status === 416) break;
@@ -179,7 +190,7 @@ async function wholeFile(module, manifest, name) {
 
 /** `file/spends-chunks` as at a pinned `mod-dust` manifest: read whole, cut to the chunks its `spends` holds. */
 async function pinnedSpendIndex(manifest) {
-  const r = await fetch(`${upstream}/mod-dust/file/spends-chunks`, { headers: { range: "bytes=0-" } });
+  const r = await fetch(`${upstream}/${AREA["mod-dust"]}/file/spends-chunks`, { headers: { range: "bytes=0-" } });
   if (r.status === 416) return Buffer.alloc(0);
   if (r.status !== 206 && r.status !== 200) throw new Error(`file/spends-chunks answered ${r.status}`);
   const bytes = Buffer.from(await r.arrayBuffer());
@@ -201,7 +212,7 @@ async function pinState(holdBack, suffix) {
     let text;
     let manifest;
     for (let attempt = 0; ; attempt++) {
-      response = await fetch(`${upstream}/${module}/manifest`);
+      response = await fetch(`${upstream}/${AREA[module]}/manifest`);
       if (response.status !== 200) break;
       text = await response.text();
       manifest = JSON.parse(text);
@@ -227,7 +238,7 @@ async function pinState(holdBack, suffix) {
       wholeShielded = { text, manifest: JSON.parse(text), height: manifest.height };
       const n = manifest.nullifiers;
       const length = (n.entries - holdBack) * n.fileBytes;
-      const file = await fetch(`${upstream}/${module}/file/nullifiers`, { headers: { range: `bytes=0-${length - 1}`, "if-match": `"${n.etag}"` } });
+      const file = await fetch(`${upstream}/${AREA[module]}/file/nullifiers`, { headers: { range: `bytes=0-${length - 1}`, "if-match": `"${n.etag}"` } });
       const bytes = Buffer.from(await file.arrayBuffer());
       if (file.status !== 206 || bytes.length !== length) throw new Error(`the nullifier file's first ${length} bytes were answered ${file.status}, ${bytes.length} bytes`);
       n.entries -= holdBack;
@@ -256,7 +267,7 @@ if (values.pin) {
   for (const [k, v] of first.manifests) pinned.set(k, v);
   for (const [k, v] of first.files) pinnedFiles.set(k, v);
   firstState = { manifests: pinned, files: pinnedFiles };
-  const parameters = await fetch(`${upstream}/core-ledger-parameters/v1/parameters`);
+  const parameters = await fetch(`${upstream}/chain/parameters`);
   if (parameters.status === 200) pinnedParameters = Buffer.from(await parameters.arrayBuffer());
   process.stdout.write(`pinned: ${[...pinned].map(([m, p]) => `${m} at ${p.height}`).join(", ")}\n`);
   for (const [key, held] of pinnedFiles) process.stdout.write(`held as at the pin: ${key}, ${held.bytes.length} bytes\n`);
@@ -272,7 +283,7 @@ function record(entry) {
 
 /** With --control: the holds set (`{ prefix, ms, times }`), the prefixes failed, every path received in order, and
  * whether the topics' WebSocket is cut. */
-const control = { holds: [], failing: [], waiting: 0, held: 0, paths: [], socketCut: false, madeUp: true };
+const control = { holds: [], failing: [], waiting: 0, held: 0, paths: [], frames: [], socketCut: false, madeUp: true };
 /** A control's path test from its `prefix` or its regular expression `match`; null for neither. */
 function matcher(input) {
   if (typeof input.prefix === "string") return { what: input.prefix, test: (path) => path.startsWith(input.prefix) };
@@ -325,6 +336,8 @@ function answerControl(req, path, body, log, answer) {
       control.madeUp = input.on;
       return json({ on: input.on });
     case "GET /__stand-in/count": {
+      const frame = url.searchParams.get("frame");
+      if (frame !== null) return json({ count: control.frames.filter((t) => t === frame).length });
       const m = matcher({ prefix: url.searchParams.get("prefix") ?? undefined, match: url.searchParams.get("match") ?? undefined }) ?? matcher({ prefix: "" });
       return json({ count: control.paths.filter((p) => m.test(p)).length });
     }
@@ -379,8 +392,8 @@ const server = createServer(async (req, res) => {
     return;
   }
   try {
-    const module = MODULES.find((m) => path.startsWith(`/${m}/`));
-    const manifestRoute = module !== undefined && (path === `/${module}/manifest` || /^\/[a-z-]+\/\d+\/manifest(\?|$)/.test(path));
+    const module = MODULES.find((m) => path.startsWith(`/${AREA[m]}/`));
+    const manifestRoute = module !== undefined && (path === `/${AREA[module]}/manifest` || /^\/[a-z-]+\/\d+\/manifest(\?|$)/.test(path));
     // A file on the latest route (what a wallet asks the server's height from), or as of a height.
     const latestFile = module === undefined ? null : path.match(/^\/[a-z-]+\/file\/([a-z-]+)$/)?.[1] ?? null;
     const asOf = module === undefined ? null : path.match(/^\/[a-z-]+\/(\d+)\/file\/([a-z-]+)$/);
@@ -396,7 +409,7 @@ const server = createServer(async (req, res) => {
       failsLeft--;
       return answer(412, { "content-type": "application/json" }, Buffer.from('{"error":{"code":"precondition-failed","message":"the file moved on"}}'), "412 by the stand-in");
     }
-    if (values.pin && module !== undefined && pinned.has(module) && path === `/${module}/manifest`) {
+    if (values.pin && module !== undefined && pinned.has(module) && path === `/${AREA[module]}/manifest`) {
       let p = pinned.get(module);
       let note = `pinned at ${p.height}`;
       if (second !== undefined) {
@@ -426,7 +439,7 @@ const server = createServer(async (req, res) => {
         return answer(200, { "content-type": "application/json", "x-umbra-height": String(p.height) }, Buffer.from(withGenesis(p.text)), note);
       }
     }
-    if (values.pin && pinnedParameters !== undefined && path === "/core-ledger-parameters/v1/parameters") {
+    if (values.pin && pinnedParameters !== undefined && path === "/chain/parameters") {
       return answer(200, { "content-type": "application/json" }, pinnedParameters, "pinned");
     }
     const headers = {};
@@ -478,7 +491,7 @@ const server = createServer(async (req, res) => {
         // at its pinned length and read without If-Match, answered with the pinned length and etag.
         const a = ranged(length, etag, "as at the pin");
         if (a.status === 416) return answer(416, a.headers, Buffer.from('{"error":{"code":"range-not-satisfiable","message":"no byte of the range is in the file"}}'), a.note);
-        const r = await fetch(`${upstream}/${module}/file/${file}`, { headers: { range: `bytes=${a.first}-${a.last}` } });
+        const r = await fetch(`${upstream}/${AREA[module]}/file/${file}`, { headers: { range: `bytes=${a.first}-${a.last}` } });
         const bytes = Buffer.from(await r.arrayBuffer());
         if (r.status !== 206 || bytes.length !== a.last - a.first + 1) return answer(502, {}, Buffer.alloc(0), `upstream answered ${r.status}, ${bytes.length} bytes, for bytes ${a.first}-${a.last}`);
         return answer(a.status, a.headers, bytes, a.note);
@@ -512,9 +525,9 @@ function madeUp(raw) {
   const kinds = [
     ["the same frame again", raw],
     ["not JSON", "not a frame {"],
-    ["a topic of no wallet's module", JSON.stringify({ type: "height", height: frame.height, messages: [{ topic: "mod-other.generations", value: { height, entries: { things: "00" } } }] })],
+    ["a topic of no wallet's module", JSON.stringify({ type: "height", height: frame.height, messages: [{ topic: "other.generations", value: { height, entries: { things: "00" } } }] })],
     ["a type the wallet does not know", JSON.stringify({ type: "note", what: "a made-up frame of a type the wallet does not know" })],
-    ["1,000 heights ahead", JSON.stringify({ type: "height", height: String(height + 1001), messages: ["mod-shielded.generations", "mod-dust.generations"].map((topic) => ({ topic, value: { height: height + 1000, entries: {} } })) })],
+    ["1,000 heights ahead", JSON.stringify({ type: "height", height: String(height + 1001), messages: ["shielded.generations", "dust.generations"].map((topic) => ({ topic, value: { height: height + 1000, entries: {} } })) })],
   ];
   const [what, text] = kinds[madeUpTurn % kinds.length];
   madeUpTurn++;
@@ -584,6 +597,7 @@ server.on("upgrade", (req, socket, head) => {
       if (opcode === 1) {
         const text = payload.toString("utf8");
         record({ seq: ++seq, method: "WS", path: "up", status: 0, bytesUp: payload.length, bytesDown: 0, range: null, ifMatch: null, note: text.slice(0, 200) });
+        if (values.control) control.frames.push(text);
         if (up.readyState === 1) up.send(text); else pending.push(text);
       } else if (opcode === 8) {
         end();

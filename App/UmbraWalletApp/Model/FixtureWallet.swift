@@ -104,15 +104,15 @@ final class FixtureWallet: OpenWallet {
         phase("dust · walk", requests: 0, calls: 0, up: 0, down: 0, ms: 8, note: "2 chains")
         phase("parameters", requests: 1, calls: 0, up: 0, down: 700, ms: 1, note: "shieldedRootTtl 1209600 s")
         let requests = [
-            RequestLog(phase: "height", method: "GET", path: "mod-shielded/file/commitments", status: 416, bytesUp: 0, bytesDown: 0, ms: 1),
-            RequestLog(phase: "shielded · files", method: "GET", path: "mod-shielded/\(Self.height)/file/commitments", status: 206, bytesUp: 0, bytesDown: 2_740_000,
+            RequestLog(phase: "height", method: "GET", path: "shielded/file/commitments", status: 416, bytesUp: 0, bytesDown: 0, ms: 1),
+            RequestLog(phase: "shielded · files", method: "GET", path: "shielded/\(Self.height)/file/commitments", status: 206, bytesUp: 0, bytesDown: 2_740_000,
                        ms: 9),
-            RequestLog(phase: "shielded · files", method: "GET", path: "mod-shielded/\(Self.height)/file/nullifiers", status: 206, bytesUp: 0, bytesDown: 430_000,
+            RequestLog(phase: "shielded · files", method: "GET", path: "shielded/\(Self.height)/file/nullifiers", status: 206, bytesUp: 0, bytesDown: 430_000,
                        ms: 4),
-            RequestLog(phase: "shielded · manifest", method: "GET", path: "mod-shielded/\(Self.height)/manifest", status: 200, bytesUp: 0, bytesDown: 2_400, ms: 3),
-            RequestLog(phase: "shielded · read coins", method: "POST", path: "mod-shielded/\(Self.height)/query/commitments?counts=8", status: 200,
+            RequestLog(phase: "shielded · manifest", method: "GET", path: "shielded/\(Self.height)/manifest", status: 200, bytesUp: 0, bytesDown: 2_400, ms: 3),
+            RequestLog(phase: "shielded · read coins", method: "POST", path: "shielded/\(Self.height)/query/commitments?counts=8", status: 200,
                        bytesUp: 482_736, bytesDown: 45_600, ms: 40),
-            RequestLog(phase: "parameters", method: "GET", path: "core-ledger-parameters/v1/parameters", status: 200, bytesUp: 0, bytesDown: 700, ms: 1),
+            RequestLog(phase: "parameters", method: "GET", path: "chain/parameters", status: 200, bytesUp: 0, bytesDown: 700, ms: 1),
         ]
         let totals = phases.reduce(into: CostTotals()) {
             $0.requests += $1.requests
@@ -181,15 +181,15 @@ final class FixtureWallet: OpenWallet {
         let log = [
             SocketFrameView(at: at, type: "subscribed", bytes: 101, height: nil, messages: []),
             SocketFrameView(at: at, type: "height", bytes: 446, height: h + 1, messages: [
-                message("mod-shielded.generations", h + 1, [("commitments", 72), ("nullifiers", 0)], .applied),
-                message("mod-dust.generations", h + 1, [("first-coins", 0), ("first-coins-changes", 0), ("spends", 0)], .applied),
+                message("shielded.generations", h + 1, [("commitments", 72), ("nullifiers", 0)], .applied),
+                message("dust.generations", h + 1, [("first-coins", 0), ("first-coins-changes", 0), ("spends", 0)], .applied),
             ]),
             SocketFrameView(at: at, type: "height", bytes: 360, height: h + 2, messages: [
-                message("mod-shielded.generations", h + 2, [("commitments", 36), ("nullifiers", 7)], .applied),
-                message("mod-dust.generations", h + 2, [("first-coins", 0), ("first-coins-changes", 0), ("spends", 0)], .applied),
+                message("shielded.generations", h + 2, [("commitments", 36), ("nullifiers", 7)], .applied),
+                message("dust.generations", h + 2, [("first-coins", 0), ("first-coins-changes", 0), ("spends", 0)], .applied),
             ]),
         ]
-        let socket = SocketView(url: "ws://127.0.0.1:10540", state: .connected, since: at, topics: ["mod-shielded.generations", "mod-dust.generations"],
+        let socket = SocketView(url: "ws://127.0.0.1:10540", state: .connected, since: at, topics: ["shielded.generations", "dust.generations"],
                                 frames: 2, bytes: 907, gaps: 0, shieldedHeight: h + 2, dustHeight: h + 2, inStep: true, tailReads: 0, steps: 0, log: log,
                                 lastFrame: "{\"type\":\"height\",\"height\":\"\(h + 3)\",\"messages\":[…]} (made up)")
         return WalletView(walletId: v.walletId, server: v.server, network: v.network, addresses: v.addresses, genesis: v.genesis, shieldedHeight: v.shieldedHeight,

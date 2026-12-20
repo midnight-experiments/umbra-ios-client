@@ -30,8 +30,8 @@ final class FollowTests: XCTestCase {
                        dust: [String: String] = ["first-coins": "", "first-coins-changes": "", "spends": ""]) -> String {
         func entries(_ e: [String: String]) -> String { "{" + e.sorted { $0.key < $1.key }.map { "\"\($0.key)\":\"\($0.value)\"" }.joined(separator: ",") + "}" }
         return #"{"type":"height","height":"\#(height + 1)","messages":["#
-            + #"{"topic":"mod-shielded.generations","value":{"height":\#(height),"entries":\#(entries(shielded))}},"#
-            + #"{"topic":"mod-dust.generations","value":{"height":\#(height),"entries":\#(entries(dust))}}]}"#
+            + #"{"topic":"shielded.generations","value":{"height":\#(height),"entries":\#(entries(shielded))}},"#
+            + #"{"topic":"dust.generations","value":{"height":\#(height),"entries":\#(entries(dust))}}]}"#
     }
 
     func testFramesWaitDuringTheWalletsOtherOperationsAndAreTakenAfter() throws {
@@ -52,7 +52,7 @@ final class FollowTests: XCTestCase {
         for raw in [frame(101, shielded: ["commitments": String(repeating: "11", count: 35), "nullifiers": ""]),
                     frame(101, shielded: ["commitments": "", "nullifiers": "AABBCCDDEEFF00"]),
                     frame(101, dust: ["first-coins": "", "first-coins-changes": "", "spends": "0011"]),
-                    #"{"type":"height","messages":{"topic":"mod-shielded.generations"}}"#] {
+                    #"{"type":"height","messages":{"topic":"shielded.generations"}}"#] {
             XCTAssertFalse(follow.received(raw))
             XCTAssertEqual(follow.socketView.log.last?.type, "unreadable", raw)
         }
@@ -167,8 +167,8 @@ final class FollowTests: XCTestCase {
         first.feed.yield(.opened)
         try await until("the subscription sent") { await owner.sent(0).count == 1 }
         let subscription = await owner.sent(0)
-        XCTAssertEqual(subscription, [#"{"type":"subscribe","topics":["mod-shielded.generations","mod-dust.generations"]}"#])
-        first.feed.yield(.message(#"{"type":"subscribed","topics":["mod-shielded.generations","mod-dust.generations"],"height":"100"}"#))
+        XCTAssertEqual(subscription, [#"{"type":"subscribe","topics":["shielded.generations","dust.generations"]}"#])
+        first.feed.yield(.message(#"{"type":"subscribed","topics":["shielded.generations","dust.generations"],"height":"100"}"#))
         try await until("the subscription taken") { await owner.view().state == .connected }
         first.feed.yield(.message(frame(101)))
         first.feed.yield(.message(frame(102)))

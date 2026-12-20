@@ -10,7 +10,7 @@
 // --segment LABEL   only the requests after the log's mark (a `MARK` line, from the stand-in's control route) whose note
 //                   is LABEL, up to the next mark
 // --first-sync      only the first sync of what is left: up to the second request for the server's height (the latest
-//                   route of a `mod-shielded` file, a sync's or an update's first request), or the first WebSocket line
+//                   route of a `/shielded` file, a sync's or an update's first request), or the first WebSocket line
 // Prints each route with its counts on both sides, and EQUAL or DIFFERENT; exits 1 when different.
 
 import { readFileSync } from "node:fs";
@@ -42,7 +42,7 @@ if (values.segment !== undefined) {
 // HTTP requests only: not the stand-in's marks, holds, control routes or socket frames.
 let app = lines.filter((l) => (l.method === "GET" || l.method === "POST" || l.method === "WS") && !l.path.startsWith("/__stand-in/"));
 if (values["first-sync"]) {
-  const heights = app.map((l, i) => [l, i]).filter(([l]) => l.method === "GET" && /^\/mod-shielded\/file\/[a-z-]+$/.test(l.path)).map(([, i]) => i);
+  const heights = app.map((l, i) => [l, i]).filter(([l]) => l.method === "GET" && /^\/shielded\/file\/[a-z-]+$/.test(l.path)).map(([, i]) => i);
   const ws = app.findIndex((l) => l.method === "WS");
   const ends = [heights.length > 1 ? heights[1] : -1, ws].filter((i) => i >= 0);
   if (ends.length > 0) app = app.slice(0, Math.min(...ends));
@@ -52,7 +52,7 @@ app = app.filter((l) => l.method !== "WS");
 const reading = JSON.parse(readFileSync(values["umbra-sync"], "utf8"));
 const theirs = reading.reports[0].requests;
 
-/** A route without its height and genesis: `POST mod-shielded/H/query/commitments?counts=1`. */
+/** A route without its height and genesis: `POST shielded/H/query/commitments?counts=1`. */
 function route(method, path) {
   const [p, query = ""] = path.replace(/^\//, "").split("?");
   const kept = query.split("&").filter((q) => q.startsWith("counts="));

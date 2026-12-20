@@ -23,6 +23,10 @@ The package's tests on the Mac, by class (each runs with `swift test --filter`):
   `DustCommitmentPathHashTests`, `SpendFileTests`: the vectors that need the ledger's functions.
 - `FileCheckTests`, `ModuleClientTests`, `StoredDataTests`, `ReportsTests`, `SyncProgressTests`, `CancelTests`: the
   requests, the files' checks, the stores and the journal a failed sync rolls back, the reports, cancelling.
+- `RouteNamesTests`: every route of both sync modules, the ledger parameters' route and the topics as sent, compared
+  with written-out text (`/shielded/…`, `/dust/…`, `/chain/parameters`, `shielded.generations`, `dust.generations`);
+  the modules' names kept as their identity in a file's `etag`; a message under a module's name applied to nothing; and
+  state saved by the wallet before the areas (`Fixtures/state-before-route-names.json`) taken up and updated.
 - `FollowTests`, `TopicTests`: the following of new heights, against a stand-in module whose files grow with UmbraDB's
   fixture chain (the web wallet's own test of its follower, ported).
 - `MetalScanTests`: the Metal scan's matches against the CPU scan's, on UmbraDB's scan vectors and on made-up files of
@@ -44,7 +48,8 @@ UMBRA_FOLLOW_SERVER=http://127.0.0.1:10540 swift test --filter FollowLiveTests
 
 Each script syncs through `scripts/stand-in-server.mjs --pin`, so both wallets read one height, and compares field by
 field. The mnemonic is in the variable `NAME` names, set by the caller; nothing prints it. The web wallet's clone is
-only read.
+only read. The stand-in serves the routes by area, so the clone is one that asks them by area too, and the server one
+that serves them (UmbraDB `07fe2633` or later).
 
 ```sh
 NAME=PSS_MNEMONIC_A PADDING=pow2 OUT=<folder> PORT=<free port above 10000> WEB_WALLET=<web wallet clone> \
@@ -131,7 +136,7 @@ the stand-in's address in Config. The environment:
 | Variable | What it does |
 |---|---|
 | `SIMULATOR` | The booted simulator's UDID (required) |
-| `UPSTREAM` | The UmbraDB server behind the stand-in |
+| `UPSTREAM` | The UmbraDB server behind the stand-in: UmbraDB `07fe2633` or later (the routes and topics by area), on Preprod, at the chain's tip |
 | `OUT` | Where the result bundle, the stand-ins' records, the screenshots and the checks go (default `results/ui-tests`) |
 | `ONLY_TEST` | One test, by name |
 | `NODE` | The node `testAddressTests` reaches with Config's Test; set it to a node that answers, such as `wss://preprod-rpc.zkdojo.com` |
@@ -169,7 +174,7 @@ status's dot, its beat and its height for screenshots.
 | `testSendCancelDuringProof` | Cancel while the proofs run: "still ending", cancelled, nothing submitted; the next transfer accepted and timed from that proof |
 | `testSendExpiredRoot` | The verdict names an unknown root once: said, then a new sync, build and proofs, and accepted; two verdicts, one submission |
 | `testOpeningSendSyncs` | Opening Send starts a sync at one height, said on the sheet while its manifest is held; no latest manifest; a failure on the sheet |
-| `testAddressTests` | Config's two Tests against the stand-in's server and the node `NODE` names, and against a port where nothing listens |
+| `testAddressTests` | Config's two Tests against this Mac's server (`http://127.0.0.1:10540`) and the node `NODE` names, and against a port where nothing listens; the server's Test again through the stand-in, which counts what it was sent: `/chain/parameters`, `/shielded/manifest`, `/dust/manifest` and the subscription to `shielded.generations`, each once and nothing else |
 | `testConfigAddresses` | Config starts from the public server and node; a server typed and saved kept over a launch; a configuration an earlier build saved loads with its server and settings |
 | `testWebSocketCard` | The WebSocket card (connected, the heights, the last 4 frames), the sheet of every frame with what became of each, Stop WebSocket and Resync |
 | `testPendingBannerWhileFollowing` | The fixture's made-up following with a delay of 5 blocks: "1 incoming coin", read privately "in 3 blocks", the popover "Yes, connected" |

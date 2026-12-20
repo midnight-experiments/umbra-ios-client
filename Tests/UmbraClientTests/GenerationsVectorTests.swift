@@ -59,8 +59,8 @@ final class GenerationsVectorTests: XCTestCase {
             }
             XCTAssertEqual(message.entries.map(\.name), now.presentNames.filter { ["commitments", "nullifiers"].contains($0) }, "names at \(message.height)")
         }
-        XCTAssertEqual(GenerationsMessage.topic(.shielded), "mod-shielded.generations")
-        XCTAssertEqual(GenerationsMessage.topic(.dust), "mod-dust.generations")
+        XCTAssertEqual(GenerationsMessage.topic(.shielded), "shielded.generations")
+        XCTAssertEqual(GenerationsMessage.topic(.dust), "dust.generations")
     }
 
     func testAMessageOutsideTheSchemaIsRefused() throws {

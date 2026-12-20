@@ -695,7 +695,7 @@ public final class Wallet {
         return out
     }
 
-    /// Follows new heights through the topics `mod-shielded.generations` and `mod-dust.generations`: each message's
+    /// Follows new heights through the topics `shielded.generations` and `dust.generations`: each message's
     /// bytes are appended to the files held and compared with the wallet's keys on the device, and what is found is read
     /// privately once the wallet's delay has passed (`update`). A following that runs is stopped first. The owner opens
     /// its socket (`Follow.run`) and runs its work.

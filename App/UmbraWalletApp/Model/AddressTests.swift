@@ -120,15 +120,17 @@ enum AddressTests {
         }
     }
 
-    /// The UmbraDB server: the ledger parameters, each sync module's manifest, and a subscription to the topics.
+    /// The UmbraDB server: the ledger parameters (`/chain/parameters`), each sync module's manifest under its area
+    /// (`/shielded/manifest`, `/dust/manifest`), and a subscription to `shielded.generations`. What it reports names the
+    /// modules.
     static func server(_ base: String, genesis: String) async throws -> String {
         let r = root(base)
-        let parameters = try json(try await getText("\(r)/core-ledger-parameters/v1/parameters"), "the ledger parameters")
-        let shielded = try json(try await getText("\(r)/mod-shielded/manifest"), "mod-shielded")
+        let parameters = try json(try await getText("\(r)/chain/parameters"), "the ledger parameters")
+        let shielded = try json(try await getText("\(r)/shielded/manifest"), "mod-shielded")
         let height = (parameters["height"] as? String).flatMap(Int.init) ?? (shielded["height"] as? Int) ?? 0
         var parts = ["height \(int(height))", try sameGenesis(shielded["genesis"] as? String ?? "", genesis), "mod-shielded answers"]
         do {
-            _ = try json(try await getText("\(r)/mod-dust/manifest"), "mod-dust")
+            _ = try json(try await getText("\(r)/dust/manifest"), "mod-dust")
             parts.append("mod-dust answers")
         } catch {
             parts.append("no mod-dust (\(error))")
@@ -136,7 +138,7 @@ enum AddressTests {
         let socketAddress = r.replacingOccurrences(of: "^http", with: "ws", options: .regularExpression)
         do {
             try await withSocket(socketAddress) { socket in
-                try await socket.send(.string(#"{"type":"subscribe","topics":["mod-shielded.generations"]}"#))
+                try await socket.send(.string(#"{"type":"subscribe","topics":["shielded.generations"]}"#))
                 while true {
                     let text = try await receiveText(socket)
                     guard let frame = try? JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any] else {

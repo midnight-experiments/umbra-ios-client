@@ -3,7 +3,9 @@
 // `src/ui/main.ts`; its `testProver` has no counterpart: the app proves on the device and has no proof server):
 //
 // - the UmbraDB server: the ledger parameters, each sync module's manifest with its genesis against the one expected,
-//   and a subscription to the topics over its WebSocket, closed once the server takes it;
+//   the unshielded outputs' route asked with no address (a served module refuses that `400`, so no address is named),
+//   and a subscription to the topics over its WebSocket, closed once the server takes it. A module the server does not
+//   serve (`404`) is named as absent and is not a failure, unless it serves none of the three;
 // - the node: its chain's name, its genesis against the one expected and its finalized height, over JSON-RPC on a
 //   WebSocket (nothing is submitted).
 //
@@ -36,8 +38,15 @@ enum AddressTests {
         return r
     }
 
-    /// The body of a `GET`, as text.
+    /// The body of a `GET`, as text; a status outside 200–299 is a failure.
     private static func getText(_ address: String) async throws -> String {
+        let answer = try await getStatus(address)
+        guard (200..<300).contains(answer.status) else { throw Failure("HTTP \(answer.status)") }
+        return answer.text
+    }
+
+    /// The status and the body of a `GET`, whatever the status.
+    private static func getStatus(_ address: String) async throws -> (status: Int, text: String) {
         guard let url = URL(string: address), let scheme = url.scheme, ["http", "https"].contains(scheme.lowercased()), url.host != nil else {
             throw Failure("not an HTTP address (http:// or https://)")
         }
@@ -50,8 +59,7 @@ enum AddressTests {
             throw Failure("unreachable: \(error.localizedDescription)")
         }
         guard let http = response as? HTTPURLResponse else { throw Failure("not an HTTP answer") }
-        guard (200..<300).contains(http.statusCode) else { throw Failure("HTTP \(http.statusCode)") }
-        return String(decoding: data, as: UTF8.self)
+        return (http.statusCode, String(decoding: data, as: UTF8.self))
     }
 
     private static func json(_ text: String, _ what: String) throws -> [String: Any] {
@@ -121,24 +129,52 @@ enum AddressTests {
     }
 
     /// The UmbraDB server: the ledger parameters (`/chain/parameters`), each sync module's manifest under its area
-    /// (`/shielded/manifest`, `/dust/manifest`), and a subscription to `shielded.generations`. What it reports names the
-    /// modules.
+    /// (`/shielded/manifest`, `/dust/manifest`), the unshielded outputs' route with no address (`/unshielded/outputs`),
+    /// and a subscription to a topic of a module it serves. What it reports names the modules; one that answers `404`
+    /// is reported as absent, and the test fails only when all three are.
     static func server(_ base: String, genesis: String) async throws -> String {
         let r = root(base)
         let parameters = try json(try await getText("\(r)/chain/parameters"), "the ledger parameters")
-        let shielded = try json(try await getText("\(r)/shielded/manifest"), "mod-shielded")
-        let height = (parameters["height"] as? String).flatMap(Int.init) ?? (shielded["height"] as? Int) ?? 0
-        var parts = ["height \(int(height))", try sameGenesis(shielded["genesis"] as? String ?? "", genesis), "mod-shielded answers"]
-        do {
-            _ = try json(try await getText("\(r)/dust/manifest"), "mod-dust")
-            parts.append("mod-dust answers")
-        } catch {
-            parts.append("no mod-dust (\(error))")
+        /// A module's answer: nil when it is not served (`404`); any other status but those `served` names is the test's
+        /// failure. A served module's `200` is read as JSON; another status it is known by gives an empty object.
+        func module(_ path: String, _ what: String, served: Set<Int> = [200]) async throws -> [String: Any]? {
+            let answer = try await getStatus("\(r)/\(path)")
+            if answer.status == 404 { return nil }
+            guard served.contains(answer.status) else { throw Failure("\(what): HTTP \(answer.status)") }
+            return answer.status == 200 ? try json(answer.text, what) : [:]
         }
+        let shielded = try await module("shielded/manifest", "mod-shielded")
+        var parts: [String] = []
+        if let height = (parameters["height"] as? String).flatMap(Int.init) ?? (shielded?["height"] as? Int) { parts.append("height \(int(height))") }
+        if let shielded {
+            parts += [try sameGenesis(shielded["genesis"] as? String ?? "", genesis), "mod-shielded answers"]
+        } else {
+            parts.append("no mod-shielded (shielded tokens unavailable)")
+        }
+        let dust = try await module("dust/manifest", "mod-dust")
+        parts.append(dust == nil ? "no mod-dust (Dust unavailable)" : "mod-dust answers")
+        // A request with no address: the module refuses it `400`, which says it is served, and names no address.
+        let unshielded = try await module("unshielded/outputs", "mod-unshielded", served: [200, 400])
+        parts.append(unshielded == nil ? "no mod-unshielded" : "mod-unshielded answers")
+        if shielded == nil && dust == nil && unshielded == nil {
+            throw Failure("\(parts.joined(separator: "; ")): it serves none of the wallet's modules")
+        }
+        // The WebSocket: a topic of a module it serves, or, with `mod-unshielded` alone, the socket's opening (its topic
+        // takes the wallet's address, which this test does not have).
+        let topic = shielded != nil ? "shielded.generations" : dust != nil ? "dust.generations" : nil
         let socketAddress = r.replacingOccurrences(of: "^http", with: "ws", options: .regularExpression)
         do {
             try await withSocket(socketAddress) { socket in
-                try await socket.send(.string(#"{"type":"subscribe","topics":["shielded.generations"]}"#))
+                guard let topic else {
+                    // Opened when a ping is answered.
+                    try await withCheckedThrowingContinuation { (c: CheckedContinuation<Void, Error>) in
+                        socket.sendPing { error in
+                            if let error { c.resume(throwing: error) } else { c.resume() }
+                        }
+                    }
+                    return
+                }
+                try await socket.send(.string("{\"type\":\"subscribe\",\"topics\":[\"\(topic)\"]}"))
                 while true {
                     let text = try await receiveText(socket)
                     guard let frame = try? JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any] else {
@@ -150,7 +186,7 @@ enum AddressTests {
         } catch {
             throw Failure("\(parts.joined(separator: "; ")); but the topics' WebSocket at \(socketAddress): \(error)")
         }
-        parts.append("the topics' WebSocket subscribes")
+        parts.append(topic == nil ? "the topics' WebSocket opens" : "the topics' WebSocket subscribes")
         return parts.joined(separator: "; ")
     }
 

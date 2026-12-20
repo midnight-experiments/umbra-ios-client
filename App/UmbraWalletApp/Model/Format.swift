@@ -13,9 +13,20 @@ let knownTokens: [String: (symbol: String, decimals: Int)] = [
     "ccfdc19774aea0e419bc53a6e65e0d13792e858dde64c7383ca4586aebb96975": ("pssUSD", 6),
 ]
 
-/// A token's symbol and decimals.
+/// A shielded token's symbol and decimals.
 func tokenOf(_ type: String) -> (symbol: String, decimals: Int) {
     knownTokens[type] ?? ("\(type.prefix(8))…", 0)
+}
+
+/// The unshielded tokens the screens name: Night, the ledger's native token, whose type is 32 zero bytes. A shielded
+/// and an unshielded type can have the same 64 digits and be two tokens, so each kind has its own list.
+let knownUnshieldedTokens: [String: (symbol: String, decimals: Int)] = [
+    nightTokenType: ("NIGHT", 6),
+]
+
+/// An unshielded token's symbol and decimals.
+func unshieldedTokenOf(_ type: String) -> (symbol: String, decimals: Int) {
+    knownUnshieldedTokens[type] ?? ("\(type.prefix(8))…", 0)
 }
 
 /// Digits with a comma every three, from the right: `1234567` → `1,234,567`.

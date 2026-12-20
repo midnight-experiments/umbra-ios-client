@@ -5,7 +5,10 @@
 //
 // The routes are UmbraDB's by area: `/shielded/…` for `mod-shielded`, `/dust/…` for `mod-dust`, `/chain/parameters`,
 // and the topics `shielded.generations` and `dust.generations`. A path under a module's name is forwarded like any
-// other path, and the real server answers it 404.
+// other path, and the real server answers it 404. The unshielded outputs' routes, `/unshielded/outputs` and
+// `/unshielded/changes` (`mod-unshielded`), are forwarded as they are, at a pin too (they name no height of their own),
+// and recorded with their query, the wallet's unshielded address in it (public on chain; no secret). The topic
+// `unshielded.changes` is relayed with the others: the wallet's subscription up, the server's frames down.
 //
 //   node scripts/stand-in-server.mjs --upstream http://127.0.0.1:10540 --port 10901 --log requests.jsonl
 //        [--pin [--hold-back-nullifiers K]] [--manifest-genesis HEX] [--fail-file NAME --fail-times K] [--gone-after N]
@@ -72,7 +75,15 @@
 //                         GET  /__stand-in/held     {"waiting", "held"}: requests waiting now, and held so far
 //                         POST /__stand-in/fail     {"prefix" or "match"}: every request whose path starts with `prefix`
 //                                                   (or matches `match`) is closed without an answer, until `clear`
-//                         POST /__stand-in/clear    ends the holds and failures set
+//                         POST /__stand-in/absent   {"prefix" or "match"}: every request whose path starts with `prefix`
+//                                                   (or matches `match`) is answered `404 not-found` in the core's
+//                                                   envelope, as a server answers for a module it does not serve,
+//                                                   until `clear`; with "topic", a subscription that names that
+//                                                   topic is refused with the server's error frame for a topic it
+//                                                   does not have, and is not sent up
+//                         POST /__stand-in/frame    the body (text) is sent down every topics socket open, as a frame
+//                                                   of the server's (a made-up `unshielded.changes` message, say)
+//                         POST /__stand-in/clear    ends the holds, failures and absences set
 //                         GET  /__stand-in/count?prefix=P   or   ?match=R   or   ?frame=T
 //                                                   {"count"}: the requests received so far whose path starts with P,
 //                                                   or matches the regular expression R; or the text frames received
@@ -127,7 +138,7 @@ const MODULES = ["mod-shielded", "mod-dust"];
  * The area each module's routes and topic are served under: `/<area>/…` and `<area>.generations`. The module's name
  * stays what a file's etag hashes, what the output and `--save-pinned` name, and the key of the pinned state.
  */
-const AREA = { "mod-shielded": "shielded", "mod-dust": "dust" };
+const AREA = { "mod-shielded": "shielded", "mod-dust": "dust", "mod-unshielded": "unshielded" };
 
 /**
  * A public file's etag (UmbraDB `src/private-sync/tables/files/etag.ts`): SHA-256 of "umbradb-file-etag-1", a zero byte,
@@ -283,7 +294,12 @@ function record(entry) {
 
 /** With --control: the holds set (`{ prefix, ms, times }`), the prefixes failed, every path received in order, and
  * whether the topics' WebSocket is cut. */
-const control = { holds: [], failing: [], waiting: 0, held: 0, paths: [], frames: [], socketCut: false, madeUp: true };
+const control = { holds: [], failing: [], absent: [], absentTopics: [], waiting: 0, held: 0, paths: [], frames: [], socketCut: false, madeUp: true };
+/** What sends a text frame down each topics socket open, for `/__stand-in/frame`. */
+const downs = new Set();
+/** A server's answer for a path no module serves, and its error frame for a topic it does not have. */
+const NOT_FOUND = Buffer.from('{"error":{"code":"not-found","message":"no module API route answers this method and path"}}');
+const noTopic = (topic) => JSON.stringify({ type: "error", error: { code: "not-found", message: `no topic is named ${topic}` } });
 /** A control's path test from its `prefix` or its regular expression `match`; null for neither. */
 function matcher(input) {
   if (typeof input.prefix === "string") return { what: input.prefix, test: (path) => path.startsWith(input.prefix) };
@@ -299,7 +315,7 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 function answerControl(req, path, body, log, answer) {
   const json = (object) => answer(200, { "content-type": "application/json" }, Buffer.from(JSON.stringify(object)), `control: ${path}`);
   let input = {};
-  if (req.method === "POST" && path !== "/__stand-in/mark" && body.length > 0) {
+  if (req.method === "POST" && path !== "/__stand-in/mark" && path !== "/__stand-in/frame" && body.length > 0) {
     try { input = JSON.parse(body.toString("utf8")); } catch { return answer(400, {}, Buffer.from("not JSON"), "control: not JSON"); }
   }
   const url = new URL(path, "http://stand-in");
@@ -321,9 +337,23 @@ function answerControl(req, path, body, log, answer) {
       control.failing.push(m);
       return json({ failing: control.failing.map((f) => f.what) });
     }
+    case "POST /__stand-in/absent": {
+      const m = matcher(input);
+      if (m === null && typeof input.topic !== "string") return answer(400, {}, Buffer.from("prefix, match or topic"), "control: bad absent");
+      if (m !== null) control.absent.push(m);
+      if (typeof input.topic === "string") control.absentTopics.push(input.topic);
+      return json({ absent: control.absent.map((f) => f.what), topics: control.absentTopics });
+    }
+    case "POST /__stand-in/frame": {
+      const text = body.toString("utf8");
+      for (const down of downs) down(text, "made up: sent by the control route");
+      return json({ sockets: downs.size });
+    }
     case "POST /__stand-in/clear":
       control.holds = [];
       control.failing = [];
+      control.absent = [];
+      control.absentTopics = [];
       return json({ cleared: true });
     case "POST /__stand-in/socket":
       if (typeof input.open !== "boolean") return answer(400, {}, Buffer.from("open"), "control: bad socket");
@@ -374,6 +404,10 @@ const server = createServer(async (req, res) => {
     if (control.failing.some((f) => f.test(path))) {
       record({ ...log, note: "connection closed: failed by the control route" });
       req.socket.destroy();
+      return;
+    }
+    if (control.absent.some((f) => f.test(path))) {
+      answer(404, { "content-type": "application/json" }, NOT_FOUND, "not found: absent by the control route");
       return;
     }
     const hold = control.holds.find((h) => h.times > 0 && h.test(path));
@@ -557,9 +591,11 @@ server.on("upgrade", (req, socket, head) => {
     socket.write(wsFrame(1, payload));
     record({ seq: ++seq, method: "WS", path: "down", status: 0, bytesUp: 0, bytesDown: payload.length, range: null, ifMatch: null, note });
   };
+  downs.add(down);
   const end = () => {
     if (!open) return;
     open = false;
+    downs.delete(down);
     try { socket.end(wsFrame(8, Buffer.alloc(0))); } catch {}
     try { up.close(); } catch {}
   };
@@ -598,6 +634,12 @@ server.on("upgrade", (req, socket, head) => {
         const text = payload.toString("utf8");
         record({ seq: ++seq, method: "WS", path: "up", status: 0, bytesUp: payload.length, bytesDown: 0, range: null, ifMatch: null, note: text.slice(0, 200) });
         if (values.control) control.frames.push(text);
+        // A subscription to a topic made absent is refused here, as a server without the topic refuses it.
+        const refused = control.absentTopics.find((topic) => text.includes(`"${topic}"`));
+        if (refused !== undefined) {
+          down(noTopic(refused), "made up: the topic is absent by the control route");
+          continue;
+        }
         if (up.readyState === 1) up.send(text); else pending.push(text);
       } else if (opcode === 8) {
         end();

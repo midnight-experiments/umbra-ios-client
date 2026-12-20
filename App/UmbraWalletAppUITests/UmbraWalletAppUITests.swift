@@ -292,18 +292,27 @@ final class UmbraWalletAppUITests: XCTestCase {
 
         let server = testAddress(app, "server", Self.localServer)
         XCTAssertTrue(server.hasPrefix("Works"), server)
-        XCTAssertTrue(server.contains("genesis as expected; mod-shielded answers; mod-dust answers; the topics' WebSocket subscribes"), server)
-        // The same Test through the stand-in, which counts what it is sent: the three routes and the subscription, each
-        // once, under the areas' names, and nothing else (no wallet is open).
+        XCTAssertTrue(server.contains("genesis as expected; mod-shielded answers; mod-dust answers; mod-unshielded answers; the topics' WebSocket subscribes"),
+                      server)
+        // The same Test through the stand-in, which counts what it is sent: the four routes and the subscription, each
+        // once, under the areas' names, and nothing else (no wallet is open). The unshielded outputs' route is asked with
+        // no address.
         if !standIn.isEmpty {
-            let routes = ["^/chain/parameters$", "^/shielded/manifest$", "^/dust/manifest$"]
+            let routes = ["^/chain/parameters$", "^/shielded/manifest$", "^/dust/manifest$", "^/unshielded/outputs$"]
             let subscribe = #"{"type":"subscribe","topics":["shielded.generations"]}"#
             let before = routes.map { received(match: $0) } + [frames(subscribe), received("/")]
             let through = testAddress(app, "server", standIn)
             XCTAssertTrue(through.hasPrefix("Works"), through)
-            XCTAssertTrue(through.contains("mod-shielded answers; mod-dust answers; the topics' WebSocket subscribes"), through)
+            XCTAssertTrue(through.contains("mod-shielded answers; mod-dust answers; mod-unshielded answers; the topics' WebSocket subscribes"), through)
             let after = routes.map { received(match: $0) } + [frames(subscribe), received("/")]
-            XCTAssertEqual(zip(after, before).map { $0 - $1 }, [1, 1, 1, 1, 3], "the Test's requests and its subscription, as the stand-in received them")
+            XCTAssertEqual(zip(after, before).map { $0 - $1 }, [1, 1, 1, 1, 1, 4], "the Test's requests and its subscription, as the stand-in received them")
+            // A server with no `mod-unshielded` (the stand-in answers its routes `404`, as a server without the module):
+            // the Test names it as absent and still passes on the two sync modules.
+            control("absent", body: #"{"prefix":"/unshielded/"}"#)
+            let without = testAddress(app, "server", nil)
+            control("clear")
+            XCTAssertTrue(without.hasPrefix("Works"), without)
+            XCTAssertTrue(without.contains("mod-shielded answers; mod-dust answers; no mod-unshielded; the topics' WebSocket subscribes"), without)
         }
         let wrongServer = testAddress(app, "server", "http://127.0.0.1:\(closed)")
         XCTAssertTrue(wrongServer.hasPrefix("Failed: unreachable"), wrongServer)

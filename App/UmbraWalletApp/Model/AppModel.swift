@@ -233,7 +233,11 @@ final class AppModel: ObservableObject {
         }
         #endif
         do {
-            guard let secret = try KeyStore.load() else { return }
+            guard let secret = try KeyStore.load() else {
+                // No wallet to open: a choice to read unshielded tokens was that wallet's, and ends with it.
+                turnUnshieldedOff()
+                return
+            }
             await openWallet(secret, keep: false)
         } catch {
             self.error = message(error)
@@ -396,6 +400,9 @@ final class AppModel: ObservableObject {
     func logout() async {
         guard let walletId = state?.view.walletId else { return }
         session += 1
+        // The Wallet screen's choice to read unshielded tokens names this wallet's address: it ends with the wallet, so
+        // the next one opened asks nothing that names its address until its own switch is turned on.
+        turnUnshieldedOff()
         notice = ""
         var problems: [String] = []
         do {
@@ -493,6 +500,9 @@ final class AppModel: ObservableObject {
     /// moves to it with the keys it holds.
     func applyConfig() async {
         draft.delay = max(0, draft.delay)
+        // The choice to read unshielded tokens was made for the server the open wallet uses: a move to another server
+        // turns it off, so the new server is not sent the address until the switch is turned on again.
+        if let open = state?.view.server, !sameServer(draft.serverTrimmed, open) { draft.unshielded = false }
         config = draft
         config.save()
         notice = ""
@@ -511,8 +521,54 @@ final class AppModel: ObservableObject {
         notice = "Saved and synced."
     }
 
+    /// The switch of the Wallet screen's Unshielded tokens section: whether the wallet reads its unshielded outputs, which
+    /// names its unshielded address to the server. It is saved at once, whatever Config's fields hold unsaved; the open
+    /// wallet is opened again over the same store with the keys it holds (what it synced, its transfers and their marks
+    /// kept, on the device or in memory), and syncs: turned on, that sync is its first read. When the wallet cannot be
+    /// opened again, the switch goes back, so it never shows off while the wallet still reads.
+    func setUnshielded(_ on: Bool) async {
+        guard config.unshielded != on, !running else { return }
+        config.unshielded = on
+        draft.unshielded = on
+        config.save()
+        notice = ""
+        guard let s = state else { return }
+        let c = config
+        let mine = session
+        guard await run(on ? "Reading the unshielded tokens…" : "Applying the configuration…",
+                        .configure(server: s.view.server, options: c.walletOptions, persist: c.persist, scanner: c.scanner, sameStore: true), in: mine)
+        else {
+            if mine == session {
+                config.unshielded = !on
+                draft.unshielded = !on
+                config.save()
+            }
+            return
+        }
+        guard await run("Syncing…", .sync, in: mine) else { return }
+        await run("", c.follow ? .follow : .unfollow, in: mine)
+    }
+
+    /// Whether two addresses name the same server, as the wallet takes them (with no "/" at the end).
+    private func sameServer(_ a: String, _ b: String) -> Bool {
+        func base(_ s: String) -> Substring { var t = Substring(s); while t.hasSuffix("/") { t.removeLast() }; return t }
+        return base(a) == base(b)
+    }
+
+    /// The switch off, saved: no request names the wallet's unshielded address until it is turned on again.
+    private func turnUnshieldedOff() {
+        guard config.unshielded || draft.unshielded else { return }
+        config.unshielded = false
+        draft.unshielded = false
+        config.save()
+    }
+
+    /// Config's defaults. The Wallet screen's switch to read unshielded tokens is not one of Config's settings and stays as
+    /// it is, so it always says what the open wallet does; a move to another server at Save Changes turns it off.
     func restoreDefaults() {
+        let unshielded = config.unshielded
         config = AppConfig.defaults
+        config.unshielded = unshielded
         draft = config
         config.save()
         notice = "Default settings restored; an open wallet takes them at Save Changes and Sync."
@@ -628,7 +684,10 @@ final class AppModel: ObservableObject {
     /// Whether the open wallet has nothing synced yet: after it is opened, after Full Sync's drop, or after a move to
     /// a server or a configuration whose storage holds nothing. The Wallet screen shows the first sync then, not
     /// balances of nothing.
-    var nothingSynced: Bool { state.map { $0.view.shieldedHeight == nil } ?? false }
+    /// The unshielded rows count as something synced: a first sync whose shielded half failed still shows them.
+    var nothingSynced: Bool {
+        state.map { $0.view.shieldedHeight == nil && $0.view.served.shielded != false && $0.view.unshielded?.height == nil } ?? false
+    }
 }
 
 /// An error in words: the app's own as they are, the Rust library's reason, and the wallet's as the web wallet writes

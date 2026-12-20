@@ -27,6 +27,18 @@ The package's tests on the Mac, by class (each runs with `swift test --filter`):
   with written-out text (`/shielded/…`, `/dust/…`, `/chain/parameters`, `shielded.generations`, `dust.generations`);
   the modules' names kept as their identity in a file's `etag`; a message under a module's name applied to nothing; and
   state saved by the wallet before the areas (`Fixtures/state-before-route-names.json`) taken up and updated.
+- `UnshieldedTests`: the web wallet's tests of its unshielded part (`test/unshielded.test.ts`), ported, against a
+  stand-in of `mod-unshielded` (`StandInUnshielded.swift`): the pages of `outputs` and `changes`, a row given twice, a
+  malformed answer, a cursor that repeats and `since-above-height` leaving the rows as they were, the address and the
+  cursor absent from a report, the rows saved and loaded, a `404` as not served, the subscription and its
+  acknowledgement, a frame in step, out of step and unreadable, the topic refused, the socket down, and a wallet from a
+  Zswap seed. The routes and the topic are compared with written-out text. Beyond the web wallet's: a read refused
+  whole when its pages are of more than one height or its rows contradict each other or the rows held (a spend added
+  is taken); an integer out of range; a server's error text cut of the address and the cursor; a frame that cannot be
+  placed (no hash, no list of messages, no height, two messages for the address) or does not fit the rows held, each
+  answered by a read; frames waiting for a read under way; a read that began before a reconnect leaving the next one
+  due; the address subscription sent once a sync finds the module served; and a sync that notes a module the server
+  dropped as not served.
 - `FollowTests`, `TopicTests`: the following of new heights, against a stand-in module whose files grow with UmbraDB's
   fixture chain (the web wallet's own test of its follower, ported).
 - `MetalScanTests`: the Metal scan's matches against the CPU scan's, on UmbraDB's scan vectors and on made-up files of
@@ -92,7 +104,7 @@ All listen on `127.0.0.1` only, on a free port above 10000, and send nothing any
 
 | Stand-in | What it does |
 |---|---|
-| `scripts/stand-in-server.mjs` | An UmbraDB server in front of a real one (`--upstream`): it forwards and records every request; `--pin` answers every file and manifest as of one height; `--topics` relays the topics' WebSocket, `--made-up-frames` sends made-up frames between the server's (the same frame, text that is not JSON, another topic, an unknown type, a gap); `--control` lets a running test mark the log, hold a request, close a module's requests, count requests, cut the WebSocket |
+| `scripts/stand-in-server.mjs` | An UmbraDB server in front of a real one (`--upstream`): it forwards and records every request; `--pin` answers every file and manifest as of one height; `--topics` relays the topics' WebSocket, `--made-up-frames` sends made-up frames between the server's (the same frame, text that is not JSON, another topic, an unknown type, a gap); `--control` lets a running test mark the log, hold a request, close a module's requests, answer a module's routes `404` and refuse its topic as a server without the module does, send a frame of its own down the topics' sockets, count requests, cut the WebSocket. The unshielded routes are forwarded as they are and the topic `unshielded.changes` relayed |
 | `scripts/stand-in-node.mjs` | A Midnight node, JSON-RPC over a WebSocket: recorded metadata, made-up blocks and roots; the address's path chooses how a validation and a submission are answered (accepted, refused, invalid, dropped, usurped, retracted, no finality, closed); it keeps the transactions it is sent for a verifier |
 | `scripts/stand-in-material.mjs` | The proving material's source: the files of a folder under the data provider's names; the path chooses a file missing, cut short, shorter, with one byte changed, or sent slowly |
 
@@ -126,7 +138,7 @@ SIMULATOR=<UDID of a booted simulator> scripts/ui-test.sh tests
 SIMULATOR=<UDID of a booted simulator> scripts/ui-test.sh tour
 ```
 
-`App/UmbraWalletAppUITests/` holds 51 `test…()` functions: 50 UI tests in `UmbraWalletAppUITests`, which
+`App/UmbraWalletAppUITests/` holds 54 `test…()` functions: 53 UI tests in `UmbraWalletAppUITests`, which
 `ui-test.sh tests` runs, and the screen tour `testTourFixture`, which `ui-test.sh tour` runs (a screenshot of each
 screen of the fixture wallet, into `OUT/shots/`). `tests` builds the app and its tests once (`build-for-testing`),
 starts the stand-in server in front of `UPSTREAM` (default `http://127.0.0.1:10540`) with its topics, made-up frames
@@ -163,6 +175,10 @@ status's dot, its beat and its height for screenshots.
 | `testFirstSyncProgress` | A first sync held at the commitments file and at the ledger parameters: "Syncing", the bar and the phase under way at each hold, then the balances |
 | `testFirstSyncFailsThenTryAgain` | Every shielded request closed: "The first sync failed", its reason, Try again; once the requests answer, Try again syncs |
 | `testReceiveAndSendInTheTabBar` | Wallet, Details and Config with no wallet open; with one, Receive and Send too; each sheet opened from each screen, the screen kept and Receive and Send never selected; Logout takes the two away |
+| `testUnshieldedSwitchAndRows` | The fixture wallet: the Unshielded tokens switch off at first, with what turning it on tells the server; turned on, a row a token type (NIGHT and one other), its outputs unspent, sent and not seen yet, and spent, an output's figures, the last read's time and height; Details' Unshielded outputs and Receive's text in each state; turned off again |
+| `testUnshieldedSwitchEndsWithTheWalletOrItsServer` | The fixture wallet with the switch on: Restore Default Settings leaves it on; Save Changes and Sync with another server turns it off; turned on again, Logout and a restore find it off |
+| `testUnshieldedStatesOfAServer` | The fixture wallet with the switch on (`-UmbraUITestFixtureUnshielded notServed`, `problem`, `alone`): a server without the unshielded module, a read that failed with the earlier outputs kept, and a server that serves the unshielded module alone, each with the other parts as they are (alone, the status shows the unshielded rows' height) |
+| `testUnshieldedThroughTheStandIn` | The public test phrase through the stand-in: no request under `/unshielded/` and no subscription to `unshielded.changes` while the switch is off; turned on, `/unshielded/outputs` and `/unshielded/changes` asked with the address as Bech32m text and the subscription sent; a frame of the topic that cannot be read answered by a read of the changes; a failed read shown and cleared by the next one; a server without the module shown as not served |
 | `testTokenRows` | A token's balance and counts, its coins, a coin's position, path and spend height, the Dust chains |
 | `testSendForm` | Opening Send starts a sync, said on the sheet, and Review waits for it; each refusal of the form in the web wallet's words; an amount typed with a comma read with it as the decimal separator and shown with a dot; Max; the review's coins and change; Send now disabled while the proving material is missing |
 | `testAddressBook` | The address book's button beside the address; its list of Wallet Alice, Wallet Bob and Wallet Charlie, each its name and its address shortened; a choice replacing the field's text, a second choice replacing the first, Close leaving it; the review reached with Bob's and with Charlie's address; no button on the transfer fixture (network `local-test`) |
@@ -174,7 +190,7 @@ status's dot, its beat and its height for screenshots.
 | `testSendCancelDuringProof` | Cancel while the proofs run: "still ending", cancelled, nothing submitted; the next transfer accepted and timed from that proof |
 | `testSendExpiredRoot` | The verdict names an unknown root once: said, then a new sync, build and proofs, and accepted; two verdicts, one submission |
 | `testOpeningSendSyncs` | Opening Send starts a sync at one height, said on the sheet while its manifest is held; no latest manifest; a failure on the sheet |
-| `testAddressTests` | Config's two Tests against this Mac's server (`http://127.0.0.1:10540`) and the node `NODE` names, and against a port where nothing listens; the server's Test again through the stand-in, which counts what it was sent: `/chain/parameters`, `/shielded/manifest`, `/dust/manifest` and the subscription to `shielded.generations`, each once and nothing else |
+| `testAddressTests` | Config's two Tests against this Mac's server (`http://127.0.0.1:10540`) and the node `NODE` names, and against a port where nothing listens; the server's Test again through the stand-in, which counts what it was sent: `/chain/parameters`, `/shielded/manifest`, `/dust/manifest`, `/unshielded/outputs` with no address, and the subscription to `shielded.generations`, each once and nothing else; and once more with the stand-in answering `/unshielded/…` `404`: "no mod-unshielded", and the Test still passes |
 | `testConfigAddresses` | Config starts from the public server and node; a server typed and saved kept over a launch; a configuration an earlier build saved loads with its server and settings |
 | `testWebSocketCard` | The WebSocket card (connected, the heights, the last 4 frames), the sheet of every frame with what became of each, Stop WebSocket and Resync |
 | `testPendingBannerWhileFollowing` | The fixture's made-up following with a delay of 5 blocks: "1 incoming coin", read privately "in 3 blocks", the popover "Yes, connected" |

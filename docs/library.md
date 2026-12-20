@@ -7,7 +7,7 @@ Its tests are in [tests.md](tests.md), its figures in [measured.md](measured.md)
 |---|---|---|
 | `PsClient` | `Sources/PsClient/ps_client.swift` (generated, not committed), `Frameworks/ps_clientFFI.xcframework` (built, not committed) | The bindings of the Rust library: the IPIR+SP client, the wallet's keys, the scan, the ledger's functions, the transfer's draft and the prover |
 | `UmbraClient` | `Sources/UmbraClient/` | UmbraDB's private-sync client library in Swift. It depends on nothing else in the package |
-| `UmbraWallet` | `Sources/UmbraWallet/` | The wallet over `UmbraClient` and the Rust library: HTTP and its meter, the PIR reader and its padding, storage, the scan, the shielded and Dust syncs, the following of new heights, the transfer, the node's client, the prover |
+| `UmbraWallet` | `Sources/UmbraWallet/` | The wallet over `UmbraClient` and the Rust library: HTTP and its meter, the PIR reader and its padding, storage, the scan, the shielded and Dust syncs, the unshielded outputs, the following of new heights, the transfer, the node's client, the prover |
 | `umbra-sync` | `Sources/umbra-sync/` | One sync of a wallet on the Mac, its reading written as JSON |
 
 ## PsClient
@@ -67,6 +67,10 @@ Padding (Config, `umbra-sync --padding`): a call's requests to a table are the w
 count; the server sees the count, never which rows. `full` sends 32 always; `pad8` 8 or 32; `pad4` 4, 16 or 32; `pow2`
 (the default) the next power of two, at least 1; `none` the exact count, and no call with nothing to read.
 
+A module the server does not serve is left out, and the others sync: `Wallet.served` is false for a sync module whose
+file route answers `404` to the read of the server's height (`shielded/file/commitments`, `dust/file/spends`), and the
+view carries it. Any other `404` of a served module is its half's error.
+
 A sync or an update whose task is cancelled (the app's Logout) stops at its next request, at its next wait, or at the
 end of the CPU scan's piece under way (8,192 entries a thread); a Metal pass or a call into the Rust library under way
 ends first. Each half it interrupted goes back to what it held, no report is kept, and `Wallet.sync` throws
@@ -87,8 +91,10 @@ swift build -c release --product umbra-sync
 The variable must be set in the environment beforehand, from a file and never on the command line. The options are
 `headless-sync.ts`'s (`--env`, `--syncs`, `--wait`, `--history`, `--genesis`, `--start-date`, `--calls`, `--padding`,
 `--short`, `--no-dust`, `--out`) and `--storage DIR`, `--scan metal|cpu` (Metal by default), `--scan-threads N`,
-`--at TIME` (the time the Dust is valued at), and `--draft auto|TYPE:AMOUNT`, `--to`, `--now`, `--draft-out`, which
-draft transfers up to the unproved transaction and write only their figures and lengths.
+`--at TIME` (the time the Dust is valued at), `--network NAME` (the network of the wallet's addresses, `preprod` by
+default), `--unshielded` (the unshielded outputs read too, and their line printed as `headless-sync.ts` prints it),
+`--follow SECONDS` (the topics followed for that long after the syncs), and `--draft auto|TYPE:AMOUNT`, `--to`, `--now`,
+`--draft-out`, which draft transfers up to the unproved transaction and write only their figures and lengths.
 
 ## Updates between syncs, and following new heights
 
@@ -119,6 +125,43 @@ A private read is due once something waits and the wallet's delay (`WalletOption
 The files a message grew are saved with the wallet's state within 30 seconds. The socket's record keeps its state, its
 counts and its last 50 frames. In the app the socket closes when the app leaves the foreground; on return after a minute
 or more an update runs, and the socket opens again. Stop WebSocket closes it until Resync.
+
+## Unshielded outputs
+
+A port of the web wallet's unshielded part (`src/net/unshielded.ts`, `src/sync/unshielded.ts`), in
+`Net/UnshieldedClient.swift` and `Sync/Unshielded.swift`. It runs only with `WalletOptions.unshielded` on (off by
+default: every request names the wallet's unshielded address) and for a wallet with an unshielded key (not one opened
+from a Zswap seed).
+
+| | |
+|---|---|
+| Routes | `GET /unshielded/outputs?address=` (every output of the address) and `GET /unshielded/changes?address=&since=` (those created or spent above a height), both paged by `cursor`, both answering `{height, hash, outputs, nextCursor}`. The address is Bech32m text of the wallet's network; heights and values are decimal strings |
+| A read | With nothing held: every page of `outputs` as of the first page's height, then `changes` since that height. With rows held: `changes` since the height held. A read is applied and saved only when every page came, each is of the route's shape and of the first page's height and hash, no row is above that height, and no row contradicts another or a row held (another type, value or creation for the same output, or a spend taken back or moved); otherwise (a malformed answer, a cursor that repeats, `since-above-height` too) the rows stay as they were. A later read may add a spend to an output held |
+| In a sync | After the two halves, as a phase `unshielded` of the same report. It passes or fails alone: its failure is `SyncReport.unshielded.error` and the view's `problem`, never the sync's error. A `404` is "not served" (`served` false), not an error |
+| State | `{address, height, hash, outputs}` with a mark per output a transfer of this wallet spends (`sentIn`), the third, optional member of the wallet's record (`wallet.plist`). A record written before it loads without it |
+| In a report | The request's path shows `unshielded/outputs?address=…` with `&since=N` or `&cursor=…` after it: neither the address nor the cursor |
+| The view | `WalletView.unshielded`: the address, `served`, `problem`, the height, the outputs, a balance per token type (the sum of the rows with no spent height, and of those no transfer sent spends), the topic's state, the last read. NIGHT is the token type of 64 zeros |
+
+Following (`Follow.swift`): once the socket is open the wallet sends a second subscription,
+`{"type":"subscribe","topics":{"unshielded.changes":{"address":["mn_addr…"]}}}`, after the one for the two
+`generations` topics (none of those for a module the server does not serve). The acknowledgements are told apart by the
+topics they name. A `height` frame carries the frame's own height and hash, and a message for the address only when one
+of its outputs was created or spent:
+
+- **A frame in step** (its height follows the rows' height): the rows it names are applied, and the height moves; a
+  frame at or under the rows' height is ignored. Nothing is sent.
+- **A frame that cannot be placed or applied**: out of step; without a height, a hash or a list of messages; with two
+  messages for the address; with an incomplete or unreadable message; or naming an output created twice, or the spend
+  of an output not held or already spent. It applies nothing, and one read of `changes` follows. So does a socket
+  opened again. Frames that arrive during a read wait for it; a read asked for while one runs is made after it.
+- **The topic refused** (an `error` frame), or **the socket down**: a read of `changes` about every 10 seconds. After
+  a read that failed the next one waits that long too.
+- **A server that does not serve the module**: no subscription for the address and no read between syncs; each sync
+  asks once, and a sync that finds it served sends the subscription.
+
+The follower's state changes only on its owner's actor: `Follow.work(isolation:)` runs there, and a sync's read is taken
+up by the follower when the sync ends (`synced()`). A sync asks again for a sync module an earlier sync found served,
+so a server that drops one is seen at the next sync.
 
 ## The scan on the GPU
 

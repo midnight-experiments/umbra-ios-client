@@ -4,12 +4,18 @@
 //   umbra-sync [--server URL] [--env NAME] [--syncs N] [--history] [--out FILE] [--genesis HEX|any]
 //              [--start-date YYYY-MM-DD] [--calls N] [--padding full|pad8|pad4|pow2|none] [--short] [--no-dust]
 //              [--storage DIR] [--scan metal|cpu] [--scan-threads N] [--at TIME]
+//              [--network NAME] [--unshielded] [--follow SECONDS]
 //              [--draft auto|TYPE:AMOUNT]… [--to ADDRESS] [--now SECONDS] [--draft-out FILE]
 //
 // The mnemonic is read from the environment variable `--env` names (PSS_MNEMONIC_A by default) and handed to the
 // Rust library in memory: it is never printed or written. The wallet's storage is in memory, so each run starts from
 // nothing, unless `--storage` names a folder (files and one property list, nothing secret), from which a second run
 // syncs incrementally. A wallet opened from a mnemonic syncs Dust unless `--no-dust` is given.
+//
+// `--unshielded` reads the wallet's unshielded outputs too (`/unshielded/outputs`, `/unshielded/changes`): the requests
+// name the wallet's unshielded address, so it is off unless asked for, as in the app. `--network` is the network of the
+// wallet's addresses (`preprod` by default; `preview` against a Preview server, which refuses another network's
+// address). `--follow SECONDS` then follows the topics for that long, as the app does, and prints what the socket saw.
 //
 // `--scan` (not in `headless-sync.ts`) is where the commitments file is scanned: `metal` (the default, as the app's) on
 // the Mac's GPU after its known scan passed, with the CPU's threads when it cannot be used (the reason is printed and
@@ -52,6 +58,9 @@ struct Options {
     var to: String?
     var now: UInt64?
     var draftOut: String?
+    var network = "preprod"
+    var unshielded = false
+    var follow = 0
 }
 
 func fail(_ message: String) -> Never {
@@ -104,6 +113,9 @@ func parse(_ arguments: [String]) -> Options {
             guard let seconds = UInt64(value(a)) else { fail("--now is seconds since 1970") }
             o.now = seconds
         case "--draft-out": o.draftOut = value(a)
+        case "--network": o.network = value(a)
+        case "--unshielded": o.unshielded = true
+        case "--follow": o.follow = number(a)
         default: fail("unknown option \(a)")
         }
         i += 1
@@ -148,9 +160,45 @@ func printReport(_ report: SyncReport) {
     FileHandle.standardOutput.write(Data(out.utf8))
 }
 
+/// The owner of the follower for `--follow`: it runs the work the follower asks for, one piece at a time, on this actor
+/// (the follower's events and its work alike), and at the end waits for the piece under way before the final view.
+actor FollowOwner {
+    let wallet: Wallet
+    let follow: Follow
+    var works = 0
+    private var busy = false
+
+    init(_ wallet: Wallet, _ follow: Follow) {
+        self.wallet = wallet
+        self.follow = follow
+    }
+
+    func run() async {
+        await follow.run(due: { Task { await self.work() } }, changed: {})
+    }
+
+    func work() async {
+        while busy { try? await Task.sleep(nanoseconds: 50_000_000) }
+        busy = true
+        works += 1
+        await follow.work()
+        busy = false
+    }
+
+    func view() -> SocketView { follow.socketView }
+
+    /// Stops following, then waits for the work under way: a piece asked for after the stop does nothing.
+    func stop() async {
+        wallet.stopFollowing()
+        while busy { try? await Task.sleep(nanoseconds: 50_000_000) }
+    }
+}
+
 func run() async -> Int32 {
     var walletOptions = WalletOptions()
     walletOptions.dust = !options.noDust
+    walletOptions.network = options.network
+    walletOptions.unshielded = options.unshielded
     var at: Int64?
     if let text = options.at {
         if let ms = Int64(text) { at = ms } else {
@@ -196,18 +244,51 @@ func run() async -> Int32 {
         printReport(report)
         failed = failed || report.error != nil
     }
+    var followed = ""
+    if options.follow > 0 && !failed {
+        let owner = FollowOwner(wallet, wallet.follow())
+        let loop = Task { await owner.run() }
+        try? await Task.sleep(nanoseconds: UInt64(options.follow) * 1_000_000_000)
+        let socket = await owner.view()
+        let works = await owner.works
+        await owner.stop()
+        await loop.value
+        followed = "\nfollowed for \(options.follow) s: \(socket.frames) frames, \(socket.gaps) gaps, \(socket.tailReads) updates while down, "
+            + "\(socket.steps) to get in step, \(works) pieces of work, \(wallet.unshieldedReads) reads of the unshielded routes; heights "
+            + "\(socket.shieldedHeight.map(String.init) ?? "-")/\(socket.dustHeight.map(String.init) ?? "-")/"
+            + "\(socket.unshieldedHeight.map(String.init) ?? "-"), unshielded topic \(socket.unshieldedTopic.rawValue)\n"
+    }
     let view: WalletView
     do {
         view = try at.map { try wallet.view(at: $0) } ?? wallet.view()
     } catch {
         fail("the view could not be made: \(describeError(error))")
     }
-    var out = "\nshielded at height \(view.shieldedHeight.map(String.init) ?? "null"): \(view.coins.count) coins "
-        + "(\(view.coins.filter(\.spent).count) spent), \(view.pending) candidates pending\n"
+    var out = followed
+    if view.served.shielded == false {
+        out += "\nshielded: unavailable, the server does not serve mod-shielded\n"
+    } else {
+        out += "\nshielded at height \(view.shieldedHeight.map(String.init) ?? "null"): \(view.coins.count) coins "
+            + "(\(view.coins.filter(\.spent).count) spent), \(view.pending) candidates pending\n"
+    }
     for b in view.balances { out += "  \(b.type)  \(b.value)\n" }
     if let d = view.dust {
-        out += "dust at height \(d.height.map(String.init) ?? "null"): \(d.chains.count) chains, balance \(d.balance) specks at \(d.at), "
-            + "\(d.pending) candidates pending\n"
+        if view.served.dust == false {
+            out += "dust: unavailable, the server does not serve mod-dust\n"
+        } else {
+            out += "dust at height \(d.height.map(String.init) ?? "null"): \(d.chains.count) chains, balance \(d.balance) specks at \(d.at), "
+                + "\(d.pending) candidates pending\n"
+        }
+    }
+    // The web wallet's line (`scripts/headless-sync.ts`), so the two outputs compare.
+    if let u = view.unshielded {
+        if u.served == false {
+            out += "unshielded: the server does not serve mod-unshielded\n"
+        } else {
+            out += "unshielded at height \(u.height.map(String.init) ?? "null"): \(u.outputs.count) outputs (\(u.outputs.filter(\.spent).count) spent), "
+                + "topic \(u.topic.rawValue)\(u.problem.map { "  FAILED: \($0)" } ?? "")\n"
+        }
+        for b in u.balances { out += "  \(b.type)  \(b.value)\n" }
     }
     if let path = options.out {
         let url = URL(fileURLWithPath: path)

@@ -41,7 +41,9 @@ import UmbraWallet
 enum WalletRequest: Sendable {
     case open(server: String, secret: String, options: WalletOptions, persist: Bool, scanner: String)
     /// Moves the open wallet to another server or other options, with the keys it holds: no secret is given again.
-    case configure(server: String, options: WalletOptions, persist: Bool, scanner: String)
+    /// `sameStore`: over the store the open wallet uses (the Wallet screen's unshielded switch), so what it holds stays
+    /// even when nothing is kept on the device; otherwise over a store of `persist`'s kind, as at an open.
+    case configure(server: String, options: WalletOptions, persist: Bool, scanner: String, sameStore: Bool = false)
     case sync
     /// An incremental update (the return to the app after a minute away): the files' tails, the scan, and the private
     /// read of what it found once the wallet's delay has passed.
@@ -146,7 +148,18 @@ extension WalletView {
         WalletView(walletId: walletId, server: server, network: network, addresses: addresses, genesis: genesis, shieldedHeight: shieldedHeight,
                    shieldedBlockTime: shieldedBlockTime, entries: entries, coins: coins, balances: balances, pending: pending, dust: dust,
                    parameters: parameters, prover: prover, node: node, feeReady: feeReady, tables: tables, held: held, padding: padding,
-                   following: following, socket: socket, readDelay: readDelay, readIn: readIn, sent: sent)
+                   following: following, socket: socket, readDelay: readDelay, readIn: readIn, sent: sent, served: served,
+                   unshielded: unshielded.map { $0.with(socket: socket) })
+    }
+}
+
+extension UnshieldedView {
+    /// The same view with the topic's state of a later moment of the socket; nothing else changes while the wallet's
+    /// view is not read.
+    func with(socket: SocketView?) -> UnshieldedView {
+        guard let socket else { return self }
+        return UnshieldedView(address: address, served: served, problem: problem, height: height, outputs: outputs, balances: balances,
+                              topic: socket.unshieldedTopic, inStep: inStep, lastRead: lastRead)
     }
 }
 
@@ -178,6 +191,8 @@ actor WalletModel {
     private var numbered = 0
     /// The stores of the wallets opened since the last Logout, which Logout closes before it deletes what they held.
     private var stores: [ClosableStorage] = []
+    /// The store the open wallet uses.
+    private var openStore: Storage?
 
     init(fixture: Bool = false, metal: MetalScan) {
         self.fixture = fixture
@@ -251,23 +266,30 @@ actor WalletModel {
         case let .open(server, secret, options, persist, choice):
             stopFollowing()
             wallet = nil
+            openStore = nil
             // Refused before anything is derived (the Rust library checks it again before it derives).
             guard secretOpensWallet(secret) else { throw ModelError(description: invalidSecretMessage) }
             #if DEBUG
             if fixture {
                 // The transfer fixture (`-UmbraUITestTransferFixture`) keeps what it holds as a live wallet does.
+                let store = try storage(persist: persist)
                 wallet = ProcessInfo.processInfo.arguments.contains(TransferFixtureWallet.argument)
-                    ? try TransferFixtureWallet(server: server, options: options, storage: try storage(persist: persist))
+                    ? try TransferFixtureWallet(server: server, options: options, storage: store)
                     : try FixtureWallet(server: server, options: options)
+                openStore = store
                 return try state()
             }
             #endif
-            wallet = try Wallet.open(server: server, secret: secret, options: options, storage: try storage(persist: persist), scanner: scanner(choice))
+            let store = try storage(persist: persist)
+            wallet = try Wallet.open(server: server, secret: secret, options: options, storage: store, scanner: scanner(choice))
+            openStore = store
             return try state()
-        case let .configure(server, options, persist, choice):
+        case let .configure(server, options, persist, choice, sameStore):
             guard let open = wallet else { throw ModelError(description: "no wallet is open") }
             stopFollowing()
-            wallet = try open.moved(server: server, options: options, storage: try storage(persist: persist), scanner: scanner(choice))
+            let store = sameStore ? try openStore ?? storage(persist: persist) : try storage(persist: persist)
+            wallet = try open.moved(server: server, options: options, storage: store, scanner: scanner(choice))
+            openStore = store
             return try state()
         case .sync:
             try await sync(progress: phases)
@@ -312,6 +334,7 @@ actor WalletModel {
         case .close:
             stopFollowing()
             wallet = nil
+            openStore = nil
             return nil
         case let .forget(walletId):
             stopFollowing()
@@ -331,6 +354,7 @@ actor WalletModel {
         generation += 1
         for store in stores { store.close() }
         stores = []
+        openStore = nil
         stopFollowing()
         for cancel in running.values { cancel() }
         running = [:]

@@ -141,7 +141,7 @@ final class RouteNamesTests: XCTestCase {
         let wallet = try Wallet.open(server: followServer, secret: followPhrase, storage: MemoryStorage())
         let follow = wallet.follow()
         wallet.filesAt = (100, 100)
-        XCTAssertEqual(follow.opened(), #"{"type":"subscribe","topics":["shielded.generations","dust.generations"]}"#)
+        XCTAssertEqual(follow.opened(), [#"{"type":"subscribe","topics":["shielded.generations","dust.generations"]}"#])
         XCTAssertEqual(follow.socketView.topics, ["shielded.generations", "dust.generations"])
         let entry = String(repeating: "11", count: 36)
         follow.received(oldFrame(101, commitments: entry))
@@ -162,7 +162,7 @@ final class RouteNamesTests: XCTestCase {
         var options = WalletOptions()
         options.dust = false
         let wallet = try Wallet.withKeys(server: followServer, keys: try keysFromSecret(followPhrase), options: options, storage: MemoryStorage())
-        XCTAssertEqual(wallet.follow().opened(), #"{"type":"subscribe","topics":["shielded.generations"]}"#)
+        XCTAssertEqual(wallet.follow().opened(), [#"{"type":"subscribe","topics":["shielded.generations"]}"#])
     }
 
     // MARK: - state saved before the areas

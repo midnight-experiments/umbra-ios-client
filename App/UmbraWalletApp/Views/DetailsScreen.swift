@@ -6,7 +6,9 @@
 // "None yet"; the wallet keeps both apart from its 60 reports and saves them with its data, so they show at a launch
 // before any sync ends. A sync that runs shows its phases in the section of its kind, under the header of the last
 // one. Under them the last incremental update, its requests beside a sync's, held in memory only: the files' new bytes and
-// the scan, and the private read of what it found once the delay passed. Then the WebSocket's card (`SocketCard.swift`); the sizes of the tables and of what is held on the device; the
+// the scan, and the private read of what it found once the delay passed. Then the WebSocket's card (`SocketCard.swift`); the
+// unshielded outputs (what the wallet holds of `mod-unshielded`, its last read and its topic's state, or that they are
+// not read); the sizes of the tables and of what is held on the device; the
 // scan (which ran last, how the Metal scan was prepared or why it is not used) and its measurement; the ledger
 // parameters of the last sync; and the earlier syncs, the read of where coins were spent among them: the last 4, and a
 // sheet of all of them (`SyncsSheet`). Then the transfers sent (`TransfersSection.swift`), and the prover
@@ -29,6 +31,7 @@ struct DetailsScreen: View {
                 syncSection(s, full: false)
                 updateSection(s)
                 SocketCard(socket: s.view.socket, readDelay: s.view.readDelay)
+                unshieldedSection(s.view)
                 sizes(s)
                 scan(s)
                 if let p = s.view.parameters { parameters(p) }
@@ -88,6 +91,53 @@ struct DetailsScreen: View {
                     + "which \(plural(report.totals.calls, "PIR call")). The files and masks are the same for every wallet, read by ranges that "
                     + "follow from the manifests alone. Each call carries encrypted requests the server cannot read, the wallet's own padded with "
                     + "dummies (\(s.view.padding)): the server sees how many requests each table got, never which rows.")
+            }
+        }
+    }
+
+    /// "Unshielded outputs" (the web wallet's `unshieldedSection`): what the wallet holds of `mod-unshielded`, how it was
+    /// read last, and the topic's state; or that the wallet does not read them, or has no unshielded key.
+    @ViewBuilder
+    private func unshieldedSection(_ v: WalletView) -> some View {
+        let u = v.unshielded
+        let under: String = {
+            if v.addresses.unshielded == nil { return "No unshielded key" }
+            guard let u else { return "Not read: off on the Wallet screen" }
+            if u.served == false { return "Not served by this server" }
+            guard let height = u.height else { return "Not read yet" }
+            return "\(plural(u.outputs.count, "output")) at height \(int(height))"
+        }()
+        FoldingSection(key: "unshielded") {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Unshielded outputs")
+                Text(under).font(.subheadline).foregroundStyle(.secondary).accessibilityIdentifier("unshielded-under")
+            }
+        } content: {
+            if v.addresses.unshielded == nil {
+                Text("This wallet was opened from a Zswap seed: it has no unshielded address.").font(.footnote).foregroundStyle(.secondary)
+            } else if let u {
+                Pair(name: "Address asked by", value: u.address, mono: true, long: true)
+                Pair(name: "Served by this server", value: u.served.map { $0 ? "yes" : "no: its routes answer not found" } ?? "not known yet",
+                     valueID: "unshielded-served")
+                Pair(name: "Synced to height", value: u.height.map(int) ?? "–", valueID: "unshielded-height")
+                Pair(name: "Outputs held", value: "\(int(u.outputs.count)), \(int(u.outputs.filter { !$0.spent }.count)) unspent", valueID: "unshielded-held")
+                Pair(name: "Last read", value: u.lastRead.map {
+                    "\(clockOf($0.at)) UTC: \($0.read.kind == "outputs" ? "every output, then the changes since" : "the changes since the synced height"), "
+                        + "\(plural($0.read.rows, "row")) in \(plural($0.read.pages, "page"))"
+                } ?? "none in this session", valueID: "unshielded-last-read")
+                Pair(name: "Topic", value: u.topic == .subscribed ? (u.inStep ? "subscribed, in step" : "subscribed, being put in step")
+                    : u.topic == .refused ? "refused by the server" : "not subscribed", valueID: "unshielded-topic")
+                if let problem = u.problem { Text(problem).font(.footnote).foregroundStyle(Brand.danger).fixedSize(horizontal: false, vertical: true) }
+            } else {
+                Text("The wallet does not read its unshielded outputs: the switch of the Wallet screen's Unshielded tokens section is off, and no "
+                    + "request names the wallet's unshielded address.")
+                    .font(.footnote).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("unshielded-details-off")
+            }
+        } footer: {
+            if u != nil {
+                Text("The server is asked for the outputs of this address in the clear: an unshielded address and its outputs are public on chain, "
+                    + "and the server learns that this device asks about it. Nothing of the shielded tokens or the Dust is in these requests.")
             }
         }
     }

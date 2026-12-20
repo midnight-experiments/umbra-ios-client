@@ -2,6 +2,15 @@
 // following of new heights (`Follow.swift`), the transfers it sent (`Send/SentTransfer.swift`), and the view the screens
 // draw. Ported from the web wallet's `src/wallet.ts`; a transfer's steps are in `Send/`.
 //
+// A wallet opened to read unshielded tokens (`WalletOptions.unshielded`, off by default: the read names the wallet's
+// unshielded address to the server) also holds the outputs of that address (`Sync/Unshielded.swift`), read from
+// `mod-unshielded` at each sync, after the two halves, and kept current by the topic `unshielded.changes`. That read
+// passes or fails alone: its failure is in the report's `unshielded`, never in the sync's error, and leaves its rows as
+// they were. A server that does not serve a module leaves the others working: the wallet notes it (`served`) and reads
+// what is served. A module is not served when its file route answers `404` to the read of the server's height; any
+// other `404` (a name, a table or a block a served module does not have) is an error, where the web wallet takes every
+// `404` of a pass as a module not served.
+//
 // The last full sync's report and the last incremental sync's are saved beside the wallet's state
 // (`<prefix>/reports.plist`, `SavedReports`) when a sync of that kind ends, and read when the wallet is opened, so the
 // screens show them at the next launch; a file of another format, or one that cannot be read, is taken as none.
@@ -41,6 +50,10 @@ public struct WalletOptions: Sendable {
     /// The delay, in blocks, between finding something of the wallet's in the files (by a topic message or by range
     /// reads) and reading it privately in an update; 0 (the default) reads it at once.
     public var readDelay = 0
+    /// Whether the wallet reads the unshielded outputs of its address from `mod-unshielded`. Off by default: unlike the
+    /// private reads, that read names the wallet's unshielded address in its requests and in its topic's filter, so the
+    /// server learns it. A wallet opened from a Zswap seed has no unshielded address and never reads them.
+    public var unshielded = false
 
     public init() {}
 }
@@ -59,11 +72,15 @@ public struct SyncReport: Equatable, Sendable, Codable {
     public let requests: [RequestLog]
     public let shielded: ShieldedSummary?
     public let dust: DustSummary?
+    /// What it read of the unshielded outputs, when it read them. A failure of that read is here and not in `error`: the
+    /// shielded and Dust halves pass or fail without it. Nil in a report of a build before it, and when none was read.
+    public let unshielded: UnshieldedSummary?
     public let log: [String]
     public let error: String?
 
     public init(startedAt: String, wallMs: Double? = nil, kind: String, scanner: String, phases: [PhaseCost], totals: CostTotals,
-                requests: [RequestLog], shielded: ShieldedSummary?, dust: DustSummary?, log: [String], error: String?) {
+                requests: [RequestLog], shielded: ShieldedSummary?, dust: DustSummary?, unshielded: UnshieldedSummary? = nil, log: [String],
+                error: String?) {
         self.startedAt = startedAt
         self.wallMs = wallMs
         self.kind = kind
@@ -73,6 +90,7 @@ public struct SyncReport: Equatable, Sendable, Codable {
         self.requests = requests
         self.shielded = shielded
         self.dust = dust
+        self.unshielded = unshielded
         self.log = log
         self.error = error
     }
@@ -124,6 +142,18 @@ public final class Wallet {
     public let shielded: ShieldedWallet
     /// Nil for a wallet with no Dust key, or opened with `dust` off.
     public let dust: DustWallet?
+    /// The unshielded outputs of the wallet's address; nil for a wallet with no unshielded key (opened from a Zswap
+    /// seed), or not opened to read them (`WalletOptions.unshielded`).
+    public let unshielded: UnshieldedWallet?
+    /// Whether the server serves `mod-shielded` and `mod-dust`: nil until a height was asked of the module, false when
+    /// it answered `404`. A sync asks again; an update leaves a module not served out.
+    public internal(set) var served: (shielded: Bool?, dust: Bool?) = (nil, nil)
+    /// Reads of the unshielded routes that ended, passed or not: the follower tells from it whether an update read them.
+    public private(set) var unshieldedReads = 0
+    /// Whether the topic keeps the unshielded rows current, as the follower found when the wallet's work began: an update
+    /// does not read the routes then. Set by the follower on its owner's actor, before the work; false while no follower
+    /// runs.
+    var unshieldedFollowed = false
     public private(set) var reports: [SyncReport] = []
     /// The last full sync's report (kind `first`: the wallet's first sync, or the first after its data was dropped),
     /// kept apart from the 60 in `reports`, which a wallet that syncs at every height fills with incremental syncs
@@ -177,6 +207,11 @@ public final class Wallet {
         stateFile = try WalletStateFile(storage: journal, key: "\(prefix)/wallet.plist")
         shielded = ShieldedWallet(storage: journal, prefix: "\(prefix)/shielded", stateFile: stateFile)
         dust = keys.hasDust() && options.dust ? DustWallet(storage: journal, prefix: "\(prefix)/dust", stateFile: stateFile) : nil
+        if options.unshielded, let address = try keys.addresses(network: options.network).unshielded {
+            unshielded = UnshieldedWallet(address: address, stateFile: stateFile)
+        } else {
+            unshielded = nil
+        }
     }
 
     /// Opens the wallet of a mnemonic (or a Zswap seed in hex) against a server, with what an earlier session stored.
@@ -195,6 +230,7 @@ public final class Wallet {
         let wallet = try Wallet(server: base, keys: keys, options: options, storage: storage, transport: transport, scanner: scanner, prefix: prefix)
         try wallet.shielded.load()
         try wallet.dust?.load()
+        wallet.unshielded?.load()
         wallet.loadReports()
         wallet.transfers = try loadTransfers(wallet.shielded.storage, prefix: prefix)
         return wallet
@@ -283,8 +319,8 @@ public final class Wallet {
         // Cancelled: each half it interrupted went back; no report.
         try Task.checkCancellation()
         let report = SyncReport(startedAt: startedAt, wallMs: monotonicMilliseconds() - started, kind: kind, scanner: scanner.name, phases: meter.phases,
-                                totals: meter.totals(), requests: meter.requests, shielded: done.shielded, dust: done.dust, log: log.all,
-                                error: done.errors.isEmpty ? nil : done.errors.joined(separator: "; "))
+                                totals: meter.totals(), requests: meter.requests, shielded: done.shielded, dust: done.dust, unshielded: done.unshielded,
+                                log: log.all, error: done.errors.isEmpty ? nil : done.errors.joined(separator: "; "))
         keep(report)
         return report
     }
@@ -309,6 +345,7 @@ public final class Wallet {
     private struct RunOutcome {
         var shielded: ShieldedSummary?
         var dust: DustSummary?
+        var unshielded: UnshieldedSummary?
         var gained = (shielded: 0, dust: 0)
         var privateRead = false
         var errors: [String] = []
@@ -317,12 +354,30 @@ public final class Wallet {
     /// The target height T of a sync or an update that no topic message gave one: the server's height now (the
     /// `X-Umbra-Height` of a first answer, `ModuleClient.serverHeight`), never below a height the wallet holds its files
     /// at (a server behind that is answered `409 height-ahead` and waited for). Not the heights the topic's frames named
-    /// (`heightSeen`): a frame may name a height no server reached.
-    private func targetHeight(_ meter: Meter) async throws -> Int {
+    /// (`heightSeen`): a frame may name a height no server reached. The height is `mod-shielded`'s, or `mod-dust`'s on a
+    /// server without it; a module that answers `404` is not served (`served`), and nil when neither is. An update asks
+    /// a module noted as not served only when `recheck` is set (a sync does).
+    private func targetHeight(_ meter: Meter, recheck: Bool = false) async throws -> Int? {
         try await meter.phase("height") { note in
-            let served = try await ModuleClient(base: server, module: .shielded, transport: transport, meter: meter).serverHeight("commitments")
-            let target = Swift.max(served, shielded.filesHeight ?? 0, dust?.filesHeight ?? 0)
-            note("the server at \(served): every file is read as of height \(target)")
+            func ask(_ module: SyncModule, _ file: String) async throws -> Int? {
+                if !recheck && (module == .shielded ? served.shielded : served.dust) == false { return nil }
+                do {
+                    let height = try await ModuleClient(base: server, module: module, transport: transport, meter: meter).serverHeight(file)
+                    if module == .shielded { served.shielded = true } else { served.dust = true }
+                    return height
+                } catch where notServed(error) {
+                    if module == .shielded { served.shielded = false } else { served.dust = false }
+                    return nil
+                }
+            }
+            var asked = try await ask(.shielded, "commitments")
+            if asked == nil, dust != nil { asked = try await ask(.dust, "spends") }
+            guard let height = asked else {
+                note("the server serves \(dust == nil ? "no mod-shielded" : "neither mod-shielded nor mod-dust"): no file is read")
+                return nil
+            }
+            let target = Swift.max(height, shielded.filesHeight ?? 0, dust?.filesHeight ?? 0)
+            note("the server at \(height): every file is read as of height \(target)")
             return target
         }
     }
@@ -335,17 +390,41 @@ public final class Wallet {
     /// private read is made once a run. A half that fails goes back to what it held before the pass that failed, in
     /// memory and in storage; the other's result stands. `readFiles` false: a topic message in step brought the files
     /// to `height` (a half at another height reads its own).
+    ///
+    /// Then the unshielded outputs, for a wallet that reads them: at every sync, and at an update while the topic does
+    /// not keep them current. After the halves, never beside them: its rows are saved in the wallet's record, which a
+    /// half's failed pass puts back. Its failure is its own (`readUnshielded` never throws).
     private func run(_ meter: Meter, _ log: LogLines, sync: Bool, readFiles: Bool, height given: Int?) async -> RunOutcome {
+        var out = await runHalves(meter, log, sync: sync, readFiles: readFiles, height: given)
+        if let half = unshielded, !Task.isCancelled, sync || (half.served != false && !unshieldedFollowed) {
+            out.unshielded = await readUnshielded(meter)
+        }
+        return out
+    }
+
+    private func runHalves(_ meter: Meter, _ log: LogLines, sync: Bool, readFiles: Bool, height given: Int?) async -> RunOutcome {
         var out = RunOutcome()
         let label = { (half: Half) in sync ? (half == .shielded ? "shielded sync" : "Dust sync") : (half == .shielded ? "shielded" : "Dust") }
         var target: Int
         do {
-            if let given { target = given } else { target = try await targetHeight(meter) }
+            if let given {
+                target = given
+            } else if let asked = try await targetHeight(meter, recheck: sync) {
+                target = asked
+            } else {
+                // Neither module served: no file is read, and the unshielded outputs are the run.
+                return out
+            }
         } catch {
             out.errors.append("the server's height: \(describeError(error))")
             return out
         }
-        var alive: Set<Half> = dust == nil ? [.shielded] : [.shielded, .dust]
+        // A module the server does not serve is left out; one that answers `404` now is not served from here on. A sync
+        // asks again: the height's read asked `mod-shielded`, and `mod-dust` is tried by its pass.
+        if sync && served.dust == false { served.dust = nil }
+        var alive: Set<Half> = []
+        if served.shielded != false { alive.insert(.shielded) }
+        if dust != nil && served.dust != false { alive.insert(.dust) }
         var privateDone: Set<Half> = []
         var mismatched: Set<Half> = []
         var tails = readFiles
@@ -360,6 +439,26 @@ public final class Wallet {
             alive.remove(half)
             out.errors.append("\(label(half)): \(describeError(error))")
             if error is ManifestMismatch { mismatched.insert(half) }
+        }
+        /// Whether a half's pass failed because the server does not serve its module: a `404` from a module not known
+        /// to be served (at a sync, from any module), whose file route answers `404` to the read of the server's height
+        /// too (a served module answers that one whatever it holds). The half is then left out with no error, and noted as not served. A `404` of a
+        /// served module (a name, a table or a block it does not have) stays the pass's error.
+        func leftOut(_ half: Half, _ error: Error) async -> Bool {
+            // A sync asks again for a module an earlier sync found served: a server may have dropped it since.
+            guard notServed(error), sync || (half == .shielded ? served.shielded : served.dust) != true else { return false }
+            let module: SyncModule = half == .shielded ? .shielded : .dust
+            do {
+                _ = try await ModuleClient(base: server, module: module, transport: transport, meter: meter)
+                    .serverHeight(half == .shielded ? "commitments" : "spends")
+                return false
+            } catch let probe {
+                guard notServed(probe) else { return false }
+            }
+            alive.remove(half)
+            if half == .shielded { served.shielded = false } else { served.dust = false }
+            log.add("\(half == .shielded ? "shielded" : "dust"): the server does not serve \(module.rawValue) (404)")
+            return true
         }
         /// A newer T after a refusal: the latest height a refusal named, else the server's now; returns false when the
         /// run moved as often as it may (each half whose target was gone then fails with it).
@@ -376,8 +475,10 @@ public final class Wallet {
                     // back below their height.
                     target = Swift.max(served, shielded.filesHeight ?? 0, dust?.filesHeight ?? 0)
                     waits = true
+                } else if latest > 0 {
+                    target = Swift.max(target + 1, latest)
                 } else {
-                    target = Swift.max(target + 1, latest > 0 ? latest : try await targetHeight(meter))
+                    target = Swift.max(target + 1, try await targetHeight(meter) ?? target + 1)
                 }
             } catch {
                 for half in gone.keys { fail(half, error) }
@@ -394,19 +495,21 @@ public final class Wallet {
             var gone: [Half: TargetGone] = [:]
             switch s {
             case let .passed(r)?:
+                served.shielded = true
                 out.gained.shielded += r.gained
                 scanned.shielded += r.scanned
                 found.shielded += r.found
             case let .gone(g)?: gone[.shielded] = g
-            case let .failed(e)?: fail(.shielded, e)
+            case let .failed(e)?: if await !leftOut(.shielded, e) { fail(.shielded, e) }
             case nil: break
             }
             switch d {
             case let .passed(r)?:
+                served.dust = true
                 out.gained.dust += r.gained
                 found.dust += r.found
             case let .gone(g)?: gone[.dust] = g
-            case let .failed(e)?: fail(.dust, e)
+            case let .failed(e)?: if await !leftOut(.dust, e) { fail(.dust, e) }
             case nil: break
             }
             see(target)
@@ -433,7 +536,7 @@ public final class Wallet {
                 found.shielded += r.found
                 out.shielded = r.summary.map { $0.over(entries: scanned.shielded, candidates: found.shielded) }
             case let .gone(g)?: gone[.shielded] = g
-            case let .failed(e)?: fail(.shielded, e)
+            case let .failed(e)?: if await !leftOut(.shielded, e) { fail(.shielded, e) }
             case nil: break
             }
             switch pd {
@@ -442,7 +545,7 @@ public final class Wallet {
                 found.dust += r.found
                 out.dust = r.summary.map { $0.over(candidates: found.dust) }
             case let .gone(g)?: gone[.dust] = g
-            case let .failed(e)?: fail(.dust, e)
+            case let .failed(e)?: if await !leftOut(.dust, e) { fail(.dust, e) }
             case nil: break
             }
             if !gone.isEmpty, await move(gone) { continue }
@@ -628,7 +731,7 @@ public final class Wallet {
         // Cancelled: each half it interrupted went back; no report.
         if Task.isCancelled { return (done.gained.shielded, done.gained.dust, done.privateRead) }
         let report = SyncReport(startedAt: startedAt, wallMs: monotonicMilliseconds() - started, kind: "update", scanner: scanner.name, phases: meter.phases,
-                                totals: meter.totals(), requests: meter.requests, shielded: nil, dust: nil, log: log.all,
+                                totals: meter.totals(), requests: meter.requests, shielded: nil, dust: nil, unshielded: done.unshielded, log: log.all,
                                 error: done.errors.isEmpty ? nil : done.errors.joined(separator: "; "))
         keep(report, sync: false)
         lastUpdate = report
@@ -640,10 +743,50 @@ public final class Wallet {
         if let d = dust, d.toCheckSince == nil, (try? d.chainsToCheck(keys: keys)) == true { d.toCheckSince = heightSeen ?? 0 }
     }
 
-    /// Saves the files the topic's messages grew and the state, between syncs.
+    /// Saves the files the topic's messages grew and the state, between syncs; and the height the frames moved the
+    /// unshielded rows to.
     public func saveFiles() throws {
         try shielded.saveFiles()
         try dust?.saveFiles()
+        try unshielded?.saveIfChanged()
+    }
+
+    /// One read of the unshielded outputs: every page of `outputs` and the changes since for a wallet that holds none,
+    /// the changes since the synced height otherwise. It never throws: a server without the module leaves `served`
+    /// false, any other failure is the part's `problem`, and the shielded and Dust halves are not touched. Returns what
+    /// the read did, for a sync's report; nil for a wallet that does not read them, and for a read that was cancelled
+    /// (the app's Logout), which changes nothing. Called from the wallet's owner, one call at a time, as a sync is; the
+    /// follower takes its end when the work it was part of ends (`Follow.synced`, `Follow.work`, `Follow.releaseFrames`).
+    @discardableResult
+    public func readUnshielded(_ meter: Meter = Meter()) async -> UnshieldedSummary? {
+        guard let half = unshielded else { return nil }
+        defer { unshieldedReads += 1 }
+        do {
+            let read = try await meter.phase("unshielded") { note in
+                let done = try await UmbraWallet.readUnshielded(UnshieldedClient(base: server, transport: transport, meter: meter), half)
+                note("\(done.kind == "outputs" ? "every output, then the changes since" : "the changes since the synced height"): "
+                    + "\(done.rows) row\(done.rows == 1 ? "" : "s") in \(done.pages) page\(done.pages == 1 ? "" : "s"), at height \(done.height)")
+                return done
+            }
+            half.served = true
+            half.problem = nil
+            see(read.height)
+            return UnshieldedSummary(served: true, read: read)
+        } catch is UnshieldedNotServed {
+            half.served = false
+            half.problem = nil
+            return UnshieldedSummary(served: false)
+        } catch {
+            if Task.isCancelled { return nil }
+            // Whatever the failure's text holds, the report and the screens never show the address.
+            half.problem = describeError(error).replacingOccurrences(of: half.address, with: "…")
+            return UnshieldedSummary(served: half.served, error: half.problem)
+        }
+    }
+
+    /// After a frame of the topic changed rows: they are saved now.
+    func unshieldedChanged() throws {
+        try unshielded?.save()
     }
 
     /// Reads, on demand, where the spent coins were spent (the nullifier table).
@@ -704,6 +847,7 @@ public final class Wallet {
         stopFollowing()
         let follow = Follow(wallet: self)
         following = follow
+        unshieldedFollowed = false
         return follow
     }
 
@@ -713,6 +857,7 @@ public final class Wallet {
         follow.stop()
         stoppedSocket = follow.socketView
         following = nil
+        unshieldedFollowed = false
     }
 
     /// Drops everything this wallet stored for this server, the saved reports and the transfers sent with it, and stops
@@ -721,8 +866,10 @@ public final class Wallet {
     public func forget() throws {
         stopFollowing()
         filesAt = (nil, nil)
+        served = (nil, nil)
         try shielded.forget()
         try dust?.forget()
+        unshielded?.reset()
         try stateFile.delete()
         try journal.delete(reportsKey)
         transfers = []
@@ -748,7 +895,25 @@ public final class Wallet {
             entries: s.state.scanned, coins: coins, balances: s.balances(), pending: s.state.candidates.count, dust: try dustView(at: at),
             parameters: parameters, prover: prover, node: node, feeReady: try dust.map { try !feeChains(keys: keys, wallet: $0).isEmpty } ?? false,
             tables: try tables(), held: held(), padding: options.padding.rawValue, following: following?.status,
-            socket: following?.socketView ?? stoppedSocket, readDelay: readDelay, readIn: readIn, sent: transfers)
+            socket: following?.socketView ?? stoppedSocket, readDelay: readDelay, readIn: readIn, sent: transfers,
+            served: served, unshielded: unshieldedView())
+    }
+
+    /// The unshielded outputs as the screens show them; nil for a wallet that does not read them.
+    private func unshieldedView() -> UnshieldedView? {
+        guard let u = unshielded else { return nil }
+        let outputs = u.state.outputs.map { o in
+            UnshieldedOutputView(intentHash: o.row.intentHash, outputNo: o.row.outputNo, type: o.row.tokenType, value: o.row.value, height: o.row.height,
+                                 txIndex: o.row.txIndex, blockTime: o.row.blockTime, spent: o.row.spentHeight != nil, spentHeight: o.row.spentHeight,
+                                 spentTransaction: o.row.spentTxIndex, sentIn: o.sentIn)
+        }
+        let balances = u.balances().map { balance in
+            (type: balance.type, value: balance.value,
+             spendable: u.spendable(type: balance.type).reduce("0") { addDecimal($0, $1.row.value) })
+        }
+        return UnshieldedView(address: u.address, served: u.served, problem: u.problem, height: u.state.height, outputs: outputs, balances: balances,
+                              topic: following?.unshieldedSubscription ?? .none, inStep: following?.unshieldedInStep ?? false,
+                              lastRead: u.lastRead.map { UnshieldedReadView(read: $0.read, at: $0.at) })
     }
 
     /// The Dust half as the screens show it, valued at `at` (milliseconds): each chain's last coin, what it is worth and
@@ -814,6 +979,8 @@ public final class Wallet {
                 ("dust: masks", d.masks.heldBytes),
             ]
         }
+        // As the web wallet counts them: about 120 bytes a row.
+        if let u = unshielded { out.append(("unshielded: output rows", u.state.outputs.count * 120)) }
         return out
     }
 }
@@ -845,6 +1012,13 @@ public func feeChains(keys: WalletKeys, wallet: DustWallet) throws -> [FeeChain]
         out.append(FeeChain(chain: chain, value: value, ctime: UInt64(ctime / 1000), height: m.height))
     }
     return out.sorted { compareDecimal($0.value, $1.value) > 0 }
+}
+
+/// A module's answer that the server does not serve it: `404` in the core's envelope (no module route answers the path,
+/// or a file route of no module). The web wallet's `notServed`.
+func notServed(_ error: Error) -> Bool {
+    if let answer = error as? RouteAnswerError, case let .server(status, _, _) = answer { return status == 404 }
+    return false
 }
 
 /// What a throwing body gave, as a value.

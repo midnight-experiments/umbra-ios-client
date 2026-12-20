@@ -4,8 +4,10 @@
 // web wallet's Wallet tab (`walletTab` in `src/ui/main.ts`), in its order: the coins seen and not fetched (with, while
 // following with a sync every N heights, in how many blocks the fetch is due), a new wallet's 24 words (shown once),
 // the Dust total with its chains on a tap (or, for a wallet opened from a Zswap seed, that it has no Dust key), a
-// problem or a notice, and one row a shielded token with its coins on a tap, a coin's details on a tap, and "Read where
-// coins were spent". A wallet with nothing synced yet shows its first sync instead of balances of nothing: "Syncing", a
+// problem or a notice, one row a shielded token with its coins on a tap, a coin's details on a tap, and "Read where
+// coins were spent"; then the unshielded tokens (`UnshieldedSection`): a switch, on from the first sync until it is
+// turned off (a read names the wallet's unshielded address to the server), and with it on one row a token type with
+// its outputs on a tap. A part the server does not serve says so in its place, and the others show. A wallet with nothing synced yet shows its first sync instead of balances of nothing: "Syncing", a
 // bar of the sync's phases done and the phase under way, then the balances; or, when that sync failed, its reason and
 // Try again.
 
@@ -51,19 +53,46 @@ struct WalletScreen: View {
         if !model.newWords.isEmpty {
             NewWordsSection().listRowBackground(Color.white.opacity(0.16))
         }
-        if let dust = v.dust {
+        if v.dust != nil && v.served.dust == false {
+            NotServedSection(title: "DUST", text: "This server does not serve mod-dust: no Dust is read, and no fee can be paid.", id: "dust-not-served")
+                .listRowBackground(row)
+        } else if let dust = v.dust {
             DustSection(dust: dust).listRowBackground(row)
         } else {
             NoDustSection().listRowBackground(row)
         }
-        if !model.error.isEmpty || !model.notice.isEmpty {
+        // A first sync whose shielded half failed while the unshielded read passed shows the unshielded rows, not the
+        // first sync's failure: its reason stays here, beside them, until a sync passes, though the following started
+        // after the sync clears the error.
+        let problem = !model.error.isEmpty ? model.error
+            : (v.shieldedHeight == nil && v.served.shielded != false ? model.syncFailure ?? "" : "")
+        if !problem.isEmpty || !model.notice.isEmpty {
             Section {
-                if !model.error.isEmpty { Message(text: model.error, onBlue: true) }
+                if !problem.isEmpty { Message(text: problem, onBlue: true) }
                 if !model.notice.isEmpty { Message(text: model.notice, bad: false, onBlue: true) }
             }
             .listRowBackground(row)
         }
         TokensSection(view: v).listRowBackground(row)
+        UnshieldedSection(view: v).listRowBackground(row)
+    }
+}
+
+/// In place of a part the server does not serve: its name and what follows from its absence.
+struct NotServedSection: View {
+    let title: String
+    let text: String
+    let id: String
+
+    var body: some View {
+        Section {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title).font(.caption.weight(.semibold)).foregroundStyle(.white.opacity(0.75))
+                Text("Unavailable").font(.title3.weight(.semibold))
+                Text(text).font(.footnote).fixedSize(horizontal: false, vertical: true).accessibilityIdentifier(id)
+            }
+            .padding(.vertical, 4)
+        }
     }
 }
 
@@ -562,7 +591,11 @@ struct TokensSection: View {
         let types = view.coins.reduce(into: [String]()) { if !$0.contains($1.type) { $0.append($1.type) } }
         let unreadSpends = view.coins.contains { $0.spent && $0.spentHeight == nil }
         Section {
-            if types.isEmpty {
+            if view.served.shielded == false {
+                Text("Unavailable").font(.title3.weight(.semibold))
+                Text("This server does not serve mod-shielded.").font(.footnote).foregroundStyle(.white.opacity(0.8))
+                    .accessibilityIdentifier("shielded-not-served")
+            } else if types.isEmpty {
                 Text("No shielded coin found\(view.shieldedHeight == nil ? " yet" : "").").font(.callout).foregroundStyle(.white.opacity(0.8))
                     .accessibilityIdentifier("no-coins")
             }
@@ -626,4 +659,147 @@ struct TokensSection: View {
             Pair(name: "Commitment", value: c.commitment, mono: true, long: true)
         }
     }
+}
+
+/// The unshielded tokens (the web wallet's `unshieldedCard`), behind a switch the web wallet does not have: a read of
+/// them names the wallet's unshielded address to the server. They are read from the first sync until the switch turns
+/// that off, and the section says what the server learns. With it on: one row a token type with its balance (the sum of the outputs with
+/// no spent height) and its outputs on a tap, an output's other figures on a tap; in place of the rows, that the server
+/// does not serve them or that the last read failed. A wallet opened from a Zswap seed has no unshielded key, and no
+/// switch.
+struct UnshieldedSection: View {
+    @EnvironmentObject var model: AppModel
+    let view: WalletView
+
+    var body: some View {
+        Section {
+            if view.addresses.unshielded == nil {
+                Text("This wallet has no unshielded key: it was opened from a Zswap seed, which holds shielded keys only.")
+                    .font(.footnote).fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("no-unshielded-key")
+            } else {
+                Toggle(isOn: Binding(get: { model.config.unshielded }, set: { on in Task { await model.setUnshielded(on) } })) {
+                    Text("Read unshielded tokens")
+                }
+                .tint(Brand.success)
+                .disabled(model.running)
+                .accessibilityIdentifier("unshielded-switch")
+                if !model.config.unshielded {
+                    Text("Off: nothing is asked about them. Turned on, each read names this wallet's unshielded address to the server "
+                        + "\(view.server), in the clear: the server learns that this device holds that address. The address and its outputs are "
+                        + "public on chain. Nothing of the shielded tokens or the Dust is in those requests.")
+                        .font(.footnote).foregroundStyle(.white.opacity(0.8)).fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("unshielded-off")
+                } else if let u = view.unshielded {
+                    rows(u)
+                }
+            }
+        } header: {
+            Text("Unshielded tokens").font(.headline).foregroundStyle(.white).textCase(nil)
+        }
+    }
+
+    @ViewBuilder
+    private func rows(_ u: UnshieldedView) -> some View {
+        let types = u.outputs.reduce(into: [String]()) { if !$0.contains($1.type) { $0.append($1.type) } }
+        if u.served == false {
+            Text("This server does not serve unshielded tokens (its module mod-unshielded answers not found). The shielded tokens and the Dust "
+                + "are not affected.\(u.outputs.isEmpty ? "" : " The outputs below are what an earlier read held.")")
+                .font(.footnote).fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("unshielded-not-served")
+        } else if let problem = u.problem {
+            Message(text: "The unshielded outputs could not be read: \(problem)\(u.height.map { ". The outputs below are of height \(int($0))" } ?? "").",
+                    onBlue: true, place: "unshielded")
+        } else if u.height == nil {
+            Text("Not read yet: a sync reads them.").font(.footnote).foregroundStyle(.white.opacity(0.8))
+                .accessibilityIdentifier("unshielded-not-read")
+        }
+        if let height = u.height, types.isEmpty, u.served != false {
+            Text("No unshielded output of this wallet's address at height \(int(height)).").font(.callout).foregroundStyle(.white.opacity(0.8))
+                .accessibilityIdentifier("no-outputs")
+        }
+        ForEach(types, id: \.self) { type in tokenRow(u, type) }
+        if u.served != false && u.problem == nil, let height = u.height {
+            // The last read that passed, and the height the rows are at now (frames may have moved it since).
+            Text(lastRead(u, height)).font(.caption).foregroundStyle(.white.opacity(0.75)).fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("unshielded-wallet-read")
+        }
+        if u.served == true && u.topic == .refused {
+            Text("The server refused the topic of new outputs: they are read again about every 10 seconds, and at each sync.")
+                .font(.footnote).foregroundStyle(.white.opacity(0.8)).fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("unshielded-topic-refused")
+        }
+        Text("On: the server \(view.server) is asked for this wallet's unshielded address, in the clear.")
+            .font(.caption).foregroundStyle(.white.opacity(0.75)).fixedSize(horizontal: false, vertical: true)
+            .accessibilityIdentifier("unshielded-on")
+    }
+
+    /// "Read at 12:00:00 UTC, at height N", or that the rows came from an earlier session; and whether new heights keep
+    /// them current.
+    private func lastRead(_ u: UnshieldedView, _ height: Int) -> String {
+        var out = u.lastRead.map { "Read at \(clockOf($0.at)) UTC, at height \(int($0.read.height))." }
+            ?? "Held from an earlier session, at height \(int(height)); not read yet in this one."
+        if let read = u.lastRead, height != read.read.height { out += " Now at height \(int(height))." }
+        if u.inStep { out += " New heights keep them current." }
+        return out
+    }
+
+    private func tokenRow(_ u: UnshieldedView, _ type: String) -> some View {
+        let t = unshieldedTokenOf(type)
+        let outputs = u.outputs.filter { $0.type == type }
+        let unspent = outputs.filter { !$0.spent }
+        let pending = unspent.filter { $0.sentIn != nil }
+        let balance = u.balances.first { $0.type == type }?.value ?? "0"
+        return Fold(key: "u:\(type)") {
+            HStack(alignment: .center) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(t.symbol).font(.headline)
+                    Text("\(plural(unspent.count, "output"))\(outputs.count > unspent.count ? ", \(int(outputs.count - unspent.count)) spent" : "")"
+                        + (pending.isEmpty ? "" : ", \(int(pending.count)) sent and not seen yet"))
+                        .font(.caption).foregroundStyle(.white.opacity(0.75))
+                }
+                Spacer(minLength: 8)
+                Text(units(balance, t.decimals)).font(.title3.weight(.semibold).monospacedDigit()).lineLimit(1).minimumScaleFactor(0.6)
+            }
+            .padding(.vertical, 2)
+            .accessibilityElement(children: .combine)
+            .accessibilityIdentifier("unshielded-token-\(t.symbol)")
+        } content: {
+            ForEach(outputs, id: \.key) { o in outputRow(o, decimals: t.decimals) }
+            Pair(name: "Token type", value: type, mono: true, long: true)
+        }
+    }
+
+    private func outputRow(_ o: UnshieldedOutputView, decimals: Int) -> some View {
+        Fold(key: "output:\(o.key)") {
+            HStack {
+                Text(units(o.value, decimals)).font(.callout.monospacedDigit())
+                Spacer()
+                if o.spent {
+                    Badge(text: "spent")
+                } else if o.sentIn != nil {
+                    Badge(text: "sent, not seen yet", tone: .warning)
+                } else {
+                    Badge(text: "unspent", tone: .success)
+                }
+            }
+            .accessibilityElement(children: .combine)
+            .accessibilityIdentifier("output-\(o.key)")
+        } content: {
+            Pair(name: "Created at", value: "height \(int(o.height)), transaction \(int(o.txIndex))")
+            if let time = o.blockTime {
+                Pair(name: "Block time", value: "\(time.prefix(19).replacingOccurrences(of: "T", with: " ")) UTC")
+            }
+            if let spent = o.spentHeight {
+                Pair(name: "Spent at", value: "height \(int(spent)), transaction \(int(o.spentTransaction ?? 0))")
+            }
+            Pair(name: "Output", value: "number \(int(o.outputNo)) of the intent")
+            Pair(name: "Intent hash", value: o.intentHash, mono: true, long: true)
+        }
+    }
+}
+
+extension UnshieldedOutputView {
+    /// What names the output: its intent's hash and its number in it.
+    var key: String { "\(intentHash)/\(outputNo)" }
 }

@@ -1,15 +1,15 @@
 // The shielded half's part of an update against `mod-shielded` at one target height T, as the client documents give it
-// (UmbraDB `96998ed9`, `docs/private-sync/common/public-files.md`, "Every file at one height"). Ported from the web
+// (UmbraDB `07fe2633`, `docs/private-sync/common/public-files.md`, "Every file at one height"). Ported from the web
 // wallet's `src/sync/shielded.ts`:
 //
 // 1. `file/commitments`, `file/nullifiers` and the group roots `file/paths`, each's missing bytes as of T
-//    (`GET /mod-shielded/<T>/file/<name>`, `Range: bytes=<held>-`, no precondition), at the same time; each copy held
+//    (`GET /shielded/<T>/file/<name>`, `Range: bytes=<held>-`, no precondition), at the same time; each copy held
 //    from byte 0 checked against T's `ETag` of the answer that reached its end (`FileCheck.swift`); at a first sync with
 //    a start date, the date map first, read whole as of T, for where each file starts;
 // 2. the scan of the new commitment entries on the device (every match a candidate, found at T), and every coin's
 //    nullifier compared with the new nullifier entries, with no request;
 // 3. for a private read (a sync, or what was found due after the wallet's delay), or a wallet that knows no chain yet:
-//    the manifest of T (`GET /mod-shielded/<T>/manifest`), each file's count its count and each file held from byte 0
+//    the manifest of T (`GET /shielded/<T>/manifest`), each file's count its count and each file held from byte 0
 //    checked against its etag (a first sync's files, and the bytes the topic's messages appended, are checked here);
 // 4. for a private read: the masks that changed at T, the candidates' records in a padded call to `commitments` at T
 //    (each settled by decrypting the coin and recomputing its commitment), and one padded call to `paths` for the groups
@@ -319,6 +319,25 @@ func addDecimal(_ a: String, _ b: String) -> String {
     }
     if carry > 0 { out.append(UInt8(48 + carry)) }
     return String(decoding: out.reversed(), as: UTF8.self)
+}
+
+/// `a` (decimal digits) times `b`, in decimal digits: "0" for text that is not digits.
+public func multiplyDecimal(_ a: String, _ b: UInt64) -> String {
+    let x = a.compactMap(\.wholeNumberValue).reversed().map { $0 }
+    let y = String(b).compactMap(\.wholeNumberValue).reversed().map { $0 }
+    guard !x.isEmpty, x.count == a.count else { return "0" }
+    var out = [Int](repeating: 0, count: x.count + y.count + 1)
+    for (i, dx) in x.enumerated() {
+        for (j, dy) in y.enumerated() { out[i + j] += dx * dy }
+    }
+    var carry = 0
+    for k in out.indices {
+        let v = out[k] + carry
+        out[k] = v % 10
+        carry = v / 10
+    }
+    let text = out.reversed().map(String.init).joined().drop(while: { $0 == "0" })
+    return text.isEmpty ? "0" : String(text)
 }
 
 /// What a module's part of an update did.

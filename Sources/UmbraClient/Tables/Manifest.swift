@@ -24,10 +24,20 @@ public let manifestFormat = 1
 /// Entries a chunk of the Dust spend file holds, fixed by the format.
 public let spendChunkEntries = 4096
 
-/// The two sync modules.
+/// The two sync modules. The raw value is the module's name: its identity in a manifest's checks, in a file's `etag`
+/// (`FileEtagContext.module`) and in what the wallet shows and reports. A path or a topic is built from `area`, never
+/// from the name.
 public enum SyncModule: String, Hashable, Sendable, CaseIterable {
     case shielded = "mod-shielded"
     case dust = "mod-dust"
+
+    /// The area the module's routes and topic are served under: `/<area>/…` and `<area>.generations`.
+    public var area: String {
+        switch self {
+        case .shielded: return "shielded"
+        case .dust: return "dust"
+        }
+    }
 }
 
 /// Every field a name may have, in the canonical order.

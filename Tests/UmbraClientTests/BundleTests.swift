@@ -77,6 +77,6 @@ final class BundleTests: XCTestCase {
         let readme = try Vectors.text("README.md")
         XCTAssertTrue(readme.contains("27 folders, 113 files."))
         let commit = try String(contentsOf: Vectors.root.appendingPathComponent("../../../COMMIT").standardized, encoding: .utf8)
-        XCTAssertEqual(commit.trimmingCharacters(in: .whitespacesAndNewlines), "96998ed9036d2721c808acc982980da363cbc727")
+        XCTAssertEqual(commit.trimmingCharacters(in: .whitespacesAndNewlines), "07fe26334fddd88baa6bb0a751ab09736e22d6a8")
     }
 }

@@ -9,6 +9,12 @@
 // socket's record connected, a delay of 5 blocks before a private read, and one coin found 2 heights ago and waiting
 // for it), for the incoming banner's "in N blocks" and the status while following.
 //
+// With the Wallet screen's switch turned on (`WalletOptions.unshielded`) it shows made-up unshielded outputs too: three
+// of NIGHT (one unspent, one in a transfer sent and not seen yet, one spent) and one of another token type, as one read
+// of the routes would give them. `-UmbraUITestFixtureUnshielded <case>` shows another state instead: `notServed` (the
+// server answers `404` for `mod-unshielded`), `problem` (the last read failed, an earlier read's outputs kept) or
+// `alone` (the server serves `mod-unshielded` and neither sync module).
+//
 // Its coins are made up, so it cannot build a transfer: the Send sheet's review works, and Send now says why it goes no
 // further. The UI tests of sending use the transfer fixture (`TransferFixture.swift`), whose chain is made up too but
 // whole. Its sync takes 0.3 s, or the seconds `-UmbraUITestFixtureSyncSeconds <s>` gives, so a test can see the sync
@@ -40,6 +46,13 @@ final class FixtureWallet: OpenWallet {
     private let following = ProcessInfo.processInfo.arguments.contains("-UmbraUITestFixtureFollowing")
     /// Whether the made-up following's coin is due for its private read (`-UmbraUITestFixtureReadDue`): a delay of 0.
     private let readDue = ProcessInfo.processInfo.arguments.contains("-UmbraUITestFixtureReadDue")
+    /// The state of the unshielded outputs shown, when the wallet reads them (`-UmbraUITestFixtureUnshielded <case>`):
+    /// `notServed`, `problem` or `alone`; anything else, a read that passed.
+    private let unshieldedCase: String = {
+        let arguments = ProcessInfo.processInfo.arguments
+        guard let i = arguments.firstIndex(of: "-UmbraUITestFixtureUnshielded"), i + 1 < arguments.count else { return "" }
+        return arguments[i + 1]
+    }()
 
     init(server: String, options: WalletOptions) throws {
         self.server = server
@@ -76,6 +89,41 @@ final class FixtureWallet: OpenWallet {
         ]
     }
 
+    /// A made-up unshielded token type that is not NIGHT.
+    static let otherUnshieldedType = hex("unshielded token")
+
+    /// The made-up unshielded outputs, as the wallet's view gives them; nil while the wallet does not read them (the
+    /// switch off) or has nothing synced.
+    private func unshielded(synced: Bool) -> UnshieldedView? {
+        guard options.unshielded, let address = addresses.unshielded else { return nil }
+        func output(_ name: String, _ type: String, _ value: String, at height: Int, spentAt: Int? = nil, sentIn: String? = nil) -> UnshieldedOutputView {
+            UnshieldedOutputView(intentHash: Self.hex("intent \(name)"), outputNo: 0, type: type, value: value, height: height, txIndex: 1,
+                                 blockTime: "2026-11-30T12:00:00.000Z", spent: spentAt != nil, spentHeight: spentAt, spentTransaction: spentAt.map { _ in 2 },
+                                 sentIn: sentIn)
+        }
+        let outputs = [
+            output("a", nightTokenType, "4000000000", at: Self.height - 900),
+            output("b", nightTokenType, "1000000000", at: Self.height - 500, sentIn: Self.hex("transfer")),
+            output("c", nightTokenType, "250000000", at: Self.height - 2000, spentAt: Self.height - 100),
+            output("d", Self.otherUnshieldedType, "42", at: Self.height - 50),
+        ]
+        let balances = [(type: nightTokenType, value: "5000000000", spendable: "4000000000"), (type: Self.otherUnshieldedType, value: "42", spendable: "42")]
+        let at = isoString(milliseconds: currentMilliseconds())
+        switch unshieldedCase {
+        case "notServed":
+            return UnshieldedView(address: address, served: synced ? false : nil, problem: nil, height: nil, outputs: [], balances: [])
+        case "problem":
+            return UnshieldedView(address: address, served: true, problem: synced ? "HTTP 500 internal: made up by the fixture" : nil,
+                                  height: synced ? Self.height - 10 : nil, outputs: synced ? outputs : [], balances: synced ? balances : [])
+        default:
+            guard synced else { return UnshieldedView(address: address, served: nil, problem: nil, height: nil, outputs: [], balances: []) }
+            // With `alone`, a height of its own: the status shows the unshielded rows' height when no sync module is served.
+            let height = unshieldedCase == "alone" ? Self.height - 3 : Self.height
+            return UnshieldedView(address: address, served: true, problem: nil, height: height, outputs: outputs, balances: balances,
+                                  inStep: following, lastRead: UnshieldedReadView(read: UnshieldedRead(kind: "outputs", pages: 2, rows: 4, changed: 4, height: height), at: at))
+        }
+    }
+
     private func chain(_ index: Int, steps: Int) -> ChainView {
         ChainView(index: index, firstPosition: 20_000 + index, position: 20_000 + index + steps * 1000, steps: steps, status: "checked",
                   nightValue: "1000000000", nightSpentTime: nil, initialValue: "25000000000000000000", ctime: "2026-11-30T12:00:00.000Z", seq: steps,
@@ -104,15 +152,15 @@ final class FixtureWallet: OpenWallet {
         phase("dust · walk", requests: 0, calls: 0, up: 0, down: 0, ms: 8, note: "2 chains")
         phase("parameters", requests: 1, calls: 0, up: 0, down: 700, ms: 1, note: "shieldedRootTtl 1209600 s")
         let requests = [
-            RequestLog(phase: "height", method: "GET", path: "mod-shielded/file/commitments", status: 416, bytesUp: 0, bytesDown: 0, ms: 1),
-            RequestLog(phase: "shielded · files", method: "GET", path: "mod-shielded/\(Self.height)/file/commitments", status: 206, bytesUp: 0, bytesDown: 2_740_000,
+            RequestLog(phase: "height", method: "GET", path: "shielded/file/commitments", status: 416, bytesUp: 0, bytesDown: 0, ms: 1),
+            RequestLog(phase: "shielded · files", method: "GET", path: "shielded/\(Self.height)/file/commitments", status: 206, bytesUp: 0, bytesDown: 2_740_000,
                        ms: 9),
-            RequestLog(phase: "shielded · files", method: "GET", path: "mod-shielded/\(Self.height)/file/nullifiers", status: 206, bytesUp: 0, bytesDown: 430_000,
+            RequestLog(phase: "shielded · files", method: "GET", path: "shielded/\(Self.height)/file/nullifiers", status: 206, bytesUp: 0, bytesDown: 430_000,
                        ms: 4),
-            RequestLog(phase: "shielded · manifest", method: "GET", path: "mod-shielded/\(Self.height)/manifest", status: 200, bytesUp: 0, bytesDown: 2_400, ms: 3),
-            RequestLog(phase: "shielded · read coins", method: "POST", path: "mod-shielded/\(Self.height)/query/commitments?counts=8", status: 200,
+            RequestLog(phase: "shielded · manifest", method: "GET", path: "shielded/\(Self.height)/manifest", status: 200, bytesUp: 0, bytesDown: 2_400, ms: 3),
+            RequestLog(phase: "shielded · read coins", method: "POST", path: "shielded/\(Self.height)/query/commitments?counts=8", status: 200,
                        bytesUp: 482_736, bytesDown: 45_600, ms: 40),
-            RequestLog(phase: "parameters", method: "GET", path: "core-ledger-parameters/v1/parameters", status: 200, bytesUp: 0, bytesDown: 700, ms: 1),
+            RequestLog(phase: "parameters", method: "GET", path: "chain/parameters", status: 200, bytesUp: 0, bytesDown: 700, ms: 1),
         ]
         let totals = phases.reduce(into: CostTotals()) {
             $0.requests += $1.requests
@@ -129,7 +177,9 @@ final class FixtureWallet: OpenWallet {
     }
 
     func currentState(version: Int, scanSetup: String?) throws -> WalletState {
-        let coins = self.coins
+        // A server with `mod-unshielded` alone: neither sync module is served, and nothing of them is held.
+        let alone = options.unshielded && unshieldedCase == "alone"
+        let coins = alone ? [] : self.coins
         var balances: [(type: String, value: String)] = []
         for c in coins where !c.spent {
             if let i = balances.firstIndex(where: { $0.type == c.type }) {
@@ -139,8 +189,11 @@ final class FixtureWallet: OpenWallet {
             }
         }
         let synced = !reports.isEmpty && !forgotten
-        let dust = DustView(height: synced ? Self.height : nil, blockTime: "2026-12-01T00:00:00Z", eraFirstHeight: 3_400_000,
-                            chains: synced ? [chain(1051, steps: 0), chain(1052, steps: 42)] : [], balance: synced ? "50000000000000000000" : "0",
+        let chains = synced && !alone ? [chain(1051, steps: 0), chain(1052, steps: 42)] : []
+        // The cap as the package's view gives it: the NIGHT behind each chain not spent, times the ratio below.
+        let cap = chains.filter { $0.nightSpentTime == nil }.reduce("0") { addDecimal($0, multiplyDecimal($1.nightValue, 5_000_000_000)) }
+        let dust = DustView(height: synced && !alone ? Self.height : nil, blockTime: "2026-12-01T00:00:00Z", eraFirstHeight: 3_400_000,
+                            chains: chains, balance: synced && !alone ? "50000000000000000000" : "0", cap: cap,
                             at: isoString(milliseconds: currentMilliseconds()), pending: 0)
         let parameters: JSONValue = .object([
             ("height", .string(String(Self.height))), ("globalTtl", .string("1209600")), ("shieldedRootTtl", .string("1209600")),
@@ -150,7 +203,7 @@ final class FixtureWallet: OpenWallet {
         ])
         let view = WalletView(
             walletId: walletId, server: server, network: options.network, addresses: addresses, genesis: preprodGenesis,
-            shieldedHeight: synced ? Self.height : nil, shieldedBlockTime: "2026-12-01T00:00:00Z", entries: synced ? 76_098 : 0,
+            shieldedHeight: synced && !alone ? Self.height : nil, shieldedBlockTime: "2026-12-01T00:00:00Z", entries: synced && !alone ? 76_098 : 0,
             coins: synced ? coins : [], balances: synced ? balances : [], pending: 0, dust: dust, parameters: synced ? parameters : nil,
             prover: options.prover, node: options.node, feeReady: synced,
             tables: synced ? [
@@ -160,7 +213,7 @@ final class FixtureWallet: OpenWallet {
                           answerBytes: 5_700),
             ] : [],
             held: [("shielded: commitments file", synced ? 2_739_528 : 0), ("dust: spend file", synced ? 1_974_647 : 0)],
-            padding: options.sync.padding.rawValue)
+            padding: options.sync.padding.rawValue, served: alone && synced ? (false, false) : (nil, nil), unshielded: unshielded(synced: synced))
         guard following, synced else {
             return WalletState(view: view, reports: reports, lastFull: lastFull, lastIncremental: lastIncremental, lastUpdate: nil, synced: synced,
                                scanner: "cpu (fixture)", scanSetup: nil, scanMeasurements: measurements, version: version)
@@ -181,22 +234,24 @@ final class FixtureWallet: OpenWallet {
         let log = [
             SocketFrameView(at: at, type: "subscribed", bytes: 101, height: nil, messages: []),
             SocketFrameView(at: at, type: "height", bytes: 446, height: h + 1, messages: [
-                message("mod-shielded.generations", h + 1, [("commitments", 72), ("nullifiers", 0)], .applied),
-                message("mod-dust.generations", h + 1, [("first-coins", 0), ("first-coins-changes", 0), ("spends", 0)], .applied),
+                message("shielded.generations", h + 1, [("commitments", 72), ("nullifiers", 0)], .applied),
+                message("dust.generations", h + 1, [("first-coins", 0), ("first-coins-changes", 0), ("spends", 0)], .applied),
             ]),
             SocketFrameView(at: at, type: "height", bytes: 360, height: h + 2, messages: [
-                message("mod-shielded.generations", h + 2, [("commitments", 36), ("nullifiers", 7)], .applied),
-                message("mod-dust.generations", h + 2, [("first-coins", 0), ("first-coins-changes", 0), ("spends", 0)], .applied),
+                message("shielded.generations", h + 2, [("commitments", 36), ("nullifiers", 7)], .applied),
+                message("dust.generations", h + 2, [("first-coins", 0), ("first-coins-changes", 0), ("spends", 0)], .applied),
             ]),
         ]
-        let socket = SocketView(url: "ws://127.0.0.1:10540", state: .connected, since: at, topics: ["mod-shielded.generations", "mod-dust.generations"],
+        let socket = SocketView(url: "ws://127.0.0.1:10540", state: .connected, since: at, topics: ["shielded.generations", "dust.generations"],
                                 frames: 2, bytes: 907, gaps: 0, shieldedHeight: h + 2, dustHeight: h + 2, inStep: true, tailReads: 0, steps: 0, log: log,
-                                lastFrame: "{\"type\":\"height\",\"height\":\"\(h + 3)\",\"messages\":[…]} (made up)")
+                                lastFrame: "{\"type\":\"height\",\"height\":\"\(h + 3)\",\"messages\":[…]} (made up)",
+                                unshieldedTopic: v.unshielded?.served == true ? .subscribed : .none, unshieldedHeight: v.unshielded?.height)
         return WalletView(walletId: v.walletId, server: v.server, network: v.network, addresses: v.addresses, genesis: v.genesis, shieldedHeight: v.shieldedHeight,
                           shieldedBlockTime: v.shieldedBlockTime, entries: v.entries + 3, coins: v.coins, balances: v.balances, pending: 1, dust: v.dust,
                           parameters: v.parameters, prover: v.prover, node: v.node, feeReady: v.feeReady, tables: v.tables, held: v.held, padding: v.padding,
                           following: FollowingStatus(connected: true, inStep: true, shieldedHeight: h + 2, dustHeight: h + 2, frames: 2, gaps: 0),
-                          socket: socket, readDelay: readDue ? 0 : 5, readIn: readDue ? 0 : 3)
+                          socket: socket, readDelay: readDue ? 0 : 5, readIn: readDue ? 0 : 3, served: v.served,
+                          unshielded: v.unshielded.map { $0.with(socket: socket) })
     }
 
     /// How long a sync takes: 0.3 s, or `-UmbraUITestFixtureSyncSeconds <s>`.
@@ -251,8 +306,16 @@ final class FixtureWallet: OpenWallet {
         throw WalletError("this fixture wallet's coins are made up, with no paths to a root: it cannot build a transfer")
     }
 
-    func markSent(_ hash: String?, positions: [Int], chain: Int?) throws {}
+    func draftUnshielded(_ request: TransferRequest, now: UInt64) throws -> DraftedUnshieldedTransfer {
+        throw WalletError("this fixture wallet's outputs and Dust are made up: it cannot build a transfer")
+    }
+
+    func markSent(_ hash: String?, positions: [Int], outputs: [String], chain: Int?) throws {}
 
     func record(_ transfer: SentTransfer) throws {}
+
+    func draftDappBalance(_ transaction: Data, now: UInt64) throws -> DraftedDappBalance {
+        throw ConnectorError(.insufficientFunds, "this fixture wallet's Dust is made up: it cannot pay a fee")
+    }
 }
 #endif

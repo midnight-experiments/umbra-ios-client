@@ -1,6 +1,7 @@
 // Reading a Midnight address: bech32m (BIP-350) with no length limit, its prefix and its bytes. The Send form checks
-// with it that an address is a shielded address of the wallet's network holding two 32-byte keys, as the web wallet's
-// page does with `@scure/base` (`shieldedAddressProblem` in `src/ui/main.ts`).
+// with it that an address is a shielded address of the wallet's network holding two 32-byte keys, or an unshielded
+// address of that network holding 32 bytes, as the web wallet's page does with `@scure/base` (`shieldedAddressProblem`
+// and `unshieldedAddressProblem` in `src/ui/main.ts`).
 
 import Foundation
 
@@ -68,5 +69,21 @@ func shieldedAddressProblem(_ text: String, network: String) -> String? {
         return "The address is not a shielded address of \(networkLabel(network)) (it starts with \(decoded.prefix))."
     }
     if decoded.bytes.count != 64 { return "The address does not hold a shielded address's two keys." }
+    return nil
+}
+
+/// The prefix of an unshielded address of `network`.
+func unshieldedAddressPrefix(_ network: String) -> String {
+    network == "mainnet" ? "mn_addr" : "mn_addr_\(network)"
+}
+
+/// What is wrong with `text` as an unshielded address of `network`; nil when nothing is. The web wallet's
+/// `unshieldedAddressProblem`.
+func unshieldedAddressProblem(_ text: String, network: String) -> String? {
+    guard let decoded = Bech32m.decode(text) else { return "The address is not a Midnight address." }
+    if decoded.prefix != unshieldedAddressPrefix(network) {
+        return "The address is not an unshielded address of \(networkLabel(network)) (it starts with \(decoded.prefix))."
+    }
+    if decoded.bytes.count != 32 { return "The address does not hold an unshielded address's 32 bytes." }
     return nil
 }

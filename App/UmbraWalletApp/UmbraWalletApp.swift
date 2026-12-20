@@ -10,11 +10,15 @@ struct UmbraWalletApp: App {
     @StateObject private var model = AppModel()
     @StateObject private var prover = ProverModel()
     @StateObject private var transfer = TransferModel()
+    @StateObject private var connector = ConnectorModel()
 
     var body: some Scene {
         WindowGroup {
-            RootView().environmentObject(model).environmentObject(prover).environmentObject(transfer)
-                .onAppear { transfer.attach(app: model, prover: prover) }
+            RootView().environmentObject(model).environmentObject(prover).environmentObject(transfer).environmentObject(connector)
+                .onAppear {
+                    transfer.attach(app: model, prover: prover)
+                    connector.attach(app: model, prover: prover, transfer: transfer)
+                }
         }
     }
 }

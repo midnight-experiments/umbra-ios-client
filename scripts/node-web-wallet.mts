@@ -150,7 +150,7 @@ try {
 }
 // The public node: reads only.
 if (values.preprod !== undefined) {
-  const manifest = await (await fetch(`${values.server}/mod-shielded/manifest`)).json();
+  const manifest = await (await fetch(`${values.server}/shielded/manifest`)).json();
   const connection = await open(values.preprod);
   try {
     const root = await node.zswapRootAt(connection, manifest.height);

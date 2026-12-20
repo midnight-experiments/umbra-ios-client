@@ -100,13 +100,13 @@ final class StandInShielded: @unchecked Sendable {
         }
         let named = ["x-umbra-height": String(committed)]
         func refusal(_ status: Int, _ code: String) -> HTTPResponse {
-            let body = #"{"code":"\#(code)","message":"refused by the stand-in","latest":\#(published),"manifest":"/mod-shielded/\#(published)/manifest"}"#
+            let body = #"{"code":"\#(code)","message":"refused by the stand-in","latest":\#(published),"manifest":"/shielded/\#(published)/manifest"}"#
             return HTTPResponse(status: log(status), headers: named.merging(["content-type": "application/json", "retry-after": "1"]) { a, _ in a }, body: Data(body.utf8))
         }
         let parts = path.split(separator: "/").map(String.init)
         // The height a route names: nil for the latest file route.
         var h = published
-        if parts.count >= 3, parts[0] == "mod-shielded", let asked = Int(parts[1]) {
+        if parts.count >= 3, parts[0] == "shielded", let asked = Int(parts[1]) {
             if asked > published { return refusal(409, "height-ahead") }
             if asked < oldest { return refusal(410, "height-gone") }
             h = asked
@@ -116,7 +116,7 @@ final class StandInShielded: @unchecked Sendable {
             }
         }
         let name = request.url.lastPathComponent
-        let asFile = path == "mod-shielded/file/\(name)" || path == "mod-shielded/\(h)/file/\(name)"
+        let asFile = path == "shielded/file/\(name)" || path == "shielded/\(h)/file/\(name)"
         guard asFile, let range, ["commitments", "nullifiers"].contains(name) else {
             return HTTPResponse(status: log(404), headers: named, body: Data())
         }
@@ -175,16 +175,16 @@ final class TopicTests: XCTestCase {
 
     /// The server's height, asked by an update that no topic message gave one: a range past every file on the latest
     /// route, answered `416` with no byte of the file.
-    static let probe = "mod-shielded/file/commitments bytes=\(1 << 50)- 416"
+    static let probe = "shielded/file/commitments bytes=\(1 << 50)- 416"
 
     /// Whether the stand-in's lines hold a private read: the manifest of a height and a masks request (`404` here).
     private func privateRead(_ lines: [String], at height: Int? = nil) -> Bool {
-        lines.contains { $0.hasPrefix("mod-shielded/\(height.map(String.init) ?? "")") && $0.hasSuffix("/manifest 200") }
+        lines.contains { $0.hasPrefix("shielded/\(height.map(String.init) ?? "")") && $0.hasSuffix("/manifest 200") }
             && lines.contains { $0.contains("/masks/") }
     }
 
     /// Whether the stand-in's lines hold a read of the latest manifest.
-    private func latestManifest(_ lines: [String]) -> Bool { lines.contains { $0.hasPrefix("mod-shielded/manifest") } }
+    private func latestManifest(_ lines: [String]) -> Bool { lines.contains { $0.hasPrefix("shielded/manifest") } }
 
     /// An update that finds nothing: the server's height, then every file's missing bytes as of it, `bytes=<held>-`, no
     /// manifest, mask or call; a spend in the new nullifier entries shown at once; the files at that height, stored with
@@ -196,7 +196,7 @@ final class TopicTests: XCTestCase {
         let outcome = await wallet.update(readFiles: true)
         XCTAssertEqual(outcome.shielded, 6 + 6, "commitment entries 5 to 10 and nullifier entries 4 to 9")
         XCTAssertFalse(outcome.privateRead)
-        XCTAssertEqual(module.lines().sorted(), ["mod-shielded/5/file/commitments bytes=180- 206", "mod-shielded/5/file/nullifiers bytes=28- 206", Self.probe])
+        XCTAssertEqual(module.lines().sorted(), ["shielded/5/file/commitments bytes=180- 206", "shielded/5/file/nullifiers bytes=28- 206", Self.probe])
         XCTAssertEqual(module.lines().first, Self.probe, "the height first")
         XCTAssertEqual(wallet.shielded.state.filesHeight, 5)
         XCTAssertEqual(wallet.filesAt.shielded, 5, "in step with the topic at the height every file was read as of")
@@ -223,7 +223,7 @@ final class TopicTests: XCTestCase {
         let before = module.count
         let again = await wallet.update(readFiles: true)
         XCTAssertEqual(again.shielded, 0)
-        XCTAssertEqual(module.lines(from: before).sorted(), ["mod-shielded/5/file/commitments bytes=396- 416", "mod-shielded/5/file/nullifiers bytes=70- 416", Self.probe])
+        XCTAssertEqual(module.lines(from: before).sorted(), ["shielded/5/file/commitments bytes=396- 416", "shielded/5/file/nullifiers bytes=70- 416", Self.probe])
         XCTAssertFalse(module.lines().contains { $0.contains("manifest") || $0.contains("/masks/") || $0.contains("/query/") })
     }
 
@@ -236,7 +236,7 @@ final class TopicTests: XCTestCase {
         XCTAssertFalse(outcome.privateRead)
         XCTAssertEqual(wallet.filesAt.shielded, 5)
         XCTAssertEqual(wallet.shielded.state.filesHeight, 5)
-        XCTAssertEqual(module.lines().sorted(), ["mod-shielded/5/file/commitments bytes=252- 206", "mod-shielded/5/file/nullifiers bytes=42- 206"])
+        XCTAssertEqual(module.lines().sorted(), ["shielded/5/file/commitments bytes=252- 206", "shielded/5/file/nullifiers bytes=42- 206"])
         XCTAssertEqual(wallet.shielded.commitments, module.file("commitments", at: 5), "as of 5, though the server holds 6")
         XCTAssertTrue(module.transport.sent.allSatisfy { $0.headers["If-Match"] == nil })
         XCTAssertEqual(wallet.shielded.state.coins[0].spentEntries, [7])
@@ -262,9 +262,9 @@ final class TopicTests: XCTestCase {
         XCTAssertEqual(wallet.shielded.commitments, module.file("commitments", at: 6))
         let lines = module.lines()
         XCTAssertEqual(lines.first, Self.probe)
-        XCTAssertGreaterThanOrEqual(lines.filter { $0 == "mod-shielded/6/file/commitments bytes=252- 409" }.count, 2, lines.joined(separator: "\n"))
-        XCTAssertEqual(lines.filter { $0 == "mod-shielded/6/file/commitments bytes=252- 206" }.count, 1)
-        XCTAssertEqual(lines.filter { $0 == "mod-shielded/6/file/nullifiers bytes=42- 206" }.count, 1)
+        XCTAssertGreaterThanOrEqual(lines.filter { $0 == "shielded/6/file/commitments bytes=252- 409" }.count, 2, lines.joined(separator: "\n"))
+        XCTAssertEqual(lines.filter { $0 == "shielded/6/file/commitments bytes=252- 206" }.count, 1)
+        XCTAssertEqual(lines.filter { $0 == "shielded/6/file/nullifiers bytes=42- 206" }.count, 1)
         XCTAssertTrue(wallet.lastUpdate?.log.contains { $0.contains("409 height-ahead") } == true)
         XCTAssertEqual(wallet.lastUpdate?.requests.filter { $0.status == 409 }.count, lines.filter { $0.hasSuffix(" 409") }.count, "each refusal counted")
     }
@@ -285,8 +285,8 @@ final class TopicTests: XCTestCase {
         XCTAssertEqual(wallet.shielded.state.filesHeight, 5)
         XCTAssertEqual(wallet.filesAt.shielded, 5)
         let lines = module.lines()
-        XCTAssertTrue(lines.contains { $0.hasPrefix("mod-shielded/1005/file/") && $0.hasSuffix(" 409") }, lines.joined(separator: "\n"))
-        XCTAssertEqual(lines.filter { $0.hasSuffix(" 206") }.sorted(), ["mod-shielded/5/file/commitments bytes=252- 206", "mod-shielded/5/file/nullifiers bytes=42- 206"])
+        XCTAssertTrue(lines.contains { $0.hasPrefix("shielded/1005/file/") && $0.hasSuffix(" 409") }, lines.joined(separator: "\n"))
+        XCTAssertEqual(lines.filter { $0.hasSuffix(" 206") }.sorted(), ["shielded/5/file/commitments bytes=252- 206", "shielded/5/file/nullifiers bytes=42- 206"])
         XCTAssertFalse(lines.contains(Self.probe), "the refusal's own X-Umbra-Height: no request for the server's height")
         module.height = 6
         let before = module.count
@@ -309,8 +309,8 @@ final class TopicTests: XCTestCase {
         XCTAssertEqual(wallet.filesAt.shielded, 7)
         XCTAssertEqual(wallet.shielded.commitments, module.file("commitments", at: 7))
         let lines = module.lines()
-        XCTAssertTrue(lines.contains { $0.hasPrefix("mod-shielded/5/file/") && $0.hasSuffix(" 410") }, lines.joined(separator: "\n"))
-        XCTAssertEqual(Array(lines.filter { $0.hasSuffix(" 206") }).sorted(), ["mod-shielded/7/file/commitments bytes=252- 206", "mod-shielded/7/file/nullifiers bytes=42- 206"])
+        XCTAssertTrue(lines.contains { $0.hasPrefix("shielded/5/file/") && $0.hasSuffix(" 410") }, lines.joined(separator: "\n"))
+        XCTAssertEqual(Array(lines.filter { $0.hasSuffix(" 206") }).sorted(), ["shielded/7/file/commitments bytes=252- 206", "shielded/7/file/nullifiers bytes=42- 206"])
         XCTAssertTrue(wallet.lastUpdate?.log.contains { $0.contains("every file read again as of height 7") } == true, wallet.lastUpdate?.log.joined() ?? "")
         XCTAssertFalse(latestManifest(lines))
     }
@@ -321,7 +321,7 @@ final class TopicTests: XCTestCase {
         let transport = StandInTransport { request, _ in
             let parts = request.url.path.split(separator: "/").map(String.init)
             if parts.count >= 2, let h = Int(parts[1]) {
-                let body = #"{"code":"file-changed","message":"rewritten since","latest":\#(h + 1),"manifest":"/mod-shielded/\#(h + 1)/manifest"}"#
+                let body = #"{"code":"file-changed","message":"rewritten since","latest":\#(h + 1),"manifest":"/shielded/\#(h + 1)/manifest"}"#
                 return HTTPResponse(status: 410, headers: ["content-type": "application/json", "x-umbra-height": String(h + 1)], body: Data(body.utf8))
             }
             return HTTPResponse(status: 416, headers: ["content-range": "bytes */0", "x-umbra-height": "5"], body: Data())
@@ -435,10 +435,10 @@ final class TopicTests: XCTestCase {
         func stop() { follow.stop() }
     }
 
-    /// A height's message of `mod-shielded.generations`, as the topic sends it: the height's new bytes of each file.
+    /// A height's message of `shielded.generations`, as the topic sends it: the height's new bytes of each file.
     private func frame(_ module: StandInShielded, _ h: Int) -> String {
         func grown(_ name: String) -> String { Bytes.hex(Array(module.file(name, at: h)[module.file(name, at: h - 1).count...])) }
-        return #"{"type":"height","messages":[{"topic":"mod-shielded.generations","value":{"height":\#(h),"entries":{"commitments":"\#(grown("commitments"))","nullifiers":"\#(grown("nullifiers"))"}}}]}"#
+        return #"{"type":"height","messages":[{"topic":"shielded.generations","value":{"height":\#(h),"entries":{"commitments":"\#(grown("commitments"))","nullifiers":"\#(grown("nullifiers"))"}}}]}"#
     }
 
     private func until(_ what: String, seconds: Double = 8, _ condition: () async -> Bool) async throws {
@@ -459,7 +459,7 @@ final class TopicTests: XCTestCase {
         let first = try XCTUnwrap(v0)
         first.feed.yield(.opened)
         try await until("the subscription sent") { await owner.sent(0).count == 1 }
-        first.feed.yield(.message(#"{"type":"subscribed","topics":["mod-shielded.generations"]}"#))
+        first.feed.yield(.message(#"{"type":"subscribed","topics":["shielded.generations"]}"#))
         try await until("connected") { await owner.view.state == .connected }
         return first
     }
@@ -480,7 +480,7 @@ final class TopicTests: XCTestCase {
         let loop = Task { await owner.run(tailReadSeconds: interval) }
         let first = try await self.follow(owner)
         let v1 = await owner.sent(0)
-        XCTAssertEqual(v1, [#"{"type":"subscribe","topics":["mod-shielded.generations"]}"#])
+        XCTAssertEqual(v1, [#"{"type":"subscribe","topics":["shielded.generations"]}"#])
         await owner.set(paused: false)
         try await sleep(0.3)
         XCTAssertEqual(module.lines(), [], "in step: nothing sent")
@@ -502,7 +502,7 @@ final class TopicTests: XCTestCase {
         let v4 = await owner.lastOutcome
         XCTAssertEqual(v4, .gap)
         try await until("in step at 5") { await owner.filesAt == 5 }
-        XCTAssertEqual(module.lines().sorted(), ["mod-shielded/5/file/commitments bytes=252- 206", "mod-shielded/5/file/nullifiers bytes=42- 206"],
+        XCTAssertEqual(module.lines().sorted(), ["shielded/5/file/commitments bytes=252- 206", "shielded/5/file/nullifiers bytes=42- 206"],
                        "as of the message's height: no request for the server's, which is ahead")
         let v5 = await owner.commitments, v6 = await owner.spent
         XCTAssertEqual(v5, module.file("commitments", at: 5))
@@ -527,7 +527,7 @@ final class TopicTests: XCTestCase {
         XCTAssertGreaterThan(v7 - refusedFrom, 5, "sockets opened and refused during the cut")
         let during = module.lines(from: cut)
         XCTAssertGreaterThanOrEqual(during.count, 6, during.joined(separator: "\n"))
-        XCTAssertTrue(during.allSatisfy { $0 == Self.probe || $0.range(of: #"^mod-shielded/6/file/(commitments|nullifiers) bytes=\d+- (206|416)$"#, options: .regularExpression) != nil },
+        XCTAssertTrue(during.allSatisfy { $0 == Self.probe || $0.range(of: #"^shielded/6/file/(commitments|nullifiers) bytes=\d+- (206|416)$"#, options: .regularExpression) != nil },
                       during.joined(separator: "\n"))
         XCTAssertGreaterThanOrEqual(during.filter { $0 == Self.probe }.count, 2, "the server's height asked at each round")
         let v8 = await owner.filesAt, v9 = await owner.view
@@ -542,11 +542,11 @@ final class TopicTests: XCTestCase {
         let second = try XCTUnwrap(v11)
         second.feed.yield(.opened)
         let back = module.count
-        second.feed.yield(.message(#"{"type":"subscribed","topics":["mod-shielded.generations"]}"#))
+        second.feed.yield(.message(#"{"type":"subscribed","topics":["shielded.generations"]}"#))
         try await until("connected again") { await owner.view.state == .connected }
         await owner.set(paused: false)
         try await until("in step at 7") { await owner.filesAt == 7 }
-        XCTAssertEqual(module.lines(from: back).sorted(), ["mod-shielded/7/file/commitments bytes=504- 206", "mod-shielded/7/file/nullifiers bytes=84- 206",
+        XCTAssertEqual(module.lines(from: back).sorted(), ["shielded/7/file/commitments bytes=504- 206", "shielded/7/file/nullifiers bytes=84- 206",
                                                             Self.probe])
         second.feed.yield(.message(frame(module, 7)))
         try await until("height 7's message") { await owner.frames == 3 }
@@ -613,7 +613,7 @@ final class TopicTests: XCTestCase {
         let chunk = try XCTUnwrap(chunks.first { $0["first"]?.int == 4093 })
         let count = try XCTUnwrap(chunk["count"]?.int)
         func dustFrame(_ h: Int, _ spends: String) -> String {
-            #"{"type":"height","messages":[{"topic":"mod-dust.generations","value":{"height":\#(h),"entries":{"first-coins":"","first-coins-changes":"","spends":"\#(spends)"}}}]}"#
+            #"{"type":"height","messages":[{"topic":"dust.generations","value":{"height":\#(h),"entries":{"first-coins":"","first-coins-changes":"","spends":"\#(spends)"}}}]}"#
         }
         // The file read past the files' height holds the chunk's first entry: it is skipped, the others appended.
         d.spends = SpendColumns(first: 4094)

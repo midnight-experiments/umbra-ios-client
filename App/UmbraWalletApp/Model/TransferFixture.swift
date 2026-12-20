@@ -12,10 +12,16 @@
 //   transfers sent among it, so a relaunch shows them again and Logout deletes them.
 // - **Its time** is the chain's (`now` of the fixture, a second after its last block): a transfer is dated then, so its
 //   Dust spend is within the time the chain takes it, whatever today's date.
+// - **Its unshielded outputs**, while the wallet reads its unshielded tokens (the Wallet screen's switch): the chain the
+//   web wallet's code made has none, so four NIGHT outputs are made up (5, 2, 1.5 and 0.5 NIGHT, intent hashes from
+//   fixed text), synced to the chain's last height. The ledger's checks of an unshielded transfer (`checkWellFormed`)
+//   read no ledger state, so a transfer of them passes those checks, the stand-in node takes it, and the native ledger
+//   verifier would refuse it against the chain's state: those outputs are not in it.
 // - **Its sync** reads no server: it is where "the height that holds a transfer arrives". For each transfer the node put
-//   in a block whose coins are not seen spent yet, it marks those coins spent at that height, adds the change as a new
-//   coin of the wallet's, and moves the Dust chain past the spend; then the wallet settles its transfers as after any
-//   sync (`settleSent`). A refused transfer, or one never put in a block, changes nothing.
+//   in a block whose coins or unshielded outputs are not seen spent yet, it marks them spent at that height, adds the
+//   change as a new coin or output of the wallet's, and moves the Dust chain past the spend; then the wallet settles its
+//   transfers as after any sync and its read of the unshielded routes (`settleSent`). A refused transfer, or one never
+//   put in a block, changes nothing.
 
 #if DEBUG
 import Foundation
@@ -47,6 +53,7 @@ final class TransferFixtureWallet: OpenWallet {
         self.parameters = parameters
         wallet = try Wallet.withKeys(server: server, keys: try keysFromSecret(secret), options: o, storage: storage)
         if !wallet.synced { try seed() }
+        try seedUnshielded()
     }
 
     // MARK: - the chain's last sync
@@ -114,6 +121,22 @@ final class TransferFixtureWallet: OpenWallet {
         try wallet.saveHalves()
     }
 
+    /// The made-up NIGHT outputs, when the wallet reads its unshielded tokens and has none stored yet: synced to the
+    /// chain's last height, as a read of the unshielded routes would leave them.
+    private func seedUnshielded() throws {
+        guard let half = wallet.unshielded, half.state.height == nil else { return }
+        let m = fixture["sync"]!["shielded"]!["manifest"]!
+        let height = m["height"]!.int!
+        half.state.outputs = ["5000000", "2000000", "1500000", "500000"].enumerated().map { i, value in
+            UnshieldedOutput(row: UnshieldedRow(intentHash: Bytes.sha256Hex(Array("transfer fixture unshielded output \(i)".utf8)), outputNo: 0,
+                                                tokenType: nightTokenType, value: value, height: height - 10 + i, txIndex: 0,
+                                                blockTime: m["blockTime"]!.string!, spentHeight: nil, spentTxIndex: nil))
+        }
+        half.state.height = height
+        half.state.hash = String(repeating: "0", count: 64)
+        try wallet.saveHalves()
+    }
+
     // MARK: - OpenWallet
 
     func currentState(version: Int, scanSetup: String?) throws -> WalletState {
@@ -122,14 +145,18 @@ final class TransferFixtureWallet: OpenWallet {
                     scanner: "cpu (transfer fixture)", scanSetup: nil, scanMeasurements: [], version: version)
     }
 
-    /// The height that holds each transfer arrives: its coins spent at that height, its change a new coin, its Dust
-    /// chain past the spend; then the wallet settles its transfers. Reads no server.
+    /// The height that holds each transfer arrives: its coins or unshielded outputs spent at that height, its change a new
+    /// coin or output, its Dust chain past the spend; then the wallet settles its transfers. Reads no server.
     func syncNow(progress: (@Sendable ([PhaseCost]) -> Void)?) async -> SyncReport {
         var log: [String] = ["Transfer fixture of the UI tests: no server is read; the heights that hold the transfers sent arrive."]
         var error: String?
         do {
             for t in wallet.transfers {
                 guard let height = t.height else { continue }
+                if t.isUnshielded {
+                    if let line = try unshieldedArrives(t, height: height) { log.append(line) }
+                    continue
+                }
                 let marked = wallet.shielded.state.coins.indices.filter { wallet.shielded.state.coins[$0].sentIn == t.hash }
                 if marked.isEmpty { continue }
                 for i in marked {
@@ -155,7 +182,9 @@ final class TransferFixtureWallet: OpenWallet {
                 log.append("Height \(height) arrived: \(marked.count) coin(s) of \(t.hash.prefix(16))… spent\(t.change.map { ", change \($0) received" } ?? "").")
             }
             try wallet.saveHalves()
+            // As a sync does: its settling, then the read of the unshielded routes and theirs.
             try wallet.settleSent(now: now)
+            if wallet.unshielded != nil { try wallet.settleSent(now: now, scope: .unshielded) }
         } catch let failure {
             error = describeError(failure)
         }
@@ -171,6 +200,30 @@ final class TransferFixtureWallet: OpenWallet {
         return report
     }
 
+    /// The height that holds the unshielded transfer `t` arrives: the outputs it marked show spent at `height`, its change
+    /// is a new output of the wallet's, and its Dust chain is past the spend. Nil when it marked no output still unspent.
+    private func unshieldedArrives(_ t: SentTransfer, height: Int) throws -> String? {
+        guard let half = wallet.unshielded else { return nil }
+        let marked = half.state.outputs.indices.filter { half.state.outputs[$0].sentIn == t.hash && half.state.outputs[$0].row.spentHeight == nil }
+        if marked.isEmpty { return nil }
+        for i in marked {
+            half.state.outputs[i].row.spentHeight = height
+            half.state.outputs[i].row.spentTxIndex = 0
+        }
+        if let change = t.change {
+            // The change is the intent's second output: the payment is its first.
+            half.state.outputs.append(UnshieldedOutput(row: UnshieldedRow(
+                intentHash: Bytes.sha256Hex(Array("transfer fixture unshielded change \(t.hash)".utf8)), outputNo: 1, tokenType: t.type, value: change,
+                height: height, txIndex: 0, blockTime: isoString(milliseconds: now), spentHeight: nil, spentTxIndex: nil)))
+        }
+        half.state.height = max(half.state.height ?? 0, height)
+        if let dust = wallet.dust {
+            for i in dust.state.chains.indices where dust.state.chains[i].sentIn == t.hash { dust.state.chains[i].sentIn = nil }
+        }
+        return "Height \(height) arrived: \(marked.count) unshielded output(s) of \(t.hash.prefix(16))… spent"
+            + "\(t.change.map { ", change \($0) received" } ?? "")."
+    }
+
     /// Nothing is read: the fixture sends no request, and has no update between its syncs.
     func updateFiles() async {}
 
@@ -183,6 +236,7 @@ final class TransferFixtureWallet: OpenWallet {
     func forgetData() throws {
         try wallet.forget()
         try seed()
+        try seedUnshielded()
     }
 
     func moved(server: String, options: WalletOptions, storage: Storage, scanner: UmbraWallet.Scanner) throws -> OpenWallet {
@@ -202,12 +256,23 @@ final class TransferFixtureWallet: OpenWallet {
                                                                         network: wallet.network, parameters: parameters, request: request, now: now))
     }
 
-    func markSent(_ hash: String?, positions: [Int], chain: Int?) throws {
-        try wallet.markSent(hash, positions: positions, chain: chain)
+    func draftUnshielded(_ request: TransferRequest, now: UInt64) throws -> DraftedUnshieldedTransfer {
+        try draftUnshieldedTransfer(keys: wallet.keys, inputs: try unshieldedTransferInputs(
+            keys: wallet.keys, unshielded: wallet.unshielded, dust: wallet.dust, network: wallet.network, parameters: parameters, request: request,
+            now: now))
+    }
+
+    func markSent(_ hash: String?, positions: [Int], outputs: [String], chain: Int?) throws {
+        try wallet.markSent(hash, positions: positions, outputs: outputs, chain: chain)
     }
 
     func record(_ transfer: SentTransfer) throws {
         try wallet.record(transfer)
+    }
+
+    func draftDappBalance(_ transaction: Data, now: UInt64) throws -> DraftedDappBalance {
+        try UmbraWallet.draftDappBalance(keys: wallet.keys, dust: wallet.dust, network: wallet.network, parameters: parameters,
+                                         transaction: transaction, now: now)
     }
 }
 #endif

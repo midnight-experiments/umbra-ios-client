@@ -91,7 +91,12 @@ struct SyncStatusView: View {
         #if DEBUG
         if let height = DebugStatus.height { return height }
         #endif
-        return state.view.following?.shieldedHeight ?? state.view.shieldedHeight
+        // The shielded files' height; on a server that does not serve them, the Dust's, else the unshielded outputs'. A
+        // module the server does not serve gives none, whatever an earlier sync left of it.
+        let v = state.view
+        let shielded = v.served.shielded == false ? nil : v.following?.shieldedHeight ?? v.shieldedHeight
+        let dust = v.served.dust == false ? nil : v.following?.dustHeight ?? v.dust?.height
+        return shielded ?? dust ?? v.unshielded?.height
     }
 
     private var dotKind: Kind {

@@ -23,6 +23,8 @@ final class UmbraWalletAppUITests: XCTestCase {
     /// Its shielded address on Preprod, as `umbra-sync` derives it from the phrase.
     static let publicPhraseAddress =
         "mn_shield-addr_preprod1jsy2ala7ahrtndz7r0xxy8g6yulmvlmhmclkt0amrq2dsnutv5j08tnsd0egept2gpmfpdrgpqd87ksj8efr2qdknapet27d0cvsx2cmgn54w"
+    /// Its unshielded address on Preprod, as the package's tests have it.
+    static let publicPhraseUnshieldedAddress = "mn_addr_preprod19kxg8sxrsty37elmm6yd68tuy7prryjst2r48eapf2fdtd8z4gpq88xj6h"
     /// The same with its last word changed: every word is in the list, and the checksum fails.
     static let badChecksum = Array(repeating: "abandon", count: 24).joined(separator: " ")
     /// A first sync of a new wallet through the stand-in reads every file: give it time on a Debug build.
@@ -292,7 +294,28 @@ final class UmbraWalletAppUITests: XCTestCase {
 
         let server = testAddress(app, "server", Self.localServer)
         XCTAssertTrue(server.hasPrefix("Works"), server)
-        XCTAssertTrue(server.contains("genesis as expected; mod-shielded answers; mod-dust answers; the topics' WebSocket subscribes"), server)
+        XCTAssertTrue(server.contains("genesis as expected; mod-shielded answers; mod-dust answers; mod-unshielded answers; the topics' WebSocket subscribes"),
+                      server)
+        // The same Test through the stand-in, which counts what it is sent: the four routes and the subscription, each
+        // once, under the areas' names, and nothing else (no wallet is open). The unshielded outputs' route is asked with
+        // no address.
+        if !standIn.isEmpty {
+            let routes = ["^/chain/parameters$", "^/shielded/manifest$", "^/dust/manifest$", "^/unshielded/outputs$"]
+            let subscribe = #"{"type":"subscribe","topics":["shielded.generations"]}"#
+            let before = routes.map { received(match: $0) } + [frames(subscribe), received("/")]
+            let through = testAddress(app, "server", standIn)
+            XCTAssertTrue(through.hasPrefix("Works"), through)
+            XCTAssertTrue(through.contains("mod-shielded answers; mod-dust answers; mod-unshielded answers; the topics' WebSocket subscribes"), through)
+            let after = routes.map { received(match: $0) } + [frames(subscribe), received("/")]
+            XCTAssertEqual(zip(after, before).map { $0 - $1 }, [1, 1, 1, 1, 1, 4], "the Test's requests and its subscription, as the stand-in received them")
+            // A server with no `mod-unshielded` (the stand-in answers its routes `404`, as a server without the module):
+            // the Test names it as absent and still passes on the two sync modules.
+            control("absent", body: #"{"prefix":"/unshielded/"}"#)
+            let without = testAddress(app, "server", nil)
+            control("clear")
+            XCTAssertTrue(without.hasPrefix("Works"), without)
+            XCTAssertTrue(without.contains("mod-shielded answers; mod-dust answers; no mod-unshielded; the topics' WebSocket subscribes"), without)
+        }
         let wrongServer = testAddress(app, "server", "http://127.0.0.1:\(closed)")
         XCTAssertTrue(wrongServer.hasPrefix("Failed: unreachable"), wrongServer)
 
@@ -405,7 +428,7 @@ final class UmbraWalletAppUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["shielded · scan"].waitForExistence(timeout: 5))
         XCTAssertTrue(el(app, "requests-full").exists)
         el(app, "requests-full").tap()
-        XCTAssertTrue(app.staticTexts["GET /mod-shielded/3652800/manifest"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["GET /shielded/3652800/manifest"].waitForExistence(timeout: 5))
         app.openSection("scan")
         app.reveal(app.buttons["measure-scan"])
         app.buttons["measure-scan"].tap()

@@ -1,8 +1,8 @@
 // The Dust half's part of an update against `mod-dust` at one target height T, as the client documents give it (UmbraDB
-// `96998ed9`, `docs/private-sync/common/public-files.md`, "Every file at one height"). Ported from the web wallet's
+// `07fe2633`, `docs/private-sync/common/public-files.md`, "Every file at one height"). Ported from the web wallet's
 // `src/sync/dust.ts`:
 //
-// 1. the public files, each's missing bytes as of T (`GET /mod-dust/<T>/file/<name>`), at the same time: the first-coins
+// 1. the public files, each's missing bytes as of T (`GET /dust/<T>/file/<name>`), at the same time: the first-coins
 //    map, its change log (a returning wallet), the spend file from the chunk holding its next entry with the index
 //    `spends-chunks`, the commitment tree's group roots; each copy held from byte 0 checked against T's `ETag` of the
 //    answer that reached its end (`FileCheck.swift`); at a first sync with a start date, the date map first;

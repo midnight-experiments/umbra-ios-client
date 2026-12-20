@@ -11,9 +11,10 @@
 import XCTest
 
 extension UmbraWalletAppUITests {
-    /// The requests the app sent the stand-in so far (its control routes and the topics' socket aside).
+    /// The requests the app sent the stand-in so far, under any path (its control routes, which the stand-in does not
+    /// count, and the topics' socket aside).
     func appRequests() -> Int {
-        received(match: "^/(mod-|core-)")
+        received("/")
     }
 
     /// Logout on Config while a request may run: the button offered, its confirmation read and confirmed; returns the
@@ -78,7 +79,7 @@ extension UmbraWalletAppUITests {
         XCTAssertFalse(before.isEmpty, "the wallet's files of its first sync")
         record("logout-during-sync.txt", "held\tfiles before Logout\t\(before.count)")
         control("mark", body: "Incremental Sync held at the commitments file; Logout during it")
-        control("hold", body: #"{"match":"^/mod-shielded/[0-9]+/file/commitments","ms":60000,"times":1}"#)
+        control("hold", body: #"{"match":"^/shielded/[0-9]+/file/commitments","ms":60000,"times":1}"#)
         openStatus(app)
         app.buttons["sync-incremental"].tap()
         XCTAssertTrue(poll(60) { self.control("held", method: "GET").contains(#""waiting":1"#) }, "the commitments file's read held")

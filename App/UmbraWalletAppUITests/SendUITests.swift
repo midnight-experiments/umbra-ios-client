@@ -135,7 +135,8 @@ extension UmbraWalletAppUITests {
         // The outcome shows at the top of the sheet, under the amount; the sheet scrolls back to it.
         let outcome = el(app, "transfer-outcome")
         XCTAssertTrue(outcome.waitForExistence(timeout: timeout), "the outcome")
-        let steps = ["sync", "build", "root", "prove", "verdict", "submit"].map { el(app, "transfer-step-\($0)") }.filter(\.exists).map(\.label)
+        let steps = ["sync", "build", "root", "chain", "prove", "check", "verdict", "submit"].map { el(app, "transfer-step-\($0)") }.filter(\.exists)
+            .map(\.label)
         record("send.txt", "\(prefix)outcome\t\(outcome.label)")
         for s in steps { record("send.txt", "\(prefix)step\t\(s)") }
         // The hash the app showed, for a verifier outside it to compare with the transaction the stand-in received.
@@ -441,12 +442,12 @@ extension UmbraWalletAppUITests {
         let app = launch(fixture: false)
         try configureStandIn(app, persist: false, follow: false)
         restore(app, Self.publicPhrase)
-        let manifestsByHeight = "^/mod-shielded/[0-9]+/manifest"
-        let manifests = received(match: manifestsByHeight), latest = received("/mod-shielded/manifest")
+        let manifestsByHeight = "^/shielded/[0-9]+/manifest"
+        let manifests = received(match: manifestsByHeight), latest = received("/shielded/manifest")
 
         // The sync, its manifest of the height held 4 s so the sheet can be read while it runs.
         control("mark", body: "opening Send: a sync, the shielded manifest of its height held 4 s")
-        control("hold", body: #"{"match":"^/mod-shielded/[0-9]+/manifest","ms":4000,"times":1}"#)
+        control("hold", body: #"{"match":"^/shielded/[0-9]+/manifest","ms":4000,"times":1}"#)
         app.openSend()
         let syncing = el(app, "send-sync")
         XCTAssertTrue(syncing.waitForExistence(timeout: 20), "the sync opening Send started")
@@ -455,14 +456,18 @@ extension UmbraWalletAppUITests {
         XCTAssertTrue(syncing.waitForNonExistence(timeout: Self.syncTimeout), "the sync ended")
         XCTAssertFalse(el(app, "send-sync-failed").exists, el(app, "send-sync-failed").label)
         XCTAssertEqual(received(match: manifestsByHeight) - manifests, 1, "the manifest of the sync's height, once")
-        XCTAssertEqual(received("/mod-shielded/manifest") - latest, 0, "no latest manifest")
-        XCTAssertTrue(app.staticTexts["This wallet holds no shielded token to send."].exists)
+        XCTAssertEqual(received("/shielded/manifest") - latest, 0, "no latest manifest")
+        // No shielded token to offer. Unshielded tokens are read from the first sync, so the phrase's NIGHT, when it holds
+        // some, is offered: as the first choice, which a shielded token would come before.
+        let address = app.textFields["send-address"]
+        XCTAssertTrue(app.staticTexts["This wallet holds no shielded or unshielded token to send."].exists
+                      || address.placeholderValue == "mn_addr_preprod1…", "no shielded token offered: \(address.placeholderValue ?? "no form")")
         record("send.txt", "opening Send\ta sync: 1 manifest of its height, 0 latest")
         app.buttons["send-close"].tap()
 
         // A sync that fails: said on the sheet with its reason.
         control("mark", body: "opening Send: every shielded request fails")
-        control("fail", body: #"{"prefix":"/mod-shielded/"}"#)
+        control("fail", body: #"{"prefix":"/shielded/"}"#)
         defer { control("clear") }
         app.openSend()
         let failed = el(app, "send-sync-failed")

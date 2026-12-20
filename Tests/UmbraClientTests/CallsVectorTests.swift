@@ -109,6 +109,7 @@ struct RouteStandIn {
             parameters[String(parts[0])] = parts.count > 1 ? String(parts[1]) : ""
         }
         let parts = route.split(separator: "/").map(String.init)
+        guard "/\(parts[0])" == state.prefix else { throw Failure("\(path) is not under \(state.prefix)") }
         guard let height = Int(parts[1]) else { throw Failure("no height in \(path)") }
         guard let genesis = parameters["genesis"] else {
             // The core refuses a request without its required parameter before the route runs.
@@ -336,7 +337,7 @@ final class CallsVectorTests: XCTestCase {
                 let (oldest, latest) = (window["oldest"]!.int!, window["latest"]!.int!)
                 manifests = (oldest...latest).map { atHeight(module == .shielded ? shielded : dust, $0, oldest: oldest) }
             }
-            let state = try servedState(module: module, genesis: genesis, prefix: "/\(module.rawValue)", manifests: manifests,
+            let state = try servedState(module: module, genesis: genesis, prefix: module == .dust ? "/dust" : "/shielded", manifests: manifests,
                                         eraFirstHeight: c["eraFirstHeight"]?.int)
             let request = c["request"]!
             let answer = try RouteStandIn(state: state).answer(method: request["method"]!.string!, path: request["path"]!.string!,
@@ -355,7 +356,7 @@ final class CallsVectorTests: XCTestCase {
             let latest = window.isNull ? nil : window["latest"]!.int
             XCTAssertEqual(body.keys, ["code", "message", "latest", "manifest"])
             XCTAssertEqual(body["latest"]?.int, latest)
-            XCTAssertEqual(body["manifest"]?.string, latest.map { "/\(module.rawValue)/\($0)/manifest" } ?? "/\(module.rawValue)/manifest")
+            XCTAssertEqual(body["manifest"]?.string, latest.map { "/\(module == .dust ? "dust" : "shielded")/\($0)/manifest" } ?? "/\(module == .dust ? "dust" : "shielded")/manifest")
             let retry = ["not-ready": "5", "height-ahead": "2"][code]
             XCTAssertEqual(c["headers"]!["retry-after"]?.string, retry)
             let rule = refusalRule(try XCTUnwrap(RouteRefusalCode(rawValue: code)))
@@ -373,16 +374,16 @@ final class CallsVectorTests: XCTestCase {
     private func tinyState(_ which: String) throws -> ServedState {
         switch which {
         case "shielded":
-            return try servedState(module: .shielded, genesis: tinyGenesis, prefix: "/mod-shielded",
+            return try servedState(module: .shielded, genesis: tinyGenesis, prefix: "/shielded",
                                    manifests: (0..<20).map { try tinyShielded(height: 81 + $0, oldest: 81) })
         case "split":
-            return try servedState(module: .shielded, genesis: tinyGenesis, prefix: "/mod-shielded",
+            return try servedState(module: .shielded, genesis: tinyGenesis, prefix: "/shielded",
                                    manifests: (0..<20).map { try tinyShielded(height: 81 + $0, oldest: 81, entries: 10, tables: 2) })
         case "dust":
-            return try servedState(module: .dust, genesis: tinyGenesis, prefix: "/mod-dust", manifests: (0..<20).map { try tinyDust(height: 81 + $0, oldest: 81) },
+            return try servedState(module: .dust, genesis: tinyGenesis, prefix: "/dust", manifests: (0..<20).map { try tinyDust(height: 81 + $0, oldest: 81) },
                                    eraFirstHeight: 95)
         default:
-            return try servedState(module: .shielded, genesis: tinyGenesis, prefix: "/mod-shielded", manifests: [])
+            return try servedState(module: .shielded, genesis: tinyGenesis, prefix: "/shielded", manifests: [])
         }
     }
 
@@ -417,7 +418,7 @@ final class CallsVectorTests: XCTestCase {
                 XCTAssertEqual(read.refusalCode?.rawValue, code, file)
                 if case let .refusal(_, _, _, latest, manifest, retry) = read {
                     XCTAssertEqual(latest, code == "not-ready" ? nil : 100, file)
-                    XCTAssertEqual(manifest, code == "not-ready" ? "/mod-shielded/manifest" : "/\(which == "dust" ? "mod-dust" : "mod-shielded")/100/manifest", file)
+                    XCTAssertEqual(manifest, code == "not-ready" ? "/shielded/manifest" : "/\(which == "dust" ? "dust" : "shielded")/100/manifest", file)
                     XCTAssertEqual(retry, ["not-ready": 5, "height-ahead": 2][code], file)
                 }
             }
@@ -430,7 +431,7 @@ final class CallsVectorTests: XCTestCase {
         let call = try Exchange.read(try Vectors.text("calls/call.txt"))
         let l = try manifest.callLayout("commitments")
         XCTAssertEqual([l.requests, l.requestBytes, l.answerBytes, call.request.body.count, call.response.body.count], [8, 86, 48, 688, 384])
-        XCTAssertEqual(call.request.head[0], "POST /mod-shielded/100/query/commitments?genesis=\(tinyGenesis) HTTP/1.1")
+        XCTAssertEqual(call.request.head[0], "POST /shielded/100/query/commitments?genesis=\(tinyGenesis) HTTP/1.1")
         XCTAssertEqual(call.request.head[0], "POST /" + ModuleRoutes.query(.shielded, height: 100, name: "commitments", genesis: tinyGenesis) + " HTTP/1.1")
         XCTAssertEqual(call.response.status, 200)
         XCTAssertEqual(call.response.header("content-type"), octetStream)

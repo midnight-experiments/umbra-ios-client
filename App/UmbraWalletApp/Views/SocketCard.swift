@@ -69,6 +69,10 @@ struct SocketCard: View {
                      valueID: "socket-heights")
                 Pair(name: "Files", value: k.inStep ? "in step: the next height applies" : "out of step: an update reads them as of one height",
                      valueID: "socket-files")
+                if model.view?.unshielded != nil {
+                    Pair(name: "Unshielded outputs", value: "\(k.unshieldedTopic == .subscribed ? "topic subscribed" : k.unshieldedTopic == .refused ? "topic refused" : "topic not subscribed"), at height \(k.unshieldedHeight.map(int) ?? "–")",
+                         valueID: "socket-unshielded")
+                }
                 Pair(name: "Gaps", value: int(k.gaps), valueID: "socket-gaps")
                 Pair(name: "Updates while down, to get in step", value: "\(int(k.tailReads)), \(int(k.steps))", valueID: "socket-checks")
                 Pair(name: "Reading what is found", value: readDelay == 0 ? "at once" : "after \(plural(readDelay, "block"))", valueID: "socket-schedule")
@@ -125,9 +129,12 @@ struct FrameRow: View {
     private var cells: [(String, String)] {
         frame.messages.flatMap { m -> [(String, String)] in
             var topic = m.topic
-            if topic.hasPrefix("mod-") { topic.removeFirst(4) }
+            // The unshielded topic's entries are rows, not bytes of a file.
+            let rows = topic == unshieldedTopic
             if topic.hasSuffix(".generations") { topic.removeLast(".generations".count) }
-            return [("\(topic): result", m.outcome.rawValue)] + m.entries.map { ("\(topic): \($0.name)", $0.bytes == 0 ? "empty" : bytes($0.bytes)) }
+            if rows { topic = "unshielded" }
+            return [("\(topic): result", m.outcome.rawValue)]
+                + m.entries.map { ("\(topic): \($0.name)", rows ? plural($0.bytes, "row") : $0.bytes == 0 ? "empty" : bytes($0.bytes)) }
         }
     }
 

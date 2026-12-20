@@ -19,7 +19,12 @@
 # sending tests' stand-in node, scripts/stand-in-node.mjs, on 127.0.0.1 and a free port above 10000, answering for the
 # transfer fixture's made-up chain: its genesis, its Zswap root at its height; it keeps the transactions it is sent in
 # OUT/node-kept/ and its log in OUT/node.jsonl, and sends nothing anywhere; without it those tests are skipped),
-# TEXT_SIZE (a content size category the sending tests run the app at, as UICTContentSizeCategoryAccessibilityL).
+# TEXT_SIZE (a content size category the sending tests run the app at, as UICTContentSizeCategoryAccessibilityL), DAPP
+# (1: the dApp tests' stand-in page, scripts/stand-in-dapp.mjs, on 127.0.0.1 and a free port above 10000, holding the
+# example dApp's counter on the transfer fixture's chain; its log goes to OUT/dapp.jsonl; without it those tests are
+# skipped), DAPP_EXAMPLE (the address of the example dApp of spec 00102, served apart, for the one test that opens it
+# on the fixture wallet; it reads UmbraDB from its own settings and is never handed a transaction to submit) and
+# DAPP_COUNTER (a counter contract the example dApp attaches to in that test).
 #
 # The tests are built once (build-for-testing); each run edits a copy of the .xctestrun to hand the tests their
 # variables. Nothing secret is passed here, and no test types a test wallet's words: XCUITest records the text a test
@@ -50,8 +55,9 @@ setenv() { "$PB" -c "Delete $TARGET:EnvironmentVariables:$1" "$RUN" 2>/dev/null 
 STAND_IN_PID=""
 MATERIAL_PID=""
 NODE_PID=""
+DAPP_PID=""
 cleanup() {
-  for pid in $STAND_IN_PID $MATERIAL_PID $NODE_PID; do kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true; done
+  for pid in $STAND_IN_PID $MATERIAL_PID $NODE_PID $DAPP_PID; do kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true; done
 }
 trap cleanup EXIT
 
@@ -66,7 +72,7 @@ case "$MODE" in
     node "$HERE/scripts/stand-in-server.mjs" --upstream "$UPSTREAM" --port "$PORT" --log "$OUT/stand-in.jsonl" --topics --made-up-frames --control \
       > "$OUT/stand-in.log" 2>&1 &
     STAND_IN_PID=$!
-    for _ in $(seq 1 60); do curl -s -o /dev/null "http://127.0.0.1:$PORT/mod-shielded/manifest" && break; sleep 0.5; done
+    for _ in $(seq 1 60); do curl -s -o /dev/null "http://127.0.0.1:$PORT/shielded/manifest" && break; sleep 0.5; done
     setenv STAND_IN "http://127.0.0.1:$PORT"
     # A port where nothing listens, for the Config tests' wrong addresses, and the node the good one names.
     CLOSED=""
@@ -111,6 +117,25 @@ case "$MODE" in
       setenv NODE_STAND_IN "ws://127.0.0.1:$NPORT"
       setenv NODE_LOG "$OUT/node.jsonl"
     fi
+    # The dApp tests' stand-in page.
+    if [[ "${DAPP:-}" == 1 ]]; then
+      DPORT=""
+      for _ in $(seq 1 50); do
+        candidate=$((10000 + RANDOM % 50000))
+        if [[ "$candidate" != "$PORT" && "$candidate" != "$CLOSED" && "$candidate" != "${MPORT:-}" && "$candidate" != "${NPORT:-}" ]] \
+          && ! nc -z 127.0.0.1 "$candidate" 2>/dev/null; then
+          DPORT="$candidate"; break
+        fi
+      done
+      [[ -n "$DPORT" ]] || { echo "no free port" >&2; exit 1; }
+      node "$HERE/scripts/stand-in-dapp.mjs" --port "$DPORT" --fixture "$HERE/Tests/UmbraWalletTests/Fixtures/dapp-counter.json" \
+        --log "$OUT/dapp.jsonl" > "$OUT/dapp.log" 2>&1 &
+      DAPP_PID=$!
+      for _ in $(seq 1 60); do grep -q "stand-in dApp on" "$OUT/dapp.log" 2>/dev/null && break; sleep 0.5; done
+      setenv DAPP_STAND_IN "http://127.0.0.1:$DPORT"
+    fi
+    if [[ -n "${DAPP_EXAMPLE:-}" ]]; then setenv DAPP_EXAMPLE "$DAPP_EXAMPLE"; fi
+    if [[ -n "${DAPP_COUNTER:-}" ]]; then setenv DAPP_COUNTER "$DAPP_COUNTER"; fi
     if [[ -n "${TEXT_SIZE:-}" ]]; then setenv TEXT_SIZE "$TEXT_SIZE"; fi
     setenv NODE "${NODE:-ws://192.168.100.82:9944}"
     # The WebSocket card's test writes its screenshots here, and the open checks what they read.

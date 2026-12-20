@@ -28,7 +28,7 @@ final class ReportsTests: XCTestCase {
         return SyncReport(
             startedAt: "2026-12-01T20:00:0\(n).123Z", kind: kind, scanner: "metal (Apple M4 Max)", phases: [phase, PhaseCost(phase: "parameters")],
             totals: CostTotals(requests: 24, calls: 5, bytesUp: 2_490_000, bytesDown: 5_610_000, ms: 1_760.25, networkMs: 420.5),
-            requests: [RequestLog(phase: "shielded · files", method: "GET", path: "mod-shielded/file/commitments", status: 206, bytesUp: 0, bytesDown: 2_740_000,
+            requests: [RequestLog(phase: "shielded · files", method: "GET", path: "shielded/file/commitments", status: 206, bytesUp: 0, bytesDown: 2_740_000,
                                   ms: 9.5)],
             shielded: ShieldedSummary(height: 3_663_000, blockTime: "2026-12-01T20:00:00Z", entries: 76_098, nullifiers: 59_000, newEntries: 12,
                                       newCandidates: 1, settled: 1, dropped: 0, pending: 0, first: kind == "first"),

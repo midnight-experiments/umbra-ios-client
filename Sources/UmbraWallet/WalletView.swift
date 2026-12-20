@@ -4,7 +4,8 @@
 // The Dust part is null for a wallet with no Dust half; `following` is null while the wallet does not follow new heights,
 // and `socket` until a socket was opened (kept, as stopped, after a stop); `send.prepared` is null (a transfer under way
 // is the app's, not the view's) and `send.sent` holds the transfers sent (`SentTransfer`). Each type has a public initializer, so the app's fixture wallet (its UI tests) can make a
-// view without a sync.
+// view without a sync. `served` says which of the two sync modules the server serves; `unshielded` is null for a wallet
+// that does not read unshielded tokens (no unshielded key, or `WalletOptions.unshielded` off).
 
 import Foundation
 import UmbraClient
@@ -132,18 +133,106 @@ public struct DustView: Sendable {
     public let chains: [ChainView]
     /// Specks, decimal: the chains' values at `at`.
     public let balance: String
+    /// Specks, decimal: what the chains whose NIGHT is unspent can hold at most (NIGHT × the Dust ratio), as the web
+    /// wallet's view gives it to a dApp's `getDustBalance`.
+    public let cap: String
     /// The time the chains are valued at, as `toISOString` writes it.
     public let at: String
     public let pending: Int
 
-    public init(height: Int?, blockTime: String?, eraFirstHeight: Int?, chains: [ChainView], balance: String, at: String, pending: Int) {
+    public init(height: Int?, blockTime: String?, eraFirstHeight: Int?, chains: [ChainView], balance: String, cap: String = "0", at: String,
+                pending: Int) {
         self.height = height
         self.blockTime = blockTime
         self.eraFirstHeight = eraFirstHeight
         self.chains = chains
         self.balance = balance
+        self.cap = cap
         self.at = at
         self.pending = pending
+    }
+}
+
+/// One unshielded output as the screens show it.
+public struct UnshieldedOutputView: Sendable {
+    public let intentHash: String
+    public let outputNo: Int
+    public let type: String
+    /// In the token's smallest unit, decimal.
+    public let value: String
+    /// The block that created it and the transaction's index in it.
+    public let height: Int
+    public let txIndex: Int
+    /// The creating block's time; nil for a row a topic's frame brought and no route's answer has given yet.
+    public let blockTime: String?
+    public let spent: Bool
+    public let spentHeight: Int?
+    public let spentTransaction: Int?
+    /// The hash of a transfer this wallet sent that spends it, until a row shows it spent.
+    public let sentIn: String?
+
+    public init(intentHash: String, outputNo: Int, type: String, value: String, height: Int, txIndex: Int, blockTime: String?, spent: Bool,
+                spentHeight: Int?, spentTransaction: Int?, sentIn: String?) {
+        self.intentHash = intentHash
+        self.outputNo = outputNo
+        self.type = type
+        self.value = value
+        self.height = height
+        self.txIndex = txIndex
+        self.blockTime = blockTime
+        self.spent = spent
+        self.spentHeight = spentHeight
+        self.spentTransaction = spentTransaction
+        self.sentIn = sentIn
+    }
+}
+
+/// The last read of the unshielded routes that passed, and when it ended.
+public struct UnshieldedReadView: Sendable {
+    public let read: UnshieldedRead
+    public let at: String
+
+    public init(read: UnshieldedRead, at: String) {
+        self.read = read
+        self.at = at
+    }
+}
+
+/// The subscription to `unshielded.changes` on the socket: not taken, taken, or refused by the server.
+public enum UnshieldedTopicState: String, Sendable {
+    case none, subscribed, refused
+}
+
+/// The unshielded outputs as the screens show them.
+public struct UnshieldedView: Sendable {
+    /// The wallet's unshielded address, Bech32m text of its network: what the reads name.
+    public let address: String
+    /// Whether the server serves `mod-unshielded`: nil until a read was answered or refused.
+    public let served: Bool?
+    /// Why the last read failed; nil when it passed.
+    public let problem: String?
+    /// The height the rows are synced to; nil before the first read.
+    public let height: Int?
+    public let outputs: [UnshieldedOutputView]
+    /// Per token type: the sum of the unspent rows, and of those no transfer sent by this wallet spends.
+    public let balances: [(type: String, value: String, spendable: String)]
+    public let topic: UnshieldedTopicState
+    /// Whether the rows are at a height the topic's next frame follows: then nothing is read.
+    public let inStep: Bool
+    public let lastRead: UnshieldedReadView?
+
+    public init(address: String, served: Bool?, problem: String?, height: Int?, outputs: [UnshieldedOutputView],
+                balances: [(type: String, value: String, spendable: String)], topic: UnshieldedTopicState = .none, inStep: Bool = false,
+                lastRead: UnshieldedReadView? = nil) {
+        self.address = address
+        self.served = served
+        self.problem = problem
+        self.height = height
+        self.outputs = outputs
+        self.balances = balances
+        self.topic = topic
+        self.inStep = inStep
+        self.lastRead = lastRead
     }
 }
 
@@ -179,12 +268,17 @@ public struct WalletView: Sendable {
     public let readIn: Int?
     /// The transfers sent, oldest first.
     public let sent: [SentTransfer]
+    /// Whether the server serves `mod-shielded` and `mod-dust`: nil until asked, false when it answered `404`.
+    public let served: (shielded: Bool?, dust: Bool?)
+    /// The unshielded outputs; nil for a wallet that does not read them.
+    public let unshielded: UnshieldedView?
 
     public init(walletId: String, server: String, network: String, addresses: WalletAddressesView, genesis: String?, shieldedHeight: Int?,
                 shieldedBlockTime: String?, entries: Int, coins: [CoinView], balances: [(type: String, value: String)], pending: Int,
                 dust: DustView?, parameters: JSONValue?, prover: String?, node: String?, feeReady: Bool, tables: [TableView],
                 held: [(what: String, bytes: Int)], padding: String, following: FollowingStatus? = nil, socket: SocketView? = nil,
-                readDelay: Int = 0, readIn: Int? = nil, sent: [SentTransfer] = []) {
+                readDelay: Int = 0, readIn: Int? = nil, sent: [SentTransfer] = [], served: (shielded: Bool?, dust: Bool?) = (nil, nil),
+                unshielded: UnshieldedView? = nil) {
         self.walletId = walletId
         self.server = server
         self.network = network
@@ -209,6 +303,8 @@ public struct WalletView: Sendable {
         self.readDelay = readDelay
         self.readIn = readIn
         self.sent = sent
+        self.served = served
+        self.unshielded = unshielded
     }
 }
 
@@ -217,6 +313,47 @@ private func n(_ value: Double) -> JSONValue { .number(JSONNumber(value)) }
 private func s(_ value: String) -> JSONValue { .string(value) }
 private func orNull(_ value: String?) -> JSONValue { value.map(JSONValue.string) ?? .null }
 private func orNull(_ value: Int?) -> JSONValue { value.map(n) ?? .null }
+private func boolOrNull(_ value: Bool?) -> JSONValue { value.map(JSONValue.bool) ?? .null }
+
+extension UnshieldedRead {
+    public var json: JSONValue {
+        .object([("kind", s(kind)), ("pages", n(pages)), ("rows", n(rows)), ("changed", n(changed)), ("height", n(height))])
+    }
+}
+
+extension UnshieldedSummary {
+    public var json: JSONValue {
+        var m: [(String, JSONValue)] = [("served", boolOrNull(served))]
+        if let read { m.append(("read", read.json)) }
+        if let error { m.append(("error", s(error))) }
+        return .object(m)
+    }
+}
+
+extension UnshieldedOutputView {
+    public var json: JSONValue {
+        var m: [(String, JSONValue)] = [("intentHash", s(intentHash)), ("outputNo", n(outputNo)), ("type", s(type)), ("value", s(value)),
+                                        ("height", n(height)), ("txIndex", n(txIndex)), ("blockTime", orNull(blockTime)), ("spent", .bool(spent))]
+        if let spentHeight, let spentTransaction { m += [("spentHeight", n(spentHeight)), ("spentTransaction", n(spentTransaction))] }
+        if let sentIn { m.append(("sentIn", s(sentIn))) }
+        return .object(m)
+    }
+}
+
+extension UnshieldedView {
+    /// As the web wallet's `WalletView.unshielded`, but for `address`: the web wallet writes the owner's 32 bytes in
+    /// hex, this the Bech32m text the server takes.
+    public var json: JSONValue {
+        var last: JSONValue = .null
+        if let lastRead, let members = lastRead.read.json.members { last = .object(members + [("at", s(lastRead.at))]) }
+        let sums: [JSONValue] = balances.map { .object([("type", s($0.type)), ("value", s($0.value)), ("spendable", s($0.spendable))]) }
+        var m: [(String, JSONValue)] = [("address", s(address)), ("served", boolOrNull(served)), ("problem", orNull(problem)), ("height", orNull(height))]
+        m.append(("outputs", .array(outputs.map(\.json))))
+        m.append(("balances", .array(sums)))
+        m += [("topic", s(topic.rawValue)), ("inStep", .bool(inStep)), ("lastRead", last)]
+        return .object(m)
+    }
+}
 
 extension CoinView {
     public var json: JSONValue {
@@ -263,10 +400,13 @@ extension TableView {
 extension WalletView {
     public var json: JSONValue {
         let readInValue: JSONValue = readIn.map(n) ?? .null
+        let servedValue: JSONValue = .object([("shielded", boolOrNull(served.shielded)), ("dust", boolOrNull(served.dust))])
+        let unshieldedValue: JSONValue = unshielded?.json ?? .null
         return .object([
             ("walletId", s(walletId)), ("server", s(server)), ("network", s(network)),
             ("addresses", .object([("shielded", s(addresses.shielded)), ("unshielded", orNull(addresses.unshielded)), ("dust", orNull(addresses.dust))])),
             ("genesis", orNull(genesis)),
+            ("served", servedValue),
             ("shielded", .object([
                 ("height", orNull(shieldedHeight)), ("blockTime", orNull(shieldedBlockTime)), ("entries", n(entries)),
                 ("coins", .array(coins.map(\.json))),
@@ -274,6 +414,7 @@ extension WalletView {
                 ("pending", n(pending)),
             ])),
             ("dust", dust?.json ?? .null),
+            ("unshielded", unshieldedValue),
             ("parameters", parameters ?? .null),
             ("send", .object([("prover", orNull(prover)), ("node", orNull(node)), ("prepared", .null), ("sent", .array(sent.map(\.json))), ("feeReady", .bool(feeReady))])),
             ("tables", .array(tables.map(\.json))),
@@ -312,7 +453,9 @@ extension SocketView {
         .object([
             ("url", s(url)), ("state", s(state.rawValue)), ("since", s(since)), ("topics", .array(topics.map(s))), ("frames", n(frames)),
             ("bytes", n(bytes)), ("gaps", n(gaps)), ("shieldedHeight", orNull(shieldedHeight)), ("dustHeight", orNull(dustHeight)),
-            ("inStep", .bool(inStep)), ("tailReads", n(tailReads)), ("steps", n(steps)), ("log", .array(log.map(\.json))), ("lastFrame", s(lastFrame)),
+            ("inStep", .bool(inStep)), ("tailReads", n(tailReads)), ("steps", n(steps)),
+            ("unshieldedTopic", s(unshieldedTopic.rawValue)), ("unshieldedHeight", orNull(unshieldedHeight)),
+            ("log", .array(log.map(\.json))), ("lastFrame", s(lastFrame)),
         ])
     }
 }
@@ -362,6 +505,7 @@ extension SyncReport {
                                         ("totals", totals.json), ("requests", .array(requests.map(\.json)))]
         if let shielded { m.append(("shielded", shielded.json)) }
         if let dust { m.append(("dust", dust.json)) }
+        if let unshielded { m.append(("unshielded", unshielded.json)) }
         m.append(("log", .array(log.map(s))))
         if let error { m.append(("error", s(error))) }
         return .object(m)

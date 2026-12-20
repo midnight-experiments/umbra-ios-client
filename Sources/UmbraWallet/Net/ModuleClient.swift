@@ -291,7 +291,7 @@ public final class ModuleClient: @unchecked Sendable {
         return out
     }
 
-    /// The tail of `file/<name>`, as of `height` when given (`GET /<module>/<height>/file/<name>`: the size and `ETag` that
+    /// The tail of `file/<name>`, as of `height` when given (`GET /<area>/<height>/file/<name>`: the size and `ETag` that
     /// height's manifest names, whatever is published meanwhile; a height not reached yet asked again until served), else
     /// at the latest height: its bytes from `from` to its end, with no manifest (`common/public-files.md`, "Reading a
     /// file's tail"). `Range: bytes=<from>-` with no `If-Match`; each `206`'s `Content-Range` gives what it holds and

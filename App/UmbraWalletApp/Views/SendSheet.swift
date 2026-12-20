@@ -1,18 +1,23 @@
 // The Send sheet: the web wallet's form (`sendSheet` in `src/ui/main.ts`): the token with what can be sent now, the
-// shielded address to send to, the amount with Max, and Review, which checks them. Beside the address, a button opens
-// the app's fixed address book (`AddressBook` in the package): the entries of the wallet's network but its own address,
-// each its name and its address shortened; a choice puts the whole address in the field, in place of what it held. With
-// no entry left, no button. Nothing is added to the book, changed or removed in the app. Opening the sheet starts a sync
-// (specification 00072, FR-013): the form says so while it runs, Review waits for it, and a sync that failed is said
-// with its reason (Send now then syncs first when the last sync that passed is over 3 minutes old). The review shows
-// the figures that need no proof (the amount, where it goes, the coins the transfer would spend and the change back to
-// the wallet) and what sending will take on this device: the number of proofs and a time for them from the last proof
-// made here, or that none was made yet. The prover's material must be held first: the review says so and downloads it
-// (from Config's source) before Send now can be pressed; a node must be set in Config, where the transfer is submitted.
+// address to send to, the amount with Max, and Review, which checks them. The token chosen gives the transfer's kind:
+// a shielded token's coins go to a shielded address; an unshielded token's outputs (NIGHT and others, marked
+// "unshielded") go to an unshielded address, and are offered only while the Wallet screen's switch has the wallet read
+// them: with it off the form says so, and Send never turns it on. Beside a shielded address, a button opens the app's
+// fixed address book (`AddressBook` in the package), which holds shielded addresses only: the entries of the wallet's
+// network but its own address, each its name and its address shortened; a choice puts the whole address in the field,
+// in place of what it held. With no entry left, no button. Nothing is added to the book, changed or removed in the app.
+// Opening the sheet starts a sync (specification 00072, FR-013): the form says so while it runs, Review waits for it,
+// and a sync that failed is said with its reason (Send now then syncs first when the last sync that passed is over 3
+// minutes old). The review shows the figures that need no proof (the amount, where it goes, the coins or outputs the
+// transfer would spend and the change back to the wallet) and what sending will take on this device: the number of
+// proofs and a time for them from the last proof made here, or that none was made yet. The prover's material must be
+// held first: the review says so and downloads it (from Config's source) before Send now can be pressed; a node must be
+// set in Config, where the transfer is submitted.
 //
-// Send now runs the transfer (`TransferModel`): each step (sync when needed, build, the root against the node, prove,
-// the node's verdict, submit) with its state, its time and what it found; the transaction's hash once proved; then the
-// outcome and the record kept. A proof cannot be stopped: Cancel during the proofs says the proof is still ending, and
+// Send now runs the transfer (`TransferModel`): each step (sync when needed, build, the root or, for an unshielded
+// transfer, the chain against the node, prove, for an unshielded transfer the check before the node, the node's
+// verdict, submit) with its state, its time and what it found; the transaction's hash once proved; then the outcome and
+// the record kept. A proof cannot be stopped: Cancel during the proofs says the proof is still ending, and
 // its result is discarded. While a transfer runs the sheet cannot be closed, so a second one cannot start.
 
 import SwiftUI
@@ -53,31 +58,42 @@ struct SendSheet: View {
         .onAppear { transfer.reset() }
     }
 
-    /// The token types the wallet holds unspent coins of, in the order the coins are held.
-    private func types(_ view: WalletView) -> [String] {
-        view.coins.filter { !$0.spent }.reduce(into: [String]()) { if !$0.contains($1.type) { $0.append($1.type) } }
+    /// The wallet reads no unshielded token while the Wallet screen's switch is off: the form says so, once.
+    @ViewBuilder
+    private func unshieldedOff(_ view: WalletView) -> some View {
+        if view.unshielded == nil && view.addresses.unshielded != nil {
+            Text("Unshielded tokens (NIGHT and others) are not read, so they are not offered here: the switch of the Wallet screen's "
+                 + "Unshielded tokens section turns their reading on.")
+                .font(.footnote).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("send-unshielded-off")
+        }
     }
 
     @ViewBuilder
     private func form(_ view: WalletView) -> some View {
-        let types = types(view)
+        let types = sendChoices(view)
+        let chosen = types.contains(model.send.type) ? model.send.type : types.first ?? ""
+        let unshielded = choiceOf(chosen).kind == .unshielded
         // The address book's entries this wallet is offered: of its network (the one the address is checked against),
-        // not its own address.
-        let book = addressBookEntries(ownAddress: view.addresses.shielded, network: view.network)
+        // not its own address. The book holds shielded addresses: it is offered for a shielded token only.
+        let book = unshielded ? [] : addressBookEntries(ownAddress: view.addresses.shielded, network: view.network)
         if types.isEmpty {
             List {
                 syncState
-                Text("This wallet holds no shielded token to send.").foregroundStyle(.secondary)
+                // With the switch off the wallet does not know its unshielded tokens: the note under this says so.
+                Text(view.unshielded == nil ? "This wallet holds no shielded token to send." : "This wallet holds no shielded or unshielded token to send.")
+                    .foregroundStyle(.secondary)
+                unshieldedOff(view)
             }
         } else {
             Form {
                 syncState
                 Section {
-                    Picker("Token", selection: Binding(get: { types.contains(model.send.type) ? model.send.type : types[0] },
-                                                       set: { model.send.type = $0 })) {
-                        ForEach(types, id: \.self) { type in
-                            let t = tokenOf(type)
-                            Text("\(t.symbol): \(units(sumValues(spendableCoins(view, type: type)), t.decimals)) available").tag(type)
+                    Picker("Token", selection: Binding(get: { chosen }, set: { model.send.type = $0 })) {
+                        ForEach(types, id: \.self) { choice in
+                            let t = choiceToken(choice)
+                            let kind = choiceOf(choice).kind == .unshielded ? " (unshielded)" : ""
+                            Text("\(t.symbol)\(kind): \(units(availableOf(view, choice: choice), t.decimals)) available").tag(choice)
                         }
                     }
                     .accessibilityIdentifier("send-token")
@@ -85,7 +101,8 @@ struct SendSheet: View {
                 Section {
                     HStack {
                         // One line that scrolls: a field that wraps an address hyphenates it where it breaks.
-                        TextField("mn_shield-addr_\(view.network)1…", text: $model.send.address)
+                        TextField(unshielded ? "\(unshieldedAddressPrefix(view.network))1…" : "mn_shield-addr_\(view.network)1…",
+                                  text: $model.send.address)
                             .font(.callout.monospaced())
                             .textInputAutocapitalization(.never)
                             .autocorrectionDisabled()
@@ -102,7 +119,8 @@ struct SendSheet: View {
                         }
                     }
                 } header: {
-                    Text("To (a shielded address)")
+                    Text(unshielded ? "To (an unshielded address)" : "To (a shielded address)")
+                        .accessibilityIdentifier("send-address-label")
                 }
                 Section {
                     HStack {
@@ -128,7 +146,7 @@ struct SendSheet: View {
                     .controlSize(.large)
                     .disabled(model.reviewWaiting)
                     .accessibilityIdentifier("send-review")
-                    Text("Review checks the transfer and shows the coins it would spend. Nothing is sent.")
+                    Text("Review checks the transfer and shows the \(unshielded ? "outputs" : "coins") it would spend. Nothing is sent.")
                         .font(.footnote).foregroundStyle(.secondary)
                     if !model.send.problem.isEmpty {
                         Text(model.send.problem)
@@ -137,6 +155,9 @@ struct SendSheet: View {
                             .fixedSize(horizontal: false, vertical: true)
                             .accessibilityIdentifier("send-problem")
                     }
+                } footer: {
+                    // Under Review, so that the form above it keeps its place with the switch off.
+                    unshieldedOff(view)
                 }
             }
             .scrollDismissesKeyboard(.interactively)
@@ -175,7 +196,7 @@ struct SendSheet: View {
 
     /// The amount and its token, large.
     private func amount(_ review: SendReview) -> some View {
-        let t = tokenOf(review.type)
+        let t = review.token
         return HStack(alignment: .firstTextBaseline, spacing: 6) {
             Text(units(review.amount, t.decimals)).font(.system(size: 34, weight: .semibold).monospacedDigit())
                 .lineLimit(1).minimumScaleFactor(0.5)
@@ -184,30 +205,49 @@ struct SendSheet: View {
         .accessibilityIdentifier("review-amount")
     }
 
+    @ViewBuilder
     private func figures(_ review: SendReview, withAmount: Bool = true) -> some View {
-        let t = tokenOf(review.type)
-        return Section {
-            if withAmount { amount(review) }
-            Pair(name: "To", value: shortAddress(review.to), mono: true)
-            Pair(name: "Coins spent", value: "\(plural(review.inputs.count, "coin")) of \(units(review.inputs.reduce("0") { addDecimal($0, $1.value) }, t.decimals))",
-                 valueID: "review-coins")
-            Pair(name: "Change back to this wallet", value: review.change.map { units($0, t.decimals) } ?? "none", valueID: "review-change")
-            Pair(name: "Root stated", value: "of height \(int(review.rootHeight))")
+        let t = review.token
+        if review.kind == .unshielded {
+            Section {
+                if withAmount { amount(review) }
+                Pair(name: "To", value: shortAddress(review.to), mono: true)
+                Pair(name: "Outputs spent", value: "\(plural(review.outputs.count, "output")) of \(units(review.outputs.reduce("0") { addDecimal($0, $1.value) }, t.decimals))",
+                     valueID: "review-outputs")
+                Pair(name: "Change back to this wallet", value: review.change.map { units($0, t.decimals) } ?? "none", valueID: "review-change")
+                Pair(name: "Outputs synced to", value: "height \(int(review.rootHeight))")
+                Pair(name: "Signed with", value: "this wallet's unshielded key")
+            }
+        } else {
+            Section {
+                if withAmount { amount(review) }
+                Pair(name: "To", value: shortAddress(review.to), mono: true)
+                Pair(name: "Coins spent", value: "\(plural(review.inputs.count, "coin")) of \(units(review.inputs.reduce("0") { addDecimal($0, $1.value) }, t.decimals))",
+                     valueID: "review-coins")
+                Pair(name: "Change back to this wallet", value: review.change.map { units($0, t.decimals) } ?? "none", valueID: "review-change")
+                Pair(name: "Root stated", value: "of height \(int(review.rootHeight))")
+            }
         }
     }
 
     private func reviewForm(_ review: SendReview, view: WalletView) -> some View {
-        let t = tokenOf(review.type)
+        let t = review.token
         let node = model.config.node.trimmingCharacters(in: .whitespaces)
         let ready = prover.complete && !node.isEmpty && !prover.downloading
         return Form {
             figures(review)
             Section {
-                ForEach(review.inputs, id: \.position) { input in
-                    Pair(name: "Coin at position \(int(input.position))", value: units(input.value, t.decimals))
+                if review.kind == .unshielded {
+                    ForEach(Array(review.outputs.enumerated()), id: \.offset) { _, output in
+                        Pair(name: "Output \(int(output.outputNo)) of \(output.intentHash.prefix(12))…", value: units(output.value, t.decimals))
+                    }
+                } else {
+                    ForEach(review.inputs, id: \.position) { input in
+                        Pair(name: "Coin at position \(int(input.position))", value: units(input.value, t.decimals))
+                    }
                 }
             } header: {
-                Text("The coins it would spend")
+                Text(review.kind == .unshielded ? "The outputs it would spend" : "The coins it would spend")
             }
             Section {
                 Text(estimateText(review))
@@ -243,8 +283,9 @@ struct SendSheet: View {
 
     /// The proofs the transfer takes and their time on this device, from the last proof made here.
     private func estimateText(_ review: SendReview) -> String {
-        // One proof a coin spent, one a new coin (the payment, the change), one for the Dust spend that pays the fee.
-        let proofs = review.inputs.count + (review.change == nil ? 1 : 2) + 1
+        // One proof a coin spent, one a new coin (the payment, the change), one for the Dust spend that pays the fee; an
+        // unshielded transfer's outputs need none (they are signed), so it has the Dust spend's alone.
+        let proofs = review.kind == .unshielded ? 1 : review.inputs.count + (review.change == nil ? 1 : 2) + 1
         let head = "Sending proves \(plural(proofs, "proof")) on this device"
         guard let e = prover.estimate(proofs: proofs) else {
             return "\(head): not measured on this device yet. Details, Prover, proves the test transactions and times them."

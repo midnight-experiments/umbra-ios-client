@@ -22,7 +22,8 @@ public struct JSONNumber: Equatable, Sendable {
     /// The number as an integer when JavaScript reads it as a safe integer (`Number.isSafeInteger`); nil otherwise.
     public var safeInteger: Int? {
         if !text.contains(where: { $0 == "." || $0 == "e" || $0 == "E" }) {
-            guard let value = Int(text), abs(value) <= maxSafeInteger else { return nil }
+            // By its magnitude: the smallest `Int` has no absolute value.
+            guard let value = Int(text), value.magnitude <= UInt(maxSafeInteger) else { return nil }
             return value
         }
         let value = double

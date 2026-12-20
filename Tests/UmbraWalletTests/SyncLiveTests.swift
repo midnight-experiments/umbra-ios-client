@@ -52,19 +52,19 @@ final class SyncLiveTests: XCTestCase {
             XCTAssertEqual(report.kind, round == "first" ? "first" : "incremental")
             // Each request is counted to its own half's phase, though the halves ran at the same time.
             for request in report.requests {
-                if request.phase.hasPrefix("shielded · ") { XCTAssertTrue(request.path.hasPrefix("mod-shielded/"), "\(request.phase): \(request.path)") }
-                if request.phase.hasPrefix("dust · ") { XCTAssertTrue(request.path.hasPrefix("mod-dust/"), "\(request.phase): \(request.path)") }
+                if request.phase.hasPrefix("shielded · ") { XCTAssertTrue(request.path.hasPrefix("shielded/"), "\(request.phase): \(request.path)") }
+                if request.phase.hasPrefix("dust · ") { XCTAssertTrue(request.path.hasPrefix("dust/"), "\(request.phase): \(request.path)") }
             }
             // One height for every file, the manifests and the calls: the target the server's height gave.
             XCTAssertEqual(report.requests.first?.phase, "height")
-            XCTAssertEqual(report.requests.first?.path, "mod-shielded/file/commitments")
+            XCTAssertEqual(report.requests.first?.path, "shielded/file/commitments")
             let target = try XCTUnwrap(report.shielded?.height)
             XCTAssertEqual(report.dust?.height, target)
             Self.assertOneHeight(report, target)
             if round == "second" {
                 let files = report.requests.filter { $0.phase == "shielded · files" }
-                XCTAssertEqual(files.map(\.path).sorted(), ["mod-shielded/\(target)/file/commitments", "mod-shielded/\(target)/file/nullifiers",
-                                                            "mod-shielded/\(target)/file/paths"])
+                XCTAssertEqual(files.map(\.path).sorted(), ["shielded/\(target)/file/commitments", "shielded/\(target)/file/nullifiers",
+                                                            "shielded/\(target)/file/paths"])
             }
             print("SYNC-LIVE wallet \(who) \(round) sync: \(Int(report.wallMs ?? 0)) ms, \(report.totals.requests) requests (\(report.totals.calls) calls), "
                   + "\(report.totals.bytesUp) B up, \(report.totals.bytesDown) B down; \(Self.costs(report))")
@@ -81,10 +81,10 @@ final class SyncLiveTests: XCTestCase {
     /// Every request of a report but the server's height names `height`, and none is the latest manifest.
     static func assertOneHeight(_ report: SyncReport, _ height: Int, file: StaticString = #filePath, line: UInt = #line) {
         for request in report.requests where request.phase != "height" && request.phase != "parameters" {
-            XCTAssertTrue(request.path.hasPrefix("mod-shielded/\(height)/") || request.path.hasPrefix("mod-dust/\(height)/"),
+            XCTAssertTrue(request.path.hasPrefix("shielded/\(height)/") || request.path.hasPrefix("dust/\(height)/"),
                           "\(request.phase): \(request.path) is not of height \(height)", file: file, line: line)
         }
-        XCTAssertFalse(report.requests.contains { $0.path == "mod-shielded/manifest" || $0.path == "mod-dust/manifest" }, "the latest manifest read",
+        XCTAssertFalse(report.requests.contains { $0.path == "shielded/manifest" || $0.path == "dust/manifest" }, "the latest manifest read",
                        file: file, line: line)
     }
 
@@ -92,7 +92,7 @@ final class SyncLiveTests: XCTestCase {
     final class DustGone: HTTPTransport, @unchecked Sendable {
         let inner = URLSessionTransport()
         func send(_ request: HTTPRequest) async throws -> HTTPResponse {
-            if request.url.path.hasPrefix("/mod-dust/") { throw URLError(.cannotConnectToHost) }
+            if request.url.path.hasPrefix("/dust/") { throw URLError(.cannotConnectToHost) }
             return try await inner.send(request)
         }
     }

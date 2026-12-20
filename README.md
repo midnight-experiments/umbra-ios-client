@@ -18,8 +18,9 @@ the phone.
 |---|---|
 | Create or restore | 24 new words shown once, or a wallet restored from its mnemonic (12 to 24 words) or a 32-byte Zswap seed in hex. The words are hidden as dots until the eye shows them, and are kept in the Keychain only |
 | Private sync | Shielded tokens and Dust synced from an UmbraDB server, every file read at one block height; new heights followed over the server's WebSocket |
+| Unshielded tokens | NIGHT and other unshielded tokens, read by the wallet's unshielded address and followed over the same WebSocket. On from the first sync, until the switch of the Wallet screen's Unshielded tokens section turns it off: a read names that address to the server |
 | Receive | The shielded, unshielded and Dust addresses, each with Copy |
-| Send | A shielded token to a shielded address, typed or picked from the address book; reviewed, proved on the device and submitted to a Midnight node |
+| Send | A shielded token to a shielded address, typed or picked from the address book, or NIGHT or another unshielded token to an unshielded address while their reading is on; reviewed, proved on the device and submitted to a Midnight node |
 | Details | Each sync phase by phase with every request the server received, the WebSocket, the scan, the ledger parameters, the transfers sent, the prover |
 | Config | The servers, the network, the start date, the scan, the padding of the PIR calls, the following of new heights; Logout |
 
@@ -71,6 +72,13 @@ DEVELOPMENT_TEAM=<team identifier> scripts/run-device.sh
 | Midnight node | `wss://preprod-rpc.zkdojo.com` |
 | Proving material | `https://srs.midnight.network/` |
 
+**The server's revision**: the app asks UmbraDB's routes and topics by area, as UmbraDB serves them from `07fe2633`
+on: `/shielded/…`, `/dust/…`, `/unshielded/…`, `/chain/parameters`, and the topics `shielded.generations`,
+`dust.generations` and `unshielded.changes`. A server that does not serve one of the three modules answers its routes
+`404`: the app shows that part as not served and syncs the others. An earlier server, which named the routes by module
+(`/mod-shielded/…`, `mod-shielded.generations`), answers every one of them `404`, so each part shows as not served and
+nothing is synced from it. Synced data kept on the device from before stays valid.
+
 A server of one's own is typed in Config, or set as a build's default (`SERVER` and `NODE` of
 `scripts/run-device.sh`; `UMBRA_DEFAULT_SERVER` and `UMBRA_DEFAULT_NODE` in `App/project.yml`). Plain HTTP is allowed
 to local addresses only. UmbraDB's
@@ -90,11 +98,25 @@ A sync reads every file at one block height T. The server answers three kinds of
   encrypted requests the server cannot read, the wallet's own padded with dummies to a count Config sets.
 - **The WebSocket** of new heights, the same two topics for every wallet.
 
-What the server learns: the address and times of the requests, the heights read, how far into each file the wallet
-already held (at a first sync with a start date, about that date), and how many requests each PIR call carried (the
-padding hides the exact count, except with `none`). An update between syncs that finds nothing sends no PIR call, so a
+What the server learns from the private sync: the address and times of the requests, the heights read, how far into
+each file the wallet already held (at a first sync with a start date, about that date), and how many requests each PIR
+call carried (the padding hides the exact count, except with `none`). An update between syncs that finds nothing sends no PIR call, so a
 call after an update shows that something was found; Config's delay moves that read later. What it does not learn: the
-wallet's keys and addresses, which coins and records are the wallet's, its balances, and whom it pays.
+wallet's keys, its shielded and Dust addresses, which coins and records are the wallet's, its shielded and Dust
+balances, and whom it pays. The unshielded tokens, read beside it, are another matter: the next paragraph.
+
+**Unshielded tokens are not read privately.** An unshielded address and its outputs are public on chain, and UmbraDB
+serves them by address: `GET /unshielded/outputs?address=…`, `GET /unshielded/changes?address=…&since=…` and the topic
+`unshielded.changes`, filtered by address, each name the wallet's unshielded address in the clear. The wallet reads
+them from its first sync, until the switch of the Wallet screen's Unshielded tokens section turns that off. While it is
+on, the server learns the wallet's unshielded address in the clear, and with it that the device at this network
+address, making these private-sync requests at these times, holds that address and its public outputs. It learns
+nothing more of the shielded tokens or the Dust: none of them is in those requests. A wallet created, or restored from
+its words, names its unshielded address at its first sync, before the switch can be reached; one restored from a Zswap
+seed has no unshielded address. Turned off, the wallet asks nothing about the address from then on, and no request
+names any address of the wallet; the server keeps what it learned. The switch stays as it is set over Restore Default
+Settings and a move to another server at Save Changes; Logout puts it back on, so the next wallet opened reads its
+unshielded tokens from its first sync.
 
 The wallet's secret (its mnemonic or Zswap seed) is kept in this device's Keychain only, readable while the device is
 unlocked and never synchronized (`kSecAttrAccessibleWhenUnlockedThisDeviceOnly`). What a sync reads is public chain
@@ -123,7 +145,9 @@ Sync), and Restore Default Settings brings the defaults back. Nothing in them is
 | Follow new heights | On | The server's WebSocket of new heights, while the app is in the foreground |
 | Read what is found after N blocks | 0 | The delay before an update reads privately what it found; 0 reads it at once |
 
-The prover's thread count is set in Details, Prover. Logout, in Config under the wallet's identifier, asks first, stops
+Whether the wallet reads its unshielded tokens is set on the Wallet screen, on by default, and saved with these
+settings; Restore Default Settings and a move to another server leave it as it is, and Logout puts it back on. The
+prover's thread count is set in Details, Prover. Logout, in Config under the wallet's identifier, asks first, stops
 what runs, and deletes the wallet's key and everything synced for it; the settings stay.
 
 ## How it is built
@@ -181,6 +205,18 @@ expired is said, and the transfer is synced, built and proved again, twice at mo
 discards its result. The coins spent show "sent, not seen yet" until a sync sees them spent, and the transfer's record
 stays in Details, Transfers sent.
 
+**An unshielded transfer** (NIGHT or another unshielded token, offered while the Wallet screen's switch has the wallet
+read them; Send never turns it on) goes to an unshielded address, with no address book. It spends the outputs no
+transfer sent is spending, the smallest that holds the amount or else the largest first, each signed with the wallet's
+unshielded key. Three steps differ: **Chain against the node** compares the genesis alone, since no shielded path is
+involved; **Prove** makes one proof, the Dust spend's; **Check**, after it, is the ledger's check of the finished
+transaction (the Rust library's `checkWellFormed`, as the web wallet checks it), before the node is asked. A NIGHT
+transfer of several outputs that costs more to dismiss than the ledger allows is refused earlier, by the draft at
+Build, before any proof: under Preprod's parameters a transfer can spend one output with change, or two without. The
+outcome gives the draft's reason, which says what one transfer can send, and nothing is proved or submitted; the Check
+stays as the last guard. The outputs spent show "sent, not seen yet" until a read of the unshielded routes sees them
+spent, or finds them unspent past the transfer's limit.
+
 **The proving material** is 12 public files (29.9 MB): the Zswap spend and output circuits, the Dust spend circuit and
 their parameters. The review downloads them once from Config's source, each checked against the SHA-256 the ledger
 expects; they stay in Application Support, excluded from backups, and Logout leaves them. Before a proof the app checks
@@ -221,7 +257,8 @@ stand-ins and the table of UI tests: [docs/tests.md](docs/tests.md).
   affected.
 - **At the largest accessibility text sizes** the Restore screen's row of OK, Back and Paste is wider than the screen.
 - **Deleting the app leaves the wallet's key in the Keychain**: installed again, the app opens that wallet with no
-  words typed. Logout deletes the key.
+  words typed, and with the default settings, as the settings go with the app: it reads the unshielded tokens from that
+  first sync, even if the switch was off before. Logout deletes the key.
 
 ## Related repositories
 

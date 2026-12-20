@@ -36,7 +36,7 @@ final class WindowVectorTests: XCTestCase {
         for a in asked {
             let (latest, height) = (a["latest"]!.int!, a["height"]!.int!)
             let w = windowOf(first: start, latest: latest, heights: heights)
-            let state = try servedState(module: .shielded, genesis: manifest.genesis, prefix: "/mod-shielded",
+            let state = try servedState(module: .shielded, genesis: manifest.genesis, prefix: "/shielded",
                                         manifests: (w.oldest...w.latest).map { atHeight(manifest, $0, oldest: w.oldest) })
             XCTAssertEqual([state.oldest, state.latest], [w.oldest, latest])
             let outcome: String

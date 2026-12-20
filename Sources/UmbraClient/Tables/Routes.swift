@@ -4,15 +4,19 @@
 // the checks the server makes of a route's parameters. Ported from UmbraDB's `src/private-sync/tables/routes.ts` (the
 // routes' inputs; the handlers are the server's) and the paths of the web wallet's `src/net/http.ts`.
 //
-// - `GET /<module>/manifest`, `GET /<module>/<height>/manifest[?genesis=…]`: the latest manifest, one of the window.
-// - `GET /<module>/<height>/file/<name>`, by `Range`: a public file as it was published at a height of the window, read
+// A module's routes are served under its area (`SyncModule.area`): `/shielded/…` for `mod-shielded`, `/dust/…` for
+// `mod-dust`. The module's name is not part of a path.
+//
+// - `GET /<area>/manifest`, `GET /<area>/<height>/manifest[?genesis=…]`: the latest manifest, one of the window.
+// - `GET /<area>/<height>/file/<name>`, by `Range`: a public file as it was published at a height of the window, read
 //   by its tail (`bytes=<held>-`, no precondition) or by a closed range (`common/public-files.md`, "Every file at one
-//   height"). `GET /<module>/file/<name>` is the file at the latest height: a wallet asks it only for the server's
+//   height"). `GET /<area>/file/<name>` is the file at the latest height: a wallet asks it only for the server's
 //   height, from a range no file reaches.
-// - `POST /<module>/<height>/query/<name>?genesis=…[&counts=…]`: one call, full or short; the answer is the call's
+// - `POST /<area>/<height>/query/<name>?genesis=…[&counts=…]`: one call, full or short; the answer is the call's
 //   answers, `application/octet-stream`.
-// - `GET /<module>/<height>/masks/<name>/<table>/<block>?genesis=…`: one column block's masks at that height.
+// - `GET /<area>/<height>/masks/<name>/<table>/<block>?genesis=…`: one column block's masks at that height.
 // - Both the query and the masks route require `genesis`, the genesis the wallet's files are of.
+// - `GET /chain/parameters`: the ledger parameters, of the chain area.
 
 import Foundation
 
@@ -22,19 +26,19 @@ public let octetStream = "application/octet-stream"
 /// The most bytes a file route of a sync module answers at once (`FILE_READ_BYTES`).
 public let fileReadBytes = 8 * 1024 * 1024
 
-/// The routes of one sync module, as paths after the server's address (no leading slash).
+/// The routes of one sync module, as paths after the server's address (no leading slash), under the module's area.
 public enum ModuleRoutes {
     /// The latest manifest: never read by an update or a sync (their manifest is of the height their files are at).
-    public static func latestManifest(_ module: SyncModule) -> String { "\(module.rawValue)/manifest" }
+    public static func latestManifest(_ module: SyncModule) -> String { "\(module.area)/manifest" }
 
     /// The manifest of a height of the window; `genesis` when the wallet knows it.
     public static func manifest(_ module: SyncModule, height: Int, genesis: String? = nil) -> String {
-        "\(module.rawValue)/\(height)/manifest" + (genesis.map { "?genesis=\($0)" } ?? "")
+        "\(module.area)/\(height)/manifest" + (genesis.map { "?genesis=\($0)" } ?? "")
     }
 
     /// A public file, read by `Range`: as of `height` when given, else at the latest height.
     public static func file(_ module: SyncModule, name: String, height: Int? = nil) -> String {
-        height.map { "\(module.rawValue)/\($0)/file/\(name)" } ?? "\(module.rawValue)/file/\(name)"
+        height.map { "\(module.area)/\($0)/file/\(name)" } ?? "\(module.area)/file/\(name)"
     }
 
     /// A range no file reaches (2^50 bytes on): what the latest file route answers `416` to, with the server's height.
@@ -42,16 +46,16 @@ public enum ModuleRoutes {
 
     /// One column block's masks at a height.
     public static func masks(_ module: SyncModule, height: Int, name: String, table: Int, block: Int, genesis: String) -> String {
-        "\(module.rawValue)/\(maskRoute(height: height, name: name, table: table, block: block))?genesis=\(genesis)"
+        "\(module.area)/\(maskRoute(height: height, name: name, table: table, block: block))?genesis=\(genesis)"
     }
 
     /// A call to a name's tables at a height; a short call names its `counts` (`countsParameter`).
     public static func query(_ module: SyncModule, height: Int, name: String, genesis: String, counts: String? = nil) -> String {
-        "\(module.rawValue)/\(height)/query/\(name)?genesis=\(genesis)" + (counts.map { "&counts=\($0)" } ?? "")
+        "\(module.area)/\(height)/query/\(name)?genesis=\(genesis)" + (counts.map { "&counts=\($0)" } ?? "")
     }
 
-    /// The core's ledger parameters route (`common/parameters.md`).
-    public static let parameters = "core-ledger-parameters/v1/parameters"
+    /// The ledger parameters route, `GET /chain/parameters` (`common/parameters.md`).
+    public static let parameters = "chain/parameters"
 
     /// The `Range` header of bytes [start, end).
     public static func range(_ bytes: Range<Int>) -> String { "bytes=\(bytes.lowerBound)-\(bytes.upperBound - 1)" }

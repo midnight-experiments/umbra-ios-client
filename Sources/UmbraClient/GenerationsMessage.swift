@@ -5,7 +5,7 @@
 // hex in the form the file's document gives. Ported from UmbraDB's `src/private-sync/tables/module/topic.ts` (the
 // schema a wallet reads; following the topic is the wallet's).
 
-/// The topic each sync module declares, served as `<module>.generations`.
+/// The topic each sync module declares, served as `<area>.generations`.
 public let generationsTopic = "generations"
 
 /// The message of one generation.
@@ -24,8 +24,8 @@ public struct GenerationsMessage: Equatable, Sendable {
         entries.first { $0.name == name }?.bytes
     }
 
-    /// The topic a module serves its messages on: `mod-shielded.generations`, `mod-dust.generations`.
-    public static func topic(_ module: SyncModule) -> String { "\(module.rawValue).\(generationsTopic)" }
+    /// The topic a module's messages are served on, named by its area: `shielded.generations`, `dust.generations`.
+    public static func topic(_ module: SyncModule) -> String { "\(module.area).\(generationsTopic)" }
 
     /// Reads a message as the topic's schema gives it: an object of exactly `height` (an integer from 0) and `entries`
     /// (names of 1 to 64 lower-case letters, digits and hyphens, starting with a letter or digit, each lower-case hex of

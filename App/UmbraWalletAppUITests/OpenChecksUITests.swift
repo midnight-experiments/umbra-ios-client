@@ -63,10 +63,17 @@ extension UmbraWalletAppUITests {
         return digits.first.flatMap { Int($0) } ?? -1
     }
 
+    /// How many text frames the stand-in received so far on the topics' sockets whose text is exactly `text`.
+    func frames(_ text: String) -> Int {
+        let answer = control("count?frame=\(text.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? text)", method: "GET")
+        let digits = answer.split(whereSeparator: { !$0.isNumber })
+        return digits.first.flatMap { Int($0) } ?? -1
+    }
+
     /// A file's route, as of a height or the latest (the server's height): what an update with nothing found sends.
-    static let fileRoutes = "^/mod-(shielded|dust)/([0-9]+/)?file/"
+    static let fileRoutes = "^/(shielded|dust)/([0-9]+/)?file/"
     /// A manifest's route, of a height or the latest.
-    static let manifestRoutes = "^/mod-(shielded|dust)/([0-9]+/)?manifest"
+    static let manifestRoutes = "^/(shielded|dust)/([0-9]+/)?manifest"
 
     /// Appends a line to `CHECKS/<file>`, when `CHECKS` is set.
     func record(_ file: String, _ line: String) {
@@ -474,13 +481,16 @@ extension UmbraWalletAppUITests {
 
     /// Not following: back within a minute, nothing read; back after more than a minute, an incremental update: the
     /// server's height, every file's missing bytes as of it and the scan, and as the public phrase's scan finds nothing, no
-    /// manifest, mask or call (every request a file's), and no sync: Details' last update is of the return.
+    /// manifest, mask or call (every request a file's, or a read of the unshielded changes since the height held: the
+    /// unshielded part, read from the first sync, is kept current by no topic here), and no sync: Details' last update is
+    /// of the return.
     func testUpdateOnReturnAfterAMinute() throws {
         let app = launch(fixture: false)
         try configureStandIn(app, persist: true, follow: false)
         restore(app, Self.publicPhrase)
         let files = { self.received(match: Self.fileRoutes) }
-        let all = received("/"), filesBefore = files()
+        let unshieldedChanges = { self.received(match: "^/unshielded/changes\\?") }
+        let all = received("/"), filesBefore = files(), changesBefore = unshieldedChanges()
         control("mark", body: "home, back after 15 s")
         XCUIDevice.shared.press(.home)
         Thread.sleep(forTimeInterval: 15)
@@ -493,14 +503,17 @@ extension UmbraWalletAppUITests {
         app.activate()
         XCTAssertTrue(poll(60) { files() > filesBefore }, "the files' tails on the return")
         Thread.sleep(forTimeInterval: 5)
-        XCTAssertEqual(received("/") - all, files() - filesBefore, "nothing found: every request on the return a file's, no manifest, mask or call")
+        let changesRead = unshieldedChanges() - changesBefore
+        XCTAssertGreaterThan(changesRead, 0, "the unshielded changes read with the update")
+        XCTAssertEqual(received("/") - all, files() - filesBefore + changesRead,
+                       "nothing found: every request on the return a file's or the unshielded changes', no manifest, mask, call or outputs")
         tab(app, "Details")
         let header = syncHeader(app, full: false)
         XCTAssertEqual(header.label, "Last incremental sync", "no sync on the return")
         let check = app.sectionHeader("last-update")
         app.revealSection("last-update")
         XCTAssertTrue(check.label.contains("update, "), check.label)
-        record("return.txt", "after 70 s\t\(files() - filesBefore) file requests, \(received("/") - all) in all\t\(check.label)")
+        record("return.txt", "after 70 s\t\(files() - filesBefore) file requests, \(changesRead) unshielded changes, \(received("/") - all) in all\t\(check.label)")
     }
 
     /// The background entered while Incremental Sync waits for an answer the stand-in holds (the Dust manifest, 20 s),
@@ -518,7 +531,7 @@ extension UmbraWalletAppUITests {
 
         // Following: Incremental Sync, held in its Dust half (the follower starts no sync of its own).
         control("mark", body: "hold while following")
-        control("hold", body: #"{"match":"^/mod-dust/[0-9]+/manifest","ms":20000,"times":1}"#)
+        control("hold", body: #"{"match":"^/dust/[0-9]+/manifest","ms":20000,"times":1}"#)
         let held = { self.control("held", method: "GET").contains(#""waiting":1"#) }
         openStatus(app)
         app.buttons["sync-incremental"].tap()
@@ -542,7 +555,7 @@ extension UmbraWalletAppUITests {
         save(app, expect: "Saved and synced.")
         tab(app, "Wallet")
         control("mark", body: "hold, not following")
-        control("hold", body: #"{"match":"^/mod-dust/[0-9]+/manifest","ms":20000,"times":1}"#)
+        control("hold", body: #"{"match":"^/dust/[0-9]+/manifest","ms":20000,"times":1}"#)
         openStatus(app)
         app.buttons["sync-incremental"].tap()
         XCTAssertTrue(poll(60, held), "a request held")
@@ -578,7 +591,7 @@ extension UmbraWalletAppUITests {
         wait(for: [expectation(for: following, evaluatedWith: status)], timeout: 60)
         tab(app, "Details")
         control("mark", body: "Dust routes failing")
-        control("fail", body: #"{"prefix":"/mod-dust/"}"#)
+        control("fail", body: #"{"prefix":"/dust/"}"#)
         openStatus(app)
         app.buttons["sync-incremental"].tap()
         // The failure shows in the header of the last incremental sync.

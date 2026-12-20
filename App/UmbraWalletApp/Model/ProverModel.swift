@@ -196,11 +196,31 @@ final class ProverModel: ObservableObject {
 
     /// A transfer's unproved transaction, proved with the threads set, after the requests made before it. The prover
     /// clears it when the request ends; the result is the request's (`ended`), never written anywhere.
-    func proveTransfer(_ transfer: DraftedTransfer, label: String, proofs: Int) -> UUID {
+    func proveTransfer(_ transfer: UnprovedTransaction, label: String, proofs: Int) -> UUID {
         let r = prover.submit(transfer, label: label, threads: threads)
         proofCounts[r.id] = proofs
         show(r)
         return r.id
+    }
+
+    /// A dApp's request (spec 00099, Part 4), proved with the threads set after the requests made before it: the fee
+    /// intent of a dApp's transaction, proved without sealing (`proveUnsealed`, with the wallet's material), or one of the
+    /// dApp's circuits (`prove` given, which holds its material; `hash` gives no hash for a proof that is no transaction).
+    /// `proofs` counts toward the time a transfer's proofs are estimated at only for a fee intent.
+    func proveForDapp(_ unproved: UnprovedTransaction, label: String, prove own: Prover.ProveFunction? = nil, hash: Prover.HashFunction? = nil,
+                      neededMemory: UInt64? = nil, proofs: Int?) -> UUID {
+        let cache = cache
+        let proveUnsealedFee: Prover.ProveFunction = { unproven, threads in try proveUnsealed(unproven: unproven, material: cache.get(), threads: threads) }
+        let r = prover.submit(unproved, label: label, threads: threads, prove: own ?? proveUnsealedFee, hash: hash ?? { _ in "" },
+                              neededMemory: neededMemory)
+        if let proofs { proofCounts[r.id] = proofs }
+        show(r)
+        return r.id
+    }
+
+    /// The wallet's own proving material, read and checked (the files must be held).
+    func walletMaterial() throws -> ProvingMaterial {
+        try cache.get()
     }
 
     /// Waits until a request ends; nil for one this prover never made.

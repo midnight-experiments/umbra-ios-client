@@ -1,6 +1,7 @@
 // What the Config screen holds: the UmbraDB server's and the Midnight node's addresses, the network and the genesis
 // expected, the start date, the scan of the commitments file (Metal or the CPU), the padding of the PIR calls, whether
-// synced data is kept on the device, and the following of new heights. Nothing of it is secret; it is kept in the app's
+// synced data is kept on the device, and the following of new heights; and, set on the Wallet screen, whether the
+// wallet reads its unshielded tokens. Nothing of it is secret; it is kept in the app's
 // user defaults as one JSON value, as the web wallet keeps its configuration in the browser's local storage
 // (`src/ui/main.ts`, `loadConfig`).
 //
@@ -65,6 +66,10 @@ struct AppConfig: Codable, Equatable {
     var node: String
     /// Where the prover's proving material is downloaded from (Details, Prover).
     var materialSource: String = MaterialStore.defaultSource
+    /// Whether the wallet reads its unshielded outputs (`/unshielded/…`, the topic `unshielded.changes`): on from the
+    /// first sync, until the switch of the Wallet screen's Unshielded tokens section turns it off. Each read names the
+    /// wallet's unshielded address to the server. A configuration saved before the switch existed loads with it on.
+    var unshielded: Bool = true
 
     static var defaults: AppConfig {
         AppConfig(server: infoString("UmbraDefaultServer"), network: "preprod", genesis: preprodGenesis, startDate: "", padding: Padding.pow2.rawValue,
@@ -103,6 +108,7 @@ struct AppConfig: Codable, Equatable {
         o.sync.padding = Padding(rawValue: padding) ?? .pow2
         o.sync.maxCalls = 4
         o.readDelay = Swift.max(0, delay)
+        o.unshielded = unshielded
         let n = node.trimmingCharacters(in: .whitespaces)
         o.node = n.isEmpty ? nil : n
         return o

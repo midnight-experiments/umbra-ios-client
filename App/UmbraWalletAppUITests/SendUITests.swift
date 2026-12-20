@@ -457,7 +457,11 @@ extension UmbraWalletAppUITests {
         XCTAssertFalse(el(app, "send-sync-failed").exists, el(app, "send-sync-failed").label)
         XCTAssertEqual(received(match: manifestsByHeight) - manifests, 1, "the manifest of the sync's height, once")
         XCTAssertEqual(received("/shielded/manifest") - latest, 0, "no latest manifest")
-        XCTAssertTrue(app.staticTexts["This wallet holds no shielded token to send."].exists)
+        // No shielded token to offer. Unshielded tokens are read from the first sync, so the phrase's NIGHT, when it holds
+        // some, is offered: as the first choice, which a shielded token would come before.
+        let address = app.textFields["send-address"]
+        XCTAssertTrue(app.staticTexts["This wallet holds no shielded or unshielded token to send."].exists
+                      || address.placeholderValue == "mn_addr_preprod1…", "no shielded token offered: \(address.placeholderValue ?? "no form")")
         record("send.txt", "opening Send\ta sync: 1 manifest of its height, 0 latest")
         app.buttons["send-close"].tap()
 

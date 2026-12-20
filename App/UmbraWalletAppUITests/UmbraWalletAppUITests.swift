@@ -23,6 +23,8 @@ final class UmbraWalletAppUITests: XCTestCase {
     /// Its shielded address on Preprod, as `umbra-sync` derives it from the phrase.
     static let publicPhraseAddress =
         "mn_shield-addr_preprod1jsy2ala7ahrtndz7r0xxy8g6yulmvlmhmclkt0amrq2dsnutv5j08tnsd0egept2gpmfpdrgpqd87ksj8efr2qdknapet27d0cvsx2cmgn54w"
+    /// Its unshielded address on Preprod, as the package's tests have it.
+    static let publicPhraseUnshieldedAddress = "mn_addr_preprod19kxg8sxrsty37elmm6yd68tuy7prryjst2r48eapf2fdtd8z4gpq88xj6h"
     /// The same with its last word changed: every word is in the list, and the checksum fails.
     static let badChecksum = Array(repeating: "abandon", count: 24).joined(separator: " ")
     /// A first sync of a new wallet through the stand-in reads every file: give it time on a Debug build.

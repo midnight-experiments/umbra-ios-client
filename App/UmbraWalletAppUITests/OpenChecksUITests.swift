@@ -481,13 +481,16 @@ extension UmbraWalletAppUITests {
 
     /// Not following: back within a minute, nothing read; back after more than a minute, an incremental update: the
     /// server's height, every file's missing bytes as of it and the scan, and as the public phrase's scan finds nothing, no
-    /// manifest, mask or call (every request a file's), and no sync: Details' last update is of the return.
+    /// manifest, mask or call (every request a file's, or a read of the unshielded changes since the height held: the
+    /// unshielded part, read from the first sync, is kept current by no topic here), and no sync: Details' last update is
+    /// of the return.
     func testUpdateOnReturnAfterAMinute() throws {
         let app = launch(fixture: false)
         try configureStandIn(app, persist: true, follow: false)
         restore(app, Self.publicPhrase)
         let files = { self.received(match: Self.fileRoutes) }
-        let all = received("/"), filesBefore = files()
+        let unshieldedChanges = { self.received(match: "^/unshielded/changes\\?") }
+        let all = received("/"), filesBefore = files(), changesBefore = unshieldedChanges()
         control("mark", body: "home, back after 15 s")
         XCUIDevice.shared.press(.home)
         Thread.sleep(forTimeInterval: 15)
@@ -500,14 +503,17 @@ extension UmbraWalletAppUITests {
         app.activate()
         XCTAssertTrue(poll(60) { files() > filesBefore }, "the files' tails on the return")
         Thread.sleep(forTimeInterval: 5)
-        XCTAssertEqual(received("/") - all, files() - filesBefore, "nothing found: every request on the return a file's, no manifest, mask or call")
+        let changesRead = unshieldedChanges() - changesBefore
+        XCTAssertGreaterThan(changesRead, 0, "the unshielded changes read with the update")
+        XCTAssertEqual(received("/") - all, files() - filesBefore + changesRead,
+                       "nothing found: every request on the return a file's or the unshielded changes', no manifest, mask, call or outputs")
         tab(app, "Details")
         let header = syncHeader(app, full: false)
         XCTAssertEqual(header.label, "Last incremental sync", "no sync on the return")
         let check = app.sectionHeader("last-update")
         app.revealSection("last-update")
         XCTAssertTrue(check.label.contains("update, "), check.label)
-        record("return.txt", "after 70 s\t\(files() - filesBefore) file requests, \(received("/") - all) in all\t\(check.label)")
+        record("return.txt", "after 70 s\t\(files() - filesBefore) file requests, \(changesRead) unshielded changes, \(received("/") - all) in all\t\(check.label)")
     }
 
     /// The background entered while Incremental Sync waits for an answer the stand-in holds (the Dust manifest, 20 s),

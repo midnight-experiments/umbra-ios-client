@@ -235,8 +235,8 @@ final class AppModel: ObservableObject {
         #endif
         do {
             guard let secret = try KeyStore.load() else {
-                // No wallet to open: a choice to read unshielded tokens was that wallet's, and ends with it.
-                turnUnshieldedOff()
+                // No wallet to open: a choice to stop reading unshielded tokens was that wallet's, and ends with it.
+                turnUnshieldedBackOn()
                 return
             }
             await openWallet(secret, keep: false)
@@ -401,9 +401,6 @@ final class AppModel: ObservableObject {
     func logout() async {
         guard let walletId = state?.view.walletId else { return }
         session += 1
-        // The Wallet screen's choice to read unshielded tokens names this wallet's address: it ends with the wallet, so
-        // the next one opened asks nothing that names its address until its own switch is turned on.
-        turnUnshieldedOff()
         notice = ""
         var problems: [String] = []
         do {
@@ -411,13 +408,19 @@ final class AppModel: ObservableObject {
         } catch {
             problems.append(message(error))
         }
+        var keyDeleted = false
         do {
             try KeyStore.delete()
+            keyDeleted = true
         } catch {
             problems.append(message(error))
         }
         error = problems.joined(separator: " ")
         state = nil
+        // A choice to stop reading unshielded tokens was this wallet's: the next one opened reads them from its first
+        // sync, until its own switch turns that off. Set once this wallet is closed, so nothing of it reads them, and only
+        // once its key is gone: a key the Keychain kept opens this same wallet at the next launch, with its choice.
+        if keyDeleted { turnUnshieldedBackOn() }
         busy = ""
         phases = []
         progress = nil
@@ -501,9 +504,7 @@ final class AppModel: ObservableObject {
     /// moves to it with the keys it holds.
     func applyConfig() async {
         draft.delay = max(0, draft.delay)
-        // The choice to read unshielded tokens was made for the server the open wallet uses: a move to another server
-        // turns it off, so the new server is not sent the address until the switch is turned on again.
-        if let open = state?.view.server, !sameServer(draft.serverTrimmed, open) { draft.unshielded = false }
+        // The Wallet screen's switch is the user's: a move to another server keeps it as it is.
         config = draft
         config.save()
         notice = ""
@@ -550,22 +551,17 @@ final class AppModel: ObservableObject {
         await run("", c.follow ? .follow : .unfollow, in: mine)
     }
 
-    /// Whether two addresses name the same server, as the wallet takes them (with no "/" at the end).
-    private func sameServer(_ a: String, _ b: String) -> Bool {
-        func base(_ s: String) -> Substring { var t = Substring(s); while t.hasSuffix("/") { t.removeLast() }; return t }
-        return base(a) == base(b)
-    }
-
-    /// The switch off, saved: no request names the wallet's unshielded address until it is turned on again.
-    private func turnUnshieldedOff() {
-        guard config.unshielded || draft.unshielded else { return }
-        config.unshielded = false
-        draft.unshielded = false
+    /// The switch back on, saved, as it is for a new wallet: the next wallet opened reads its unshielded tokens from its
+    /// first sync.
+    private func turnUnshieldedBackOn() {
+        guard !config.unshielded || !draft.unshielded else { return }
+        config.unshielded = true
+        draft.unshielded = true
         config.save()
     }
 
-    /// Config's defaults. The Wallet screen's switch to read unshielded tokens is not one of Config's settings and stays as
-    /// it is, so it always says what the open wallet does; a move to another server at Save Changes turns it off.
+    /// Config's defaults. The Wallet screen's switch to read unshielded tokens is not one of Config's settings: it stays as
+    /// it is, here and at a move to another server at Save Changes, so it always says what the open wallet does.
     func restoreDefaults() {
         let unshielded = config.unshielded
         config = AppConfig.defaults

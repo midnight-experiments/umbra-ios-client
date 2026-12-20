@@ -1,9 +1,9 @@
 // Sending NIGHT and other unshielded tokens from the app (spec 00099, Part 3), as UI tests:
 //
 // - `testUnshieldedSendForm`, on the fixture wallet (made-up outputs, no request sent): with the Wallet screen's switch
-//   off, Send offers the shielded tokens only and says why; with it on, the unshielded tokens are offered as such, the
-//   form asks for an unshielded address with no address book, checks it, leaves out the output a transfer already sent
-//   spends, and reviews the outputs a transfer would spend, with one proof to make.
+//   turned off, Send offers the shielded tokens only and says why; with it on, the unshielded tokens are offered as
+//   such, the form asks for an unshielded address with no address book, checks it, leaves out the output a transfer
+//   already sent spends, and reviews the outputs a transfer would spend, with one proof to make.
 // - `testUnshieldedSendAccepted`, on the transfer fixture's made-up NIGHT outputs against the stand-in node (`SEND=1`):
 //   build, the chain against the node, one proof, the check before the node, the node's verdict and the submission; the
 //   output pending on the Wallet screen; the record in Details; a sync where the height arrives (the output spent, the
@@ -33,7 +33,7 @@ extension UmbraWalletAppUITests {
         option.tap()
     }
 
-    /// The Wallet screen's switch on, on the transfer fixture: its made-up NIGHT outputs show.
+    /// The Wallet screen's switch on (as from the first sync), on the transfer fixture: its made-up NIGHT outputs show.
     func readUnshieldedOnTheTransferFixture(_ app: XCUIApplication) {
         tab(app, "Wallet")
         setSwitch(app, "unshielded-switch", true)
@@ -79,9 +79,12 @@ extension UmbraWalletAppUITests {
     // MARK: - the tests
 
     func testUnshieldedSendForm() throws {
-        // The switch off: the shielded tokens alone, and why.
+        // The switch turned off: the shielded tokens alone, and why.
         let off = launch(fixture: true)
         XCTAssertTrue(el(off, "token-twUSDC").waitForExistence(timeout: 20))
+        setSwitch(off, "unshielded-switch", false)
+        XCTAssertTrue(el(off, "unshielded-off").waitForExistence(timeout: 30), "turned off")
+        waitForSynced(off)
         off.openSend()
         // Under Review, at the form's foot.
         XCTAssertTrue(off.buttons["send-review"].waitForExistence(timeout: 5))

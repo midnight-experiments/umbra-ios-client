@@ -5,9 +5,9 @@
 // following with a sync every N heights, in how many blocks the fetch is due), a new wallet's 24 words (shown once),
 // the Dust total with its chains on a tap (or, for a wallet opened from a Zswap seed, that it has no Dust key), a
 // problem or a notice, one row a shielded token with its coins on a tap, a coin's details on a tap, and "Read where
-// coins were spent"; then the unshielded tokens (`UnshieldedSection`): a switch, off until it is turned on, since a
-// read names the wallet's unshielded address to the server, and with it on one row a token type with its outputs on a
-// tap. A part the server does not serve says so in its place, and the others show. A wallet with nothing synced yet shows its first sync instead of balances of nothing: "Syncing", a
+// coins were spent"; then the unshielded tokens (`UnshieldedSection`): a switch, on from the first sync until it is
+// turned off (a read names the wallet's unshielded address to the server), and with it on one row a token type with
+// its outputs on a tap. A part the server does not serve says so in its place, and the others show. A wallet with nothing synced yet shows its first sync instead of balances of nothing: "Syncing", a
 // bar of the sync's phases done and the phase under way, then the balances; or, when that sync failed, its reason and
 // Try again.
 
@@ -61,9 +61,14 @@ struct WalletScreen: View {
         } else {
             NoDustSection().listRowBackground(row)
         }
-        if !model.error.isEmpty || !model.notice.isEmpty {
+        // A first sync whose shielded half failed while the unshielded read passed shows the unshielded rows, not the
+        // first sync's failure: its reason stays here, beside them, until a sync passes, though the following started
+        // after the sync clears the error.
+        let problem = !model.error.isEmpty ? model.error
+            : (v.shieldedHeight == nil && v.served.shielded != false ? model.syncFailure ?? "" : "")
+        if !problem.isEmpty || !model.notice.isEmpty {
             Section {
-                if !model.error.isEmpty { Message(text: model.error, onBlue: true) }
+                if !problem.isEmpty { Message(text: problem, onBlue: true) }
                 if !model.notice.isEmpty { Message(text: model.notice, bad: false, onBlue: true) }
             }
             .listRowBackground(row)
@@ -657,8 +662,8 @@ struct TokensSection: View {
 }
 
 /// The unshielded tokens (the web wallet's `unshieldedCard`), behind a switch the web wallet does not have: a read of
-/// them names the wallet's unshielded address to the server, so nothing is read until the switch is turned on, and the
-/// section says what the server learns. With it on: one row a token type with its balance (the sum of the outputs with
+/// them names the wallet's unshielded address to the server. They are read from the first sync until the switch turns
+/// that off, and the section says what the server learns. With it on: one row a token type with its balance (the sum of the outputs with
 /// no spent height) and its outputs on a tap, an output's other figures on a tap; in place of the rows, that the server
 /// does not serve them or that the last read failed. A wallet opened from a Zswap seed has no unshielded key, and no
 /// switch.

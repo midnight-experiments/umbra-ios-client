@@ -1,17 +1,18 @@
 // The unshielded tokens on the screens (spec 00099, part 2), as UI tests on the simulator.
 //
-// On the fixture wallet (made-up outputs, no request sent): the Wallet screen's switch, off at first with what the server
-// would learn, and with it on a row a token type, its outputs (unspent, sent and not seen yet, spent) and an output's
-// figures; what Details and Receive say in each state; a server that does not serve the unshielded module, a read that
-// failed, and a server that serves the unshielded module alone.
+// On the fixture wallet (made-up outputs, no request sent): the Wallet screen's switch, on from the first sync, with a
+// row a token type, its outputs (unspent, sent and not seen yet, spent) and an output's figures, and turned off with what
+// the server would learn; what Details and Receive say in each state; the switch kept as set over Restore Default
+// Settings and a move to another server, and on again for the next wallet after Logout; a server that does not serve
+// the unshielded module, a read that failed, and a server that serves the unshielded module alone.
 //
-// Through the stand-in server, with the wallet of the public BIP-39 test phrase: nothing under `/unshielded/` is asked
-// and no subscription names the topic while the switch is off; turned on, the wallet asks `/unshielded/outputs` and
-// `/unshielded/changes` with its address as Bech32m text and subscribes to `unshielded.changes` on the socket it holds;
-// a return from the background sends the subscription again and reads the changes; a made-up frame of that topic that
-// cannot be read makes it read the changes again; a failed read shows its reason and
-// leaves the shielded tokens and the Dust as they were; and a server without the module shows as not served. The names
-// on the wire are written out here, not built from the app's own.
+// Through the stand-in server, with the wallet of the public BIP-39 test phrase: from the first sync the wallet asks
+// `/unshielded/outputs` and `/unshielded/changes` with its address as Bech32m text and subscribes to
+// `unshielded.changes` on the socket it holds; a return from the background sends the subscription again and reads the
+// changes; a made-up frame of that topic that cannot be read makes it read the changes again; a failed read shows its
+// reason and leaves the shielded tokens and the Dust as they were; a server without the module shows as not served;
+// and with the switch turned off, nothing under `/unshielded/` is asked and no subscription names the topic, at a sync
+// or at a return from the background. The names on the wire are written out here, not built from the app's own.
 
 import XCTest
 
@@ -51,26 +52,18 @@ extension UmbraWalletAppUITests {
         return header.label
     }
 
-    /// The switch is off at first and says what turning it on tells the server; turned on, the section shows one row a
-    /// token type and its outputs, Details and Receive follow, and turned off again nothing of them shows.
+    /// The switch is on from the first sync: the section shows one row a token type and its outputs, and Details and
+    /// Receive follow; turned off, the section says what turning it on tells the server and nothing of them shows; turned
+    /// on again, the rows return.
     func testUnshieldedSwitchAndRows() {
         let app = launch(fixture: true)
         XCTAssertTrue(el(app, "token-twUSDC").waitForExistence(timeout: 20))
         let toggle = app.switches["unshielded-switch"]
         bring(app, toggle)
-        XCTAssertEqual(toggle.value as? String, "0", "off until it is turned on")
-        let off = el(app, "unshielded-off")
-        XCTAssertTrue(off.exists)
-        XCTAssertTrue(off.label.contains("each read names this wallet's unshielded address to the server"), off.label)
-        XCTAssertTrue(off.label.contains("Nothing of the shielded tokens or the Dust is in those requests."), off.label)
-        XCTAssertFalse(el(app, "unshielded-token-NIGHT").exists)
-        XCTAssertTrue(receiveUnshieldedText(app).contains("This wallet does not read them"))
-        XCTAssertTrue(unshieldedHeader(app).contains("Not read: off on the Wallet screen"))
-
-        tab(app, "Wallet")
-        setSwitch(app, "unshielded-switch", true)
+        XCTAssertEqual(toggle.value as? String, "1", "on from the first sync")
+        XCTAssertFalse(el(app, "unshielded-off").exists)
         let night = el(app, "unshielded-token-NIGHT")
-        XCTAssertTrue(night.waitForExistence(timeout: 30), "the NIGHT row after the switch's sync")
+        XCTAssertTrue(night.waitForExistence(timeout: 30), "the NIGHT row of the first sync")
         bring(app, night)
         XCTAssertTrue(night.label.contains("2 outputs, 1 spent, 1 sent and not seen yet"), night.label)
         XCTAssertTrue(night.label.contains("5,000"), night.label)
@@ -112,10 +105,21 @@ extension UmbraWalletAppUITests {
         XCTAssertTrue(el(app, "unshielded-last-read").label.contains("every output, then the changes since, 4 rows in 2 pages"))
         XCTAssertEqual(el(app, "unshielded-topic").label, "not subscribed")
 
+        // Off: what turning it on tells the server, and nothing of the outputs.
         tab(app, "Wallet")
         setSwitch(app, "unshielded-switch", false)
-        XCTAssertTrue(el(app, "unshielded-off").waitForExistence(timeout: 30))
+        let off = el(app, "unshielded-off")
+        XCTAssertTrue(off.waitForExistence(timeout: 30))
+        XCTAssertTrue(off.label.contains("each read names this wallet's unshielded address to the server"), off.label)
+        XCTAssertTrue(off.label.contains("Nothing of the shielded tokens or the Dust is in those requests."), off.label)
         XCTAssertFalse(el(app, "unshielded-token-NIGHT").exists)
+        XCTAssertTrue(receiveUnshieldedText(app).contains("This wallet does not read them"))
+        XCTAssertTrue(unshieldedHeader(app).contains("Not read: off on the Wallet screen"))
+
+        // On again: the rows return.
+        tab(app, "Wallet")
+        setSwitch(app, "unshielded-switch", true)
+        XCTAssertTrue(el(app, "unshielded-token-NIGHT").waitForExistence(timeout: 30), "the NIGHT row after the switch's sync")
     }
 
     /// Each part alone: a server that does not serve the unshielded module leaves the shielded tokens and the Dust as
@@ -158,13 +162,41 @@ extension UmbraWalletAppUITests {
         XCTAssertTrue(alone.buttons["sync-status"].label.hasPrefix("Height 3,652,797"), alone.buttons["sync-status"].label)
     }
 
-    /// The switch belongs to the open wallet and its server: Restore Default Settings leaves it as it is; a move to
-    /// another server at Save Changes and Sync turns it off; after Logout, the next wallet opened finds it off.
-    func testUnshieldedSwitchEndsWithTheWalletOrItsServer() {
+    /// The switch stays as the user sets it: on from the first sync, a move to another server at Save Changes and Sync
+    /// leaves it on; turned off, Restore Default Settings and another move leave it off; Details says what the wallet
+    /// opened again at each move reads; after Logout, the next wallet opened finds it on and reads them from its first
+    /// sync.
+    func testUnshieldedSwitchStaysAsSetUntilLogout() {
         let app = launch(fixture: true)
         XCTAssertTrue(el(app, "token-twUSDC").waitForExistence(timeout: 20))
-        setSwitch(app, "unshielded-switch", true)
-        XCTAssertTrue(el(app, "unshielded-token-NIGHT").waitForExistence(timeout: 30), "the NIGHT row after the switch's sync")
+        let toggle = app.switches["unshielded-switch"]
+        bring(app, toggle)
+        XCTAssertTrue(el(app, "unshielded-token-NIGHT").waitForExistence(timeout: 30), "the NIGHT row of the first sync")
+        let field = app.textFields["address-server"]
+        let move = { (server: String) in
+            self.tab(app, "Config")
+            self.bring(app, field)
+            // In the middle of the screen: at its top the field can be under the navigation bar, where a tap does not
+            // reach it.
+            self.centre(app, field)
+            field.clearText()
+            field.tap()
+            field.typeText(server + "\n")
+            self.save(app, expect: "Saved and synced.")
+        }
+
+        // On: a move to another server keeps it on, and the wallet opened there reads them.
+        move("http://127.0.0.1:1")
+        tab(app, "Wallet")
+        bring(app, toggle)
+        XCTAssertEqual(toggle.value as? String, "1", "another server: the switch still on")
+        XCTAssertTrue(el(app, "unshielded-token-NIGHT").waitForExistence(timeout: 30), "the NIGHT row read at the other server")
+        let read = unshieldedHeader(app)
+        XCTAssertTrue(read.contains("outputs at height"), "Details: the wallet opened again reads them: \(read)")
+
+        tab(app, "Wallet")
+        setSwitch(app, "unshielded-switch", false)
+        XCTAssertTrue(el(app, "unshielded-off").waitForExistence(timeout: 30), "turned off")
 
         tab(app, "Config")
         let defaults = app.buttons["defaults"]
@@ -172,40 +204,31 @@ extension UmbraWalletAppUITests {
         defaults.tap()
         XCTAssertTrue(app.staticTexts["config-notice"].waitForExistence(timeout: 5))
         tab(app, "Wallet")
-        let toggle = app.switches["unshielded-switch"]
         bring(app, toggle)
-        XCTAssertEqual(toggle.value as? String, "1", "Restore Default Settings leaves the switch on")
+        XCTAssertEqual(toggle.value as? String, "0", "Restore Default Settings leaves the switch off")
 
-        tab(app, "Config")
-        let field = app.textFields["address-server"]
-        bring(app, field)
-        // In the middle of the screen: at its top the field can be under the navigation bar, where a tap does not reach it.
-        centre(app, field)
-        field.clearText()
-        field.tap()
-        field.typeText("http://127.0.0.1:1\n")
-        save(app, expect: "Saved and synced.")
+        // Off: another move keeps it off, and the wallet opened there does not read them.
+        move("http://127.0.0.1:2")
         tab(app, "Wallet")
         bring(app, toggle)
-        XCTAssertEqual(toggle.value as? String, "0", "another server: the switch off")
+        XCTAssertEqual(toggle.value as? String, "0", "another server: the switch still off")
         XCTAssertTrue(el(app, "unshielded-off").exists)
         XCTAssertFalse(el(app, "unshielded-token-NIGHT").exists)
+        XCTAssertTrue(unshieldedHeader(app).contains("Not read: off on the Wallet screen"), "Details: the wallet opened again does not read them")
 
-        setSwitch(app, "unshielded-switch", true)
-        XCTAssertTrue(el(app, "unshielded-token-NIGHT").waitForExistence(timeout: 30), "on again, at the new server")
         logout(app)
         restore(app, Self.publicPhrase)
         bring(app, toggle)
-        XCTAssertEqual(toggle.value as? String, "0", "the next wallet opened finds the switch off")
-        XCTAssertTrue(el(app, "unshielded-off").exists)
-        XCTAssertFalse(el(app, "unshielded-token-NIGHT").exists)
+        XCTAssertEqual(toggle.value as? String, "1", "the next wallet opened finds the switch on")
+        XCTAssertFalse(el(app, "unshielded-off").exists)
+        XCTAssertTrue(el(app, "unshielded-token-NIGHT").waitForExistence(timeout: 30), "the next wallet's first sync reads them")
     }
 
-    /// The wallet of the public phrase through the stand-in: nothing of the unshielded part is asked while the switch is
-    /// off; turned on, the routes and the topic are asked by their names with the wallet's address; a return from the
-    /// background subscribes again and reads the changes; a frame of the topic that cannot be read is answered by a read
-    /// of the changes; a failed read and a server without the module each show
-    /// in the section, with the rest of the wallet as it was.
+    /// The wallet of the public phrase through the stand-in, the switch on from the first sync: the routes and the topic
+    /// are asked by their names with the wallet's address; a return from the background subscribes again and reads the
+    /// changes; a frame of the topic that cannot be read is answered by a read of the changes; a failed read and a server
+    /// without the module each show in the section, with the rest of the wallet as it was. Turned off, nothing of the
+    /// unshielded part is asked: neither a sync nor a return from the background names the address.
     func testUnshieldedThroughTheStandIn() throws {
         let app = launch(fixture: false)
         try useStandIn(app)
@@ -213,32 +236,31 @@ extension UmbraWalletAppUITests {
             control("clear")
             control("made-up", body: #"{"on":true}"#)
         }
-        let before = received("/unshielded/")
+        // The phrase's unshielded address, and what the stand-in received of it before (other tests open this wallet too).
+        let address = Self.publicPhraseUnshieldedAddress
+        let subscription = #"{"type":"subscribe","topics":{"unshielded.changes":{"address":[""# + address + #""]}}}"#
+        let outputs = "^/unshielded/outputs\\?address=\(address)(&cursor=[^&]+)?$"
+        let changes = "^/unshielded/changes\\?address=\(address)&since=[0-9]+(&cursor=[^&]+)?$"
+        let outputsBefore = received(match: outputs), changesBefore = received(match: changes), subscribedBefore = frames(subscription)
         restore(app, Self.publicPhrase)
         app.openReceive()
         XCTAssertTrue(app.staticTexts["address-unshielded"].waitForExistence(timeout: 5))
         // The address as the screen breaks it, without the breaks.
-        let address = app.staticTexts["address-unshielded"].label.replacingOccurrences(of: "\u{200B}", with: "")
+        XCTAssertEqual(app.staticTexts["address-unshielded"].label.replacingOccurrences(of: "\u{200B}", with: ""), address)
         app.buttons["Done"].tap()
-        XCTAssertTrue(address.hasPrefix("mn_addr_preprod1"), address)
-        let subscription = #"{"type":"subscribe","topics":{"unshielded.changes":{"address":[""# + address + #""]}}}"#
-        // Off: the first sync and the following asked nothing that names the address.
-        XCTAssertEqual(received("/unshielded/"), before, "no request under /unshielded/ while the switch is off")
-        XCTAssertEqual(frames(subscription), 0, "no subscription to unshielded.changes while the switch is off")
-        bring(app, el(app, "unshielded-off"))
-        XCTAssertTrue(el(app, "unshielded-off").exists, "the section says it is off")
 
-        // On: one sync reads every output, then the changes since; the socket opened after it carries the subscription.
-        setSwitch(app, "unshielded-switch", true)
+        // On from the first sync: it read every output, then the changes since; the socket opened after it carries the
+        // subscription.
+        waitForSynced(app)
+        let toggle = app.switches["unshielded-switch"]
+        bring(app, toggle)
+        XCTAssertEqual(toggle.value as? String, "1", "on from the first sync")
         let read = app.descendants(matching: .any).matching(NSPredicate(format: "identifier == 'no-outputs' OR identifier BEGINSWITH 'unshielded-token-'")).firstMatch
         XCTAssertTrue(read.waitForExistence(timeout: Self.syncTimeout), "the unshielded rows, or that there is none")
-        waitForSynced(app)
-        let outputs = "^/unshielded/outputs\\?address=\(address)(&cursor=[^&]+)?$"
-        let changes = "^/unshielded/changes\\?address=\(address)&since=[0-9]+(&cursor=[^&]+)?$"
-        XCTAssertGreaterThanOrEqual(received(match: outputs), 1, "GET /unshielded/outputs?address=<Bech32m text>")
-        XCTAssertGreaterThanOrEqual(received(match: changes), 1, "GET /unshielded/changes?address=<Bech32m text>&since=<height>")
+        XCTAssertGreaterThanOrEqual(received(match: outputs) - outputsBefore, 1, "GET /unshielded/outputs?address=<Bech32m text>")
+        XCTAssertGreaterThanOrEqual(received(match: changes) - changesBefore, 1, "GET /unshielded/changes?address=<Bech32m text>&since=<height>")
         XCTAssertEqual(received("/mod-unshielded"), 0, "nothing under the module's name")
-        XCTAssertTrue(poll(60) { frames(subscription) >= 1 }, "the subscription to unshielded.changes, on the socket the wallet holds")
+        XCTAssertTrue(poll(60) { frames(subscription) > subscribedBefore }, "the subscription to unshielded.changes, on the socket the wallet holds")
         XCTAssertFalse(app.staticTexts["unshielded-problem"].exists)
         XCTAssertTrue(unshieldedHeader(app).contains("at height 3,"), "Details names the height read")
         app.openSection("unshielded")
@@ -292,6 +314,31 @@ extension UmbraWalletAppUITests {
         XCTAssertFalse(app.staticTexts["problem"].exists, "not an error")
         XCTAssertTrue(app.buttons["sync-status"].label.hasPrefix("Height 3,"), app.buttons["sync-status"].label)
         control("clear")
+
+        // Off: once the switch's change is applied, nothing names the address, at a sync or at a return from the
+        // background.
+        tab(app, "Wallet")
+        setSwitch(app, "unshielded-switch", false)
+        let off = el(app, "unshielded-off")
+        XCTAssertTrue(poll(Self.syncTimeout) { bring(app, off); return off.exists }, "the section says it is off")
+        waitForSynced(app)
+        Thread.sleep(forTimeInterval: 3)
+        let unshieldedAtOff = received("/unshielded/"), subscribedAtOff = frames(subscription)
+        control("mark", body: "the switch off: a sync and a return from the background, nothing under /unshielded/")
+        openStatus(app)
+        app.buttons["sync-incremental"].tap()
+        waitForSynced(app)
+        // The socket opened again at the return carries the wallet's other topics, with no unshielded subscription.
+        let others = #"{"type":"subscribe","topics":["shielded.generations","dust.generations"]}"#
+        let othersBefore = frames(others)
+        XCUIDevice.shared.press(.home)
+        Thread.sleep(forTimeInterval: 4)
+        app.activate()
+        XCTAssertTrue(poll(60) { frames(others) > othersBefore }, "the socket opened again at the return")
+        Thread.sleep(forTimeInterval: 10)
+        waitForSynced(app)
+        XCTAssertEqual(received("/unshielded/"), unshieldedAtOff, "no request under /unshielded/ while the switch is off")
+        XCTAssertEqual(frames(subscription), subscribedAtOff, "no subscription to unshielded.changes while the switch is off")
         logout(app)
     }
 }

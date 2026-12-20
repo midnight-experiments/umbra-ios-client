@@ -135,7 +135,8 @@ extension UmbraWalletAppUITests {
         // The outcome shows at the top of the sheet, under the amount; the sheet scrolls back to it.
         let outcome = el(app, "transfer-outcome")
         XCTAssertTrue(outcome.waitForExistence(timeout: timeout), "the outcome")
-        let steps = ["sync", "build", "root", "prove", "verdict", "submit"].map { el(app, "transfer-step-\($0)") }.filter(\.exists).map(\.label)
+        let steps = ["sync", "build", "root", "chain", "prove", "check", "verdict", "submit"].map { el(app, "transfer-step-\($0)") }.filter(\.exists)
+            .map(\.label)
         record("send.txt", "\(prefix)outcome\t\(outcome.label)")
         for s in steps { record("send.txt", "\(prefix)step\t\(s)") }
         // The hash the app showed, for a verifier outside it to compare with the transaction the stand-in received.

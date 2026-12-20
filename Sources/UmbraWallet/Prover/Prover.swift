@@ -4,8 +4,9 @@
 // web wallet posts the unproved transaction to `/prove`, the app proves it on the device.
 //
 // - **A request** has an identifier and a state: waiting, proving, then done, failed or cancelled. It takes an unproved
-//   transaction (a transfer's `DraftedTransfer`, or one of the synthetic test transactions) and gives the proved, bound
-//   transaction and its hash (`transactionHash`, what the web wallet marks a transfer's spent coins with), or an error.
+//   transaction (a transfer's `DraftedTransfer` or `DraftedUnshieldedTransfer`, or one of the synthetic test
+//   transactions) and gives the proved, bound transaction and its hash (`transactionHash`, what the web wallet marks a
+//   transfer's spent coins with), or an error.
 //   It records the time the proofs took, the threads, the process's peak memory during the proofs, and the room iOS
 //   reported for the app before they started.
 // - **One request at a time**, in the order they were made, off the main thread: the prover's thread pools are one for
@@ -38,6 +39,7 @@ public protocol UnprovedTransaction: AnyObject {
 }
 
 extension DraftedTransfer: UnprovedTransaction {}
+extension DraftedUnshieldedTransfer: UnprovedTransaction {}
 
 /// Where a request stands.
 public enum ProvingState: String, Sendable {

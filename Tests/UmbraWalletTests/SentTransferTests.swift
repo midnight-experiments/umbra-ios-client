@@ -17,12 +17,12 @@ import UmbraClient
 import XCTest
 
 final class SentTransferTests: XCTestCase {
-    private static let fixture: JSONValue = {
+    static let fixture: JSONValue = {
         let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("Fixtures/transfer-web-wallet.json")
         return try! JSON.value(String(decoding: try! Data(contentsOf: url), as: UTF8.self))
     }()
 
-    private static func hex(_ value: JSONValue?) throws -> [UInt8] {
+    static func hex(_ value: JSONValue?) throws -> [UInt8] {
         guard let text = value?.string else { throw WalletError("not hex: \(String(describing: value))") }
         return try Bytes.fromHex(text)
     }
@@ -33,11 +33,12 @@ final class SentTransferTests: XCTestCase {
     }
 
     /// A wallet of the synthetic chain's made-up mnemonic, over `storage`, holding that chain's last sync as a sync would
-    /// leave it, written to `storage`.
-    private static func seeded(_ storage: Storage) throws -> Wallet {
+    /// leave it, written to `storage`. With `unshielded`, it reads its unshielded tokens (none read yet).
+    static func seeded(_ storage: Storage, unshielded: Bool = false) throws -> Wallet {
         let f = fixture
         var options = WalletOptions()
         options.network = f["network"]!.string!
+        options.unshielded = unshielded
         let wallet = try Wallet.open(server: "http://127.0.0.1:1", secret: f["secret"]!.string!, options: options, storage: storage)
         let s = f["sync"]!["shielded"]!, m = s["manifest"]!
         // What a manifest's writer asks of each name beside what the chain gives: its file's entry size and an etag.
@@ -86,9 +87,10 @@ final class SentTransferTests: XCTestCase {
     }
 
     /// The same store opened again, as at a new launch.
-    private static func reopened(_ storage: Storage, like wallet: Wallet) throws -> Wallet {
+    static func reopened(_ storage: Storage, like wallet: Wallet) throws -> Wallet {
         var options = WalletOptions()
         options.network = wallet.network
+        options.unshielded = wallet.unshielded != nil
         return try Wallet.withKeys(server: wallet.server, keys: wallet.keys, options: options, storage: storage)
     }
 

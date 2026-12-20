@@ -303,7 +303,11 @@ final class FixtureWallet: OpenWallet {
         throw WalletError("this fixture wallet's coins are made up, with no paths to a root: it cannot build a transfer")
     }
 
-    func markSent(_ hash: String?, positions: [Int], chain: Int?) throws {}
+    func draftUnshielded(_ request: TransferRequest, now: UInt64) throws -> DraftedUnshieldedTransfer {
+        throw WalletError("this fixture wallet's outputs and Dust are made up: it cannot build a transfer")
+    }
+
+    func markSent(_ hash: String?, positions: [Int], outputs: [String], chain: Int?) throws {}
 
     func record(_ transfer: SentTransfer) throws {}
 }

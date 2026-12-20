@@ -196,7 +196,7 @@ final class ProverModel: ObservableObject {
 
     /// A transfer's unproved transaction, proved with the threads set, after the requests made before it. The prover
     /// clears it when the request ends; the result is the request's (`ended`), never written anywhere.
-    func proveTransfer(_ transfer: DraftedTransfer, label: String, proofs: Int) -> UUID {
+    func proveTransfer(_ transfer: UnprovedTransaction, label: String, proofs: Int) -> UUID {
         let r = prover.submit(transfer, label: label, threads: threads)
         proofCounts[r.id] = proofs
         show(r)

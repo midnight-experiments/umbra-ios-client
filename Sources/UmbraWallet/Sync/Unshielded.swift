@@ -96,7 +96,8 @@ public enum UnshieldedFrameOutcome: Sendable {
 }
 
 public final class UnshieldedWallet {
-    public internal(set) var state: UnshieldedStored
+    /// Settable, as the shielded and Dust halves' states are, for the app's transfer fixture in its UI tests.
+    public var state: UnshieldedStored
     /// Whether the server serves the module: nil until a read was answered or refused `404`. Not stored.
     public internal(set) var served: Bool?
     /// Why the last read failed; nil when it passed, and when the server does not serve the module.

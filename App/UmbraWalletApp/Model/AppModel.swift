@@ -70,6 +70,7 @@ struct UrlTest: Equatable {
 /// The Send sheet: the form, then the review of its figures.
 struct SendState {
     var reviewing = false
+    /// The token chosen (`sendChoices`): a shielded token's type, or `u:` and an unshielded token's.
     var type = ""
     var address = ""
     var amount = ""
@@ -626,8 +627,8 @@ final class AppModel: ObservableObject {
         }
     }
 
-    /// Review: checks the form, and shows the coins the transfer would spend and the change. While a request runs (the
-    /// sync opening Send started, or another) it waits for it, so the coins it shows are that request's.
+    /// Review: checks the form, and shows the coins or outputs the transfer would spend and the change. While a request
+    /// runs (the sync opening Send started, or another) it waits for it, so the coins it shows are that request's.
     func reviewSend() {
         guard sendSyncing || !busy.isEmpty else {
             reviewNow()
@@ -664,7 +665,7 @@ final class AppModel: ObservableObject {
     /// Max: every unit of the token the wallet can send now.
     func sendMax() {
         guard let view = state?.view else { return }
-        send.amount = exactUnits(sumValues(spendableCoins(view, type: send.type)), tokenOf(send.type).decimals)
+        send.amount = exactUnits(availableOf(view, choice: send.type), choiceToken(send.type).decimals)
     }
 
     // MARK: - what the screens read

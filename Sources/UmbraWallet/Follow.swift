@@ -558,7 +558,13 @@ public final class Follow {
         case .applied:
             // Rows that changed are saved now; a height with no change of this address is saved with the files.
             if changed > 0 {
-                do { try wallet.unshieldedChanged() } catch { saveSoon() }
+                do {
+                    try wallet.unshieldedChanged()
+                    // A transfer sent whose outputs now show spent frees its marks (the web wallet's `unshieldedChanged`).
+                    try wallet.settleSent(scope: .unshielded)
+                } catch {
+                    saveSoon()
+                }
             } else {
                 saveSoon()
             }

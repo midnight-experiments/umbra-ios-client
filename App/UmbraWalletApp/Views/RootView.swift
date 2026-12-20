@@ -13,6 +13,7 @@ import UmbraWallet
 
 struct RootView: View {
     @EnvironmentObject var model: AppModel
+    @EnvironmentObject var connector: ConnectorModel
     @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
@@ -44,6 +45,14 @@ struct RootView: View {
             case .syncs: SyncsSheet()
             }
         }
+        // A dApp from Config → dApps (spec 00099, Part 4): its session ends at Close, at a logout, with another wallet,
+        // and at a change of network or server.
+        .fullScreenCover(item: $connector.session) { session in
+            DappModal(session: session) { connector.close() }
+        }
+        .onChange(of: model.state?.view.walletId) { _ in connector.walletChanged() }
+        .onChange(of: model.config.network) { _ in connector.walletChanged() }
+        .onChange(of: model.config.server) { _ in connector.walletChanged() }
         .overlay {
             if scenePhase != .active { PrivacyCover() }
         }

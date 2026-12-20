@@ -170,6 +170,8 @@ public final class Prover: @unchecked Sendable {
     private let lock = NSLock()
     private var requests: [UUID: ProvingRequest] = [:]
     private var transactions: [UUID: UnprovedTransaction] = [:]
+    /// A request's own prove and hash functions and memory, when it has them (a dApp's fee intent or circuit).
+    private var own: [UUID: (prove: ProveFunction, hash: HashFunction, needed: UInt64)] = [:]
     private var waiters: [UUID: [CheckedContinuation<ProvingRequest?, Never>]] = [:]
 
     /// A prover over `prove` (the Rust library's, with the material) and `hash` (the Rust library's
@@ -186,12 +188,18 @@ public final class Prover: @unchecked Sendable {
 
     /// A request to prove `transaction` with `threads` threads (1 to `maxThreads`), proved after those made before it.
     /// The prover clears the transaction when the request ends.
+    /// `prove`, `hash` and `neededMemory`, when given, stand for the prover's own for this request alone: a dApp's fee
+    /// intent is proved without being sealed, a dApp's circuit gives a proof and no transaction (spec 00099, Part 4).
     @discardableResult
-    public func submit(_ transaction: UnprovedTransaction, label: String, threads: Int = Prover.defaultThreads) -> ProvingRequest {
+    public func submit(_ transaction: UnprovedTransaction, label: String, threads: Int = Prover.defaultThreads,
+                       prove ownProve: ProveFunction? = nil, hash ownHash: HashFunction? = nil, neededMemory: UInt64? = nil) -> ProvingRequest {
         let request = ProvingRequest(id: UUID(), label: label, threads: max(1, min(threads, Prover.maxThreads)))
         lock.withLock {
             requests[request.id] = request
             transactions[request.id] = transaction
+            if ownProve != nil || ownHash != nil || neededMemory != nil {
+                own[request.id] = (ownProve ?? prove, ownHash ?? hash, neededMemory ?? needed)
+            }
         }
         onChange(request)
         queue.async { [self] in run(request.id) }
@@ -239,6 +247,7 @@ public final class Prover: @unchecked Sendable {
 
     private func run(_ id: UUID) {
         guard var r = request(id), r.state == .waiting, let transaction = lock.withLock({ transactions[id] }) else { return }
+        let (prove, hash, needed) = lock.withLock { own[id] } ?? (self.prove, self.hash, self.needed)
 
         // The room iOS leaves the app, before anything is allocated.
         r.availableMemory = system.availableMemory()
@@ -312,7 +321,8 @@ public final class Prover: @unchecked Sendable {
     /// The request has ended: its transaction cleared and dropped, its waiters told.
     private func finish(_ id: UUID) {
         let (transaction, waiting, ended): (UnprovedTransaction?, [CheckedContinuation<ProvingRequest?, Never>], ProvingRequest?) = lock.withLock {
-            (transactions.removeValue(forKey: id), waiters.removeValue(forKey: id) ?? [], requests[id])
+            own[id] = nil
+            return (transactions.removeValue(forKey: id), waiters.removeValue(forKey: id) ?? [], requests[id])
         }
         transaction?.clear()
         for w in waiting { w.resume(returning: ended) }

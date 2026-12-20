@@ -3,7 +3,9 @@
 // one: the token and amount, the recipient, the fee, the transaction's hash, the node's verdict (finalized, in block,
 // submitted, refused, unknown) with its reason, the height of the block that holds it, the coins it spent or, for an
 // unshielded transfer, its outputs, and the change, and what the wallet found since (its coins or outputs seen spent,
-// or freed when the chain could no longer take it).
+// or freed when the chain could no longer take it). A transaction built for a dApp shows the page's origin and the
+// verdict "returned" until the page has the wallet submit it; the fee of a dApp's own transaction shows its fee and the
+// Dust chain it holds (spec 00099, Part 4).
 
 import SwiftUI
 import UmbraWallet
@@ -38,15 +40,18 @@ struct TransfersSection: View {
         let token = token(t)
         return VStack(alignment: .leading, spacing: 4) {
             HStack(alignment: .firstTextBaseline) {
-                Text("\(units(t.amount, token.decimals)) \(token.symbol)\(t.isUnshielded ? " (unshielded)" : "")")
+                Text(t.isFee ? "Fee of a dApp's transaction" : "\(units(t.amount, token.decimals)) \(token.symbol)\(t.isUnshielded ? " (unshielded)" : "")")
                     .font(.callout.weight(.semibold).monospacedDigit())
                 Spacer()
                 Badge(text: verdict(t), tone: tone(t))
             }
-            Pair(name: "To", value: shortAddress(t.to), mono: true)
+            if let dapp = t.dapp { Pair(name: "For the dApp", value: dapp, mono: true, long: true) }
+            if !t.isFee { Pair(name: "To", value: shortAddress(t.to), mono: true) }
             Pair(name: "Fee", value: "\(dust(t.fee)) DUST")
             Pair(name: "Height", value: t.height.map { int($0) } ?? "none")
-            if t.isUnshielded {
+            if t.isFee {
+                Pair(name: "Dust chain it holds", value: t.feeChain.map { String($0) } ?? "none")
+            } else if t.isUnshielded {
                 Pair(name: "Outputs it spends", value: (t.outputs ?? []).map(shortOutput).joined(separator: ", ")
                     + (t.change.map { "; change \(units($0, token.decimals))" } ?? ""))
             } else {
@@ -75,13 +80,14 @@ struct TransfersSection: View {
         case .submitted: return "submitted"
         case .refused: return "refused"
         case .unknown: return "no answer"
+        case .returned: return "returned"
         }
     }
 
     private func tone(_ t: SentTransfer) -> Tone {
         switch t.status {
         case .finalized, .inBlock: return .success
-        case .submitted, .unknown: return .warning
+        case .submitted, .unknown, .returned: return .warning
         case .refused: return .danger
         }
     }
@@ -94,6 +100,14 @@ struct TransfersSection: View {
     }
 
     private func settledText(_ t: SentTransfer) -> String? {
+        if t.isFee {
+            return t.settled == "expired" ? "Not seen paid before the chain stopped taking it: its Dust chain is free again."
+                : t.status == .refused ? nil : "Its Dust chain is held until the fee is seen paid or the chain stops taking the transaction."
+        }
+        if t.status == .returned, t.settled == nil {
+            return "Handed back to the dApp unsubmitted: its \(spends(t)) are held until \(t.isUnshielded ? "the wallet" : "a sync") sees them spent "
+                + "or the chain stops taking it."
+        }
         // Unshielded outputs are seen spent by a read of their routes (at a sync, or by the topic), coins by a sync.
         let seen = t.isUnshielded ? "The wallet" : "A sync"
         switch t.settled {
@@ -108,9 +122,12 @@ struct TransfersSection: View {
     private func summary(_ t: SentTransfer) -> String {
         let token = token(t)
         let spent = t.isUnshielded ? "outputs \((t.outputs ?? []).joined(separator: " "))" : "coins \(t.positions.map(String.init).joined(separator: " "))"
-        var parts = ["\(units(t.amount, token.decimals)) \(token.symbol)\(t.isUnshielded ? " unshielded" : "") to \(t.to)", verdict(t),
+        let what = t.isFee ? "fee of a dApp's transaction, Dust chain \(t.feeChain.map(String.init) ?? "none")"
+            : "\(units(t.amount, token.decimals)) \(token.symbol)\(t.isUnshielded ? " unshielded" : "") to \(t.to)"
+        var parts = [what, verdict(t),
                      "fee \(t.fee) specks", "height \(t.height.map(String.init) ?? "none")", spent, "change \(t.change ?? "none")", "hash \(t.hash)"]
         if let s = t.settled { parts.append("settled \(s)") }
+        if let d = t.dapp { parts.append("for \(d)") }
         if let e = t.error { parts.append("reason \(e)") }
         return parts.joined(separator: "; ")
     }

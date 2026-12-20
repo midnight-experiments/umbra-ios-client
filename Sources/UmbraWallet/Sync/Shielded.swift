@@ -321,6 +321,25 @@ func addDecimal(_ a: String, _ b: String) -> String {
     return String(decoding: out.reversed(), as: UTF8.self)
 }
 
+/// `a` (decimal digits) times `b`, in decimal digits: "0" for text that is not digits.
+public func multiplyDecimal(_ a: String, _ b: UInt64) -> String {
+    let x = a.compactMap(\.wholeNumberValue).reversed().map { $0 }
+    let y = String(b).compactMap(\.wholeNumberValue).reversed().map { $0 }
+    guard !x.isEmpty, x.count == a.count else { return "0" }
+    var out = [Int](repeating: 0, count: x.count + y.count + 1)
+    for (i, dx) in x.enumerated() {
+        for (j, dy) in y.enumerated() { out[i + j] += dx * dy }
+    }
+    var carry = 0
+    for k in out.indices {
+        let v = out[k] + carry
+        out[k] = v % 10
+        carry = v / 10
+    }
+    let text = out.reversed().map(String.init).joined().drop(while: { $0 == "0" })
+    return text.isEmpty ? "0" : String(text)
+}
+
 /// What a module's part of an update did.
 public struct ModuleUpdate<Summary: Sendable>: Sendable {
     /// What it did at the manifest of T: nil when it made no private read.

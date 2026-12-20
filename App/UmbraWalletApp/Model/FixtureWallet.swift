@@ -189,8 +189,11 @@ final class FixtureWallet: OpenWallet {
             }
         }
         let synced = !reports.isEmpty && !forgotten
+        let chains = synced && !alone ? [chain(1051, steps: 0), chain(1052, steps: 42)] : []
+        // The cap as the package's view gives it: the NIGHT behind each chain not spent, times the ratio below.
+        let cap = chains.filter { $0.nightSpentTime == nil }.reduce("0") { addDecimal($0, multiplyDecimal($1.nightValue, 5_000_000_000)) }
         let dust = DustView(height: synced && !alone ? Self.height : nil, blockTime: "2026-12-01T00:00:00Z", eraFirstHeight: 3_400_000,
-                            chains: synced && !alone ? [chain(1051, steps: 0), chain(1052, steps: 42)] : [], balance: synced && !alone ? "50000000000000000000" : "0",
+                            chains: chains, balance: synced && !alone ? "50000000000000000000" : "0", cap: cap,
                             at: isoString(milliseconds: currentMilliseconds()), pending: 0)
         let parameters: JSONValue = .object([
             ("height", .string(String(Self.height))), ("globalTtl", .string("1209600")), ("shieldedRootTtl", .string("1209600")),
@@ -310,5 +313,9 @@ final class FixtureWallet: OpenWallet {
     func markSent(_ hash: String?, positions: [Int], outputs: [String], chain: Int?) throws {}
 
     func record(_ transfer: SentTransfer) throws {}
+
+    func draftDappBalance(_ transaction: Data, now: UInt64) throws -> DraftedDappBalance {
+        throw ConnectorError(.insufficientFunds, "this fixture wallet's Dust is made up: it cannot pay a fee")
+    }
 }
 #endif

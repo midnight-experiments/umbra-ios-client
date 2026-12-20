@@ -926,11 +926,14 @@ public final class Wallet {
         guard let d = dust, let owner = keys.dustPublicKey().map({ [UInt8]($0) }) else { return nil }
         let parameters = try d.state.manifest.map(dustParameters)
         let now = UInt64(at / 1000)
-        var balance = "0"
+        var balance = "0", cap = "0"
         var chains: [ChainView] = []
         for chain in d.state.chains {
             let parts = try firstCoinRecordParts([UInt8](chain.record))
             var value = "0", perSecond = "0"
+            if let parameters, parts.spentTime == nil {
+                cap = addDecimal(cap, multiplyDecimal(String(parts.nightValue), parameters.nightDustRatio))
+            }
             if let parameters {
                 value = try chainValue(owner: owner, chain: chain, now: now, parameters: parameters)
                 // An empty coin made now, valued a second later.
@@ -948,7 +951,7 @@ public final class Wallet {
                 sentIn: chain.sentIn))
         }
         return DustView(height: d.state.manifest?.height, blockTime: d.state.manifest?.blockTime, eraFirstHeight: d.state.manifest?.eraFirstHeight,
-                        chains: chains, balance: balance, at: isoString(milliseconds: at), pending: d.state.candidates.count)
+                        chains: chains, balance: balance, cap: cap, at: isoString(milliseconds: at), pending: d.state.candidates.count)
     }
 
     private func tables() throws -> [TableView] {

@@ -133,16 +133,21 @@ public struct DustView: Sendable {
     public let chains: [ChainView]
     /// Specks, decimal: the chains' values at `at`.
     public let balance: String
+    /// Specks, decimal: what the chains whose NIGHT is unspent can hold at most (NIGHT × the Dust ratio), as the web
+    /// wallet's view gives it to a dApp's `getDustBalance`.
+    public let cap: String
     /// The time the chains are valued at, as `toISOString` writes it.
     public let at: String
     public let pending: Int
 
-    public init(height: Int?, blockTime: String?, eraFirstHeight: Int?, chains: [ChainView], balance: String, at: String, pending: Int) {
+    public init(height: Int?, blockTime: String?, eraFirstHeight: Int?, chains: [ChainView], balance: String, cap: String = "0", at: String,
+                pending: Int) {
         self.height = height
         self.blockTime = blockTime
         self.eraFirstHeight = eraFirstHeight
         self.chains = chains
         self.balance = balance
+        self.cap = cap
         self.at = at
         self.pending = pending
     }

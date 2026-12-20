@@ -269,5 +269,10 @@ final class TransferFixtureWallet: OpenWallet {
     func record(_ transfer: SentTransfer) throws {
         try wallet.record(transfer)
     }
+
+    func draftDappBalance(_ transaction: Data, now: UInt64) throws -> DraftedDappBalance {
+        try UmbraWallet.draftDappBalance(keys: wallet.keys, dust: wallet.dust, network: wallet.network, parameters: parameters,
+                                         transaction: transaction, now: now)
+    }
 }
 #endif

@@ -2,8 +2,9 @@
 // first, the UmbraDB server's and the Midnight node's, each with Test (the address as typed, saved or not), the public
 // Preprod servers by default; the network and the genesis expected; the start date, the padding of the PIR calls,
 // keeping synced data, the following of new heights and its interval; Save Changes (and Sync, with a wallet open) and
-// Restore Default Settings, each on a row of its own; and for an open wallet, Logout, which deletes its key and
-// everything synced for it after a confirmation that its words open it again. Logout is offered whatever runs: what runs
+// Restore Default Settings, each on a row of its own; for an open wallet, Logout, which deletes its key and
+// everything synced for it after a confirmation that its words open it again; and last, dApps, the list of dApp
+// addresses opened in the dApp modal (spec 00099, Part 4). Logout is offered whatever runs: what runs
 // is stopped, and its confirmation says so.
 //
 // What is typed is kept while the screen is left, and applied only by Save Changes. The scan of the commitments file is chosen
@@ -14,6 +15,7 @@ import UmbraWallet
 
 struct ConfigScreen: View {
     @EnvironmentObject var model: AppModel
+    @EnvironmentObject var connector: ConnectorModel
     /// Whether Logout's confirmation shows.
     @State private var confirmingLogout = false
 
@@ -24,6 +26,7 @@ struct ConfigScreen: View {
             sync
             actions
             if let s = model.state { thisWallet(s) }
+            dapps
         }
         .scrollContentBackground(.hidden)
         .background(Brand.black.ignoresSafeArea())
@@ -226,6 +229,24 @@ struct ConfigScreen: View {
                 .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         } header: {
             header("This wallet")
+        }
+    }
+
+    // MARK: - dApps
+
+    /// The dApps the user added (spec 00099, Part 4), on a screen of their own.
+    private var dapps: some View {
+        Section {
+            NavigationLink { DappsScreen() } label: {
+                HStack {
+                    Text("dApps")
+                    Spacer()
+                    Text(connector.dapps.isEmpty ? "none" : "\(connector.dapps.count)").foregroundStyle(.secondary)
+                }
+            }
+            .accessibilityIdentifier("dapps")
+        } header: {
+            header("dApps")
         }
     }
 

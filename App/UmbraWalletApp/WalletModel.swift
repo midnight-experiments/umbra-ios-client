@@ -117,6 +117,11 @@ protocol OpenWallet: AnyObject {
     func markSent(_ hash: String?, positions: [Int], outputs: [String], chain: Int?) throws
     /// Keeps a transfer's record (a new one, or one with the same hash replaced).
     func record(_ transfer: SentTransfer) throws
+
+    // A dApp's transaction (spec 00099, Part 4).
+    /// The Dust fee of a dApp's proven, unbound `transaction`, drafted from the last sync at `now` (seconds since 1970);
+    /// throws a `ConnectorError`.
+    func draftDappBalance(_ transaction: Data, now: UInt64) throws -> DraftedDappBalance
 }
 
 extension Wallet: OpenWallet {

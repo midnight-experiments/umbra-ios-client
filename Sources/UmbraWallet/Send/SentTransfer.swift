@@ -6,7 +6,10 @@
 //   shielded transfer: the records kept before unshielded transfers existed read as shielded), the token, the amount
 //   and the recipient, the fee and the Dust chain that paid it, until when the chain takes it (`goodUntil`), the node's
 //   verdict (`submitted`, `in block`, `finalized`, `refused`, or `unknown` when the node did not say), the blocks that
-//   took it with the times from the submission, and the reason of a failure. Beside the web wallet's fields it keeps
+//   took it with the times from the submission, and the reason of a failure. A transaction built for a dApp and handed
+//   back to its page unsubmitted (spec 00099, Part 4) is kept too, with the page's origin (`dapp`) and the verdict
+//   `returned` until the page has the wallet submit it: a transfer the page asked for (`makeTransfer`), or the fee of
+//   the page's own transaction (kind `fee`, which spends a Dust chain and no coin). Beside the web wallet's fields it keeps
 //   the coins it spends (their positions) or, for an unshielded transfer, its outputs (as the web wallet keeps them),
 //   the change, which Details shows, and what settling found (`settled`). The records are JSON at
 //   `<wallet prefix>/transfers.json` (the web wallet's `<prefix>/transfers`), so Logout, which deletes everything under
@@ -33,6 +36,8 @@ public enum SentStatus: String, Codable, Sendable {
     case finalized
     case refused
     case unknown
+    /// Built for a dApp and handed back to its page, not submitted by the wallet.
+    case returned
 }
 
 /// A block that took a transfer.
@@ -53,7 +58,8 @@ public struct SentTransfer: Codable, Equatable, Sendable {
     /// When it was submitted, as `toISOString` writes it.
     public let at: String
     /// `unshielded` for a transfer of unshielded outputs; nil for a shielded one, as the web wallet writes it (a record
-    /// kept before unshielded transfers existed has none, and reads as shielded).
+    /// kept before unshielded transfers existed has none, and reads as shielded); `fee` for the fee of a dApp's
+    /// transaction.
     public let kind: String?
     /// The token type, hex.
     public let type: String
@@ -83,6 +89,8 @@ public struct SentTransfer: Codable, Equatable, Sendable {
     /// What settling found: `spent`, once every coin or output it marked was seen spent; `expired`, when the chain could
     /// no longer take it and the coins or outputs it marked were freed. Nil until then.
     public var settled: String?
+    /// The origin of the dApp's page it was built for; nil for a transfer from the Send sheet.
+    public var dapp: String?
 
     public init(hash: String, at: String, kind: String? = nil, type: String, amount: String, to: String, fee: String, feeChain: Int?,
                 goodUntil: String, status: SentStatus, positions: [Int], outputs: [String]? = nil, change: String?) {
@@ -106,6 +114,9 @@ public struct SentTransfer: Codable, Equatable, Sendable {
 
     /// Whether it spends unshielded outputs: its token is an unshielded token.
     public var isUnshielded: Bool { kind == "unshielded" }
+
+    /// Whether it is the fee of a dApp's transaction: it spends a Dust chain alone.
+    public var isFee: Bool { kind == "fee" }
 }
 
 extension SentTransfer {
@@ -126,6 +137,7 @@ extension SentTransfer {
         if let outputs { m.append(("outputs", .array(outputs.map(JSONValue.string)))) }
         m.append(("change", change.map(JSONValue.string) ?? .null))
         if let settled { m.append(("settled", .string(settled))) }
+        if let dapp { m.append(("dapp", .string(dapp))) }
         return .object(m)
     }
 }

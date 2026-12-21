@@ -256,3 +256,20 @@ its coins once the chain can no longer take its Dust spend (`goodUntil`).
 `Sources/UmbraWallet/Send/AddressBook.swift` is the Send form's fixed address book: Wallet Alice, Wallet Bob and Wallet
 Charlie, three Preprod shielded addresses, each one constant. A wallet is offered the entries of its own network whose
 address is not its own; with none left the button is not shown. Nothing is added, changed or removed in the app.
+
+## Where the files are
+
+| Path | What |
+|---|---|
+| `Package.swift` | The package: `PsClient`, `UmbraClient`, `UmbraWallet`, `umbra-sync` and their tests |
+| `Sources/PsClient/`, `Frameworks/` | The Rust library's bindings and XCFramework, copied in by `scripts/build-library.sh` (not committed) |
+| `Sources/UmbraClient/` | UmbraDB's private-sync client library in Swift |
+| `Sources/UmbraWallet/` | The wallet: `Sync/`, `Follow.swift`, `MetalScan.swift`, `Metal/`, `Storage/`, `Send/`, `Prover/`, `Connector/` |
+| `Sources/umbra-sync/` | The Mac command line |
+| `App/project.yml` | The app and its UI tests for XcodeGen; the generated `App/UmbraWalletApp.xcodeproj` is not committed |
+| `App/UmbraWalletApp/` | The app: `Model/` (the wallet's model, the Keychain store, the configuration, the transfer), `Views/` and `Connector/` (the dApps) |
+| `App/UmbraWalletAppUITests/` | The UI tests and the screen tour |
+| `Tests/` | The package's tests; `Tests/UmbraWalletTests/Fixtures/` holds recorded and made-up data only |
+| `vendor/umbradb/` | UmbraDB's private-sync test vectors, their licence and the commit they come from |
+| `scripts/` | Building, running, the tests, and the stand-in servers the tests use |
+| `LICENSE-APACHE`, `LICENSE-MIT`, `NOTICE` | The two licences, and what the repository holds or links of others |

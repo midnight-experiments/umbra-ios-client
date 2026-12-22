@@ -177,7 +177,9 @@ extension UmbraWalletAppUITests {
 
     func testUnshieldedSendAccepted() throws {
         let submitted = submissions()
-        let app = launchTransferFixture()
+        // The Dust chain's paths wait (`-UmbraUITestPathsWait`): step Paths syncs them before the draft (Decision 8 of
+        // spec 00105).
+        let app = launchTransferFixture(extra: ["-UmbraUITestPathsWait"])
         try configureSending(app, node: "/accept")
         readUnshieldedOnTheTransferFixture(app)
         let spent = nightOutput(app, "1.5")
@@ -191,7 +193,7 @@ extension UmbraWalletAppUITests {
         materialFromTheReview(app)
         try shot("unshielded-review-ready")
 
-        let steps = ["build", "chain", "prove", "check", "verdict", "submit"]
+        let steps = ["paths", "build", "chain", "prove", "check", "verdict", "submit"]
         // No step is photographed running: the helper's swipes while it looks for one can move the outcome, which the
         // sheet scrolls to once, out of view. Each step's line is read after the outcome.
         let outcome = try sendNow(app, prefix: "unshielded-")
@@ -199,6 +201,8 @@ extension UmbraWalletAppUITests {
         let hash = el(app, "transfer-hash").label
         XCTAssertNotNil(hash.range(of: "^[0-9a-f]{64}$", options: .regularExpression), hash)
         try shot("unshielded-accepted")
+        // Step Paths first, while the sheet shows its top: the steps after it scroll it out of view.
+        XCTAssertTrue(stepLine(app, "paths").contains("1 sync for the paths of the coins and Dust the transfer uses"), stepLine(app, "paths"))
         for step in steps {
             XCTAssertTrue(stepLine(app, step).contains(": done"), stepLine(app, step))
         }

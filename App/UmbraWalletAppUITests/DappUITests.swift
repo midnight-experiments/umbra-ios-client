@@ -10,12 +10,33 @@
 //   origin calling the app's handler itself (refused); a transfer and a submission of bytes the wallet did not build,
 //   each refused at its approval; a navigation of the page while an approval is open (the approval goes); Close.
 // - `testDappPaysAFeeAndProvesACircuit` (transfer fixture, the stand-in node and material): the fee of the example
-//   dApp's counter deploy drafted, approved, proved and sealed (`balanceUnsealedTransaction`); a transfer refused while
+//   dApp's counter deploy drafted, after a sync for the Dust chain's paths, which wait (`-UmbraUITestPathsWait`,
+//   Decision 8 of spec 00105), approved, proved and sealed (`balanceUnsealedTransaction`); a transfer refused while
 //   that fee holds the wallet's only Dust chain; the deploy submitted with no approval, being bytes this connection
 //   returned (to the stand-in node); the counter's `increment` checked and proved from the page's key material, the
 //   proof's reply reaching the page after the app went to the background during it; a wallet circuit checked from the
 //   wallet's own material, the page asked nothing; a verifier key over the limit refused with its size; the fee's record
 //   in Details.
+// - `testDappFeeCarriedByItsTransaction` (transfer fixture; no node, no material): the example deploy carrying Dust
+//   toward its fee (spec 00105, Decision 6, `Fixtures/dapp-carried.json`). Part of it: the approval says what the
+//   carried Dust pays and what this wallet pays, adding to the fee; refused. All of it: the approval says this wallet
+//   pays none; approved, the deploy is balanced with nothing proved (no material here) and nothing held, so a transfer
+//   still finds the wallet's chain; its record holds no chain.
+// - `testDappFeeCarriedWholeIsDraftedWithNoSync` (transfer fixture; no node, no material): the Dust chain's paths wait
+//   and the sync for them keeps failing (`-UmbraUITestPathsWait`, `-UmbraUITestPathsSyncFails`, Decision 8 of spec
+//   00105). The deploy whose carried Dust pays its whole fee takes no chain: drafted with no sync, approved, balanced.
+//   The one that carries part of it takes a chain: refused after the syncs, before any approval, told how many chains
+//   are not synced.
+// - `testDappFeeTheAllowanceOfItsRegistrationPays`, `testDappFeeAboveWhatItsNightGeneratedIsRefused`,
+//   `testDappFeeWhoseNightCannotBeReadIsRefused` (transfer fixture; no node, no material): the deploy that registers the
+//   wallet's NIGHT with a fee allowance (spec 00105, Decisions 10 and 11, `Fixtures/dapp-allowance.json`), the wallet
+//   holding that NIGHT as a topic's frame brings it, with no block time and no flag (`-UmbraUITestNightRow`). The
+//   connector reads the row from the fixture's routes before the draft: the allowance pays the whole fee, approved and
+//   balanced with nothing proved; the row a second later generated less than the allowance, refused before any
+//   approval; the routes failing (`-UmbraUITestNightRowsFail`), refused before any approval in the web wallet's words.
+// - `testDappFeeTooSlowToDismissIsRefused` (transfer fixture; no node, no material): the same deploy on a chain whose
+//   least time to dismiss is 5 ms (`-UmbraUITestSlowToDismiss`, spec 00105, Decision 13): refused at the draft,
+//   `InvalidRequest` in the library's words, before any approval.
 // - `testExampleDappInTheWebView` (`DAPP_EXAMPLE`: the example dApp of spec 00102, served apart; the fixture wallet,
 //   network `preprod`): it loads in the web view (its WebAssembly, its private state in IndexedDB, its reads of UmbraDB
 //   from another origin), lists the app's wallet, connects after an approval held across a trip to the background,
@@ -190,7 +211,7 @@ extension UmbraWalletAppUITests {
         try XCTSkipIf(dappStandIn.isEmpty, "DAPP_STAND_IN is not set: run scripts/ui-test.sh with DAPP=1")
         let go = "\(dappStandIn)/go"
         let submitted = submissions()
-        let app = launchTransferFixture(extra: ["-UmbraUITestDapp", go])
+        let app = launchTransferFixture(extra: ["-UmbraUITestDapp", go, "-UmbraUITestPathsWait"])
         try configureSending(app, node: "/accept")
         openProver(app)
         downloadMaterial(app, timeout: 120)
@@ -252,6 +273,164 @@ extension UmbraWalletAppUITests {
         let fee = rows.first { $0.hasPrefix("fee of a dApp's transaction, Dust chain ") }
         XCTAssertNotNil(fee, rows.joined(separator: " || "))
         XCTAssertTrue(fee?.contains("; finalized; ") == true && fee?.contains("for \(dappStandIn)") == true, fee ?? "")
+    }
+
+    func testDappFeeCarriedByItsTransaction() throws {
+        try XCTSkipIf(dappStandIn.isEmpty, "DAPP_STAND_IN is not set: run scripts/ui-test.sh with DAPP=1")
+        let go = "\(dappStandIn)/go"
+        let app = launchTransferFixture(extra: ["-UmbraUITestDapp", go])
+        openDapps(app)
+        openDapp(app, go)
+        pageTap(app, "Connect")
+        approval(app, "Connect")
+        decide(app, approve: true)
+        XCTAssertEqual(pageAnswer(app, "connect"), "connect: connected")
+
+        // Part of the fee carried (0.500046029 DUST): the approval says both parts, which add up to the fee; refused.
+        pageTap(app, "Balance carried part")
+        let part = approval(app, "Balance a transaction")
+        XCTAssertEqual(part.count, 4, part.joined(separator: " | "))
+        XCTAssertEqual(part.dropFirst().first, "\(dappStandIn) asks this wallet to pay the fee of a transaction it built, and to hand it back unsubmitted.")
+        let carriedPart = " DUST: 0.500046029 DUST paid by the Dust the transaction carries, "
+        let feeLine = part.last ?? ""
+        XCTAssertTrue(feeLine.hasPrefix("The fee is ") && feeLine.contains(carriedPart)
+                      && feeLine.hasSuffix(" DUST from this wallet. No other token leaves this wallet or comes back to it."), feeLine)
+        let fee = feeLine.dropFirst("The fee is ".count).components(separatedBy: carriedPart).first ?? ""
+        let mine = feeLine.components(separatedBy: carriedPart).last?.components(separatedBy: " DUST from this wallet.").first ?? ""
+        XCTAssertEqual(Decimal(string: String(fee)).map { $0 - Decimal(string: "0.500046029")! }, Decimal(string: mine), feeLine)
+        decide(app, approve: false)
+        XCTAssertEqual(pageAnswer(app, "balance-part"), "balance-part: Rejected: the user refused: balance a transaction")
+
+        // All of it carried: this wallet pays none; approved, balanced with nothing proved: this run has no material.
+        pageTap(app, "Balance carried whole")
+        let whole = approval(app, "Balance a transaction")
+        XCTAssertEqual(whole.count, 4, whole.joined(separator: " | "))
+        XCTAssertEqual(whole.dropFirst().first, "\(dappStandIn) asks this wallet to complete a transaction it built, and to hand it back unsubmitted.")
+        let wholeLine = whole.last ?? ""
+        XCTAssertTrue(wholeLine.hasPrefix("The fee is ") && wholeLine.hasSuffix(
+            " DUST, paid by the Dust the transaction carries: none from this wallet. No other token leaves this wallet or comes back to it."), wholeLine)
+        decide(app, approve: true)
+        let balanced = pageAnswer(app, "balance-whole", timeout: 60)
+        XCTAssertTrue(balanced.hasPrefix("balance-whole: balanced "), balanced)
+
+        // Nothing held: a transfer's fee still finds the wallet's one Dust chain (its approval comes; refused).
+        pageTap(app, "Transfer")
+        approval(app, "Transfer")
+        decide(app, approve: false)
+        XCTAssertEqual(pageAnswer(app, "transfer"), "transfer: Rejected: the user refused: transfer")
+
+        app.buttons["dapp-close"].tap()
+        XCTAssertTrue(el(app, "dapp-address").waitForNonExistence(timeout: 10))
+        let rows = transfersSent(app)
+        record("dapp.txt", "transfers: " + rows.joined(separator: " || "))
+        XCTAssertEqual(rows.count, 1, rows.joined(separator: " || "))
+        let kept = rows.first ?? ""
+        XCTAssertTrue(kept.hasPrefix("fee of a dApp's transaction, Dust no chain; returned; ") && kept.contains("for \(dappStandIn)"), kept)
+    }
+
+    func testDappFeeCarriedWholeIsDraftedWithNoSync() throws {
+        try XCTSkipIf(dappStandIn.isEmpty, "DAPP_STAND_IN is not set: run scripts/ui-test.sh with DAPP=1")
+        let go = "\(dappStandIn)/go"
+        let app = launchTransferFixture(extra: ["-UmbraUITestDapp", go, "-UmbraUITestPathsWait", "-UmbraUITestPathsSyncFails"])
+        openDapps(app)
+        openDapp(app, go)
+        pageTap(app, "Connect")
+        approval(app, "Connect")
+        decide(app, approve: true)
+        XCTAssertEqual(pageAnswer(app, "connect"), "connect: connected")
+
+        // All of the fee carried: no chain taken, so no sync for the paths that wait: approved and balanced.
+        pageTap(app, "Balance carried whole")
+        let whole = approval(app, "Balance a transaction")
+        XCTAssertEqual(whole.dropFirst().first, "\(dappStandIn) asks this wallet to complete a transaction it built, and to hand it back unsubmitted.")
+        decide(app, approve: true)
+        let balanced = pageAnswer(app, "balance-whole", timeout: 60)
+        XCTAssertTrue(balanced.hasPrefix("balance-whole: balanced "), balanced)
+
+        // Part of it carried: the fee takes a chain, which the syncs cannot read: refused before any approval.
+        pageTap(app, "Balance carried part")
+        XCTAssertEqual(pageAnswer(app, "balance-part", timeout: 60),
+                       "balance-part: InternalError: this wallet's Dust could not be synced to pay the fee: 1 Dust chain not synced "
+                       + "(after 3 syncs for the paths, the last of which failed)")
+        XCTAssertFalse(el(app, "approval-title").exists, "no approval")
+    }
+
+    /// The route's row of the NIGHT output the page's "Balance allowance" deploy registers (`Fixtures/dapp-allowance.json`:
+    /// made-up NIGHT of the transfer fixture's wallet, 1e9 STAR at height 5), created at `blockTime`.
+    private func allowanceNight(_ blockTime: String) -> String {
+        "{\"intentHash\":\"0x21f971b3ede4c083d3328062d2d50711bc1387cf4dca2a9dfa7afd2df9365140\",\"outputNo\":0,"
+            + "\"tokenType\":\"0x\(String(repeating: "0", count: 64))\",\"value\":\"1000000000\",\"height\":\"5\",\"txIndex\":0,"
+            + "\"blockTime\":\"\(blockTime)\",\"spentHeight\":null,\"spentTxIndex\":null,\"registeredForDustGeneration\":false}"
+    }
+
+    /// The fixture wallet holding the allowance's NIGHT as a frame brings it, its routes giving the row at `blockTime`;
+    /// the stand-in page open and connected.
+    private func launchAllowance(_ blockTime: String, extra: [String] = []) throws -> XCUIApplication {
+        try XCTSkipIf(dappStandIn.isEmpty, "DAPP_STAND_IN is not set: run scripts/ui-test.sh with DAPP=1")
+        let go = "\(dappStandIn)/go"
+        let app = launchTransferFixture(extra: ["-UmbraUITestDapp", go, "-UmbraUITestNightRow", allowanceNight(blockTime)] + extra)
+        openDapps(app)
+        openDapp(app, go)
+        pageTap(app, "Connect")
+        approval(app, "Connect")
+        decide(app, approve: true)
+        XCTAssertEqual(pageAnswer(app, "connect"), "connect: connected")
+        return app
+    }
+
+    func testDappFeeTheAllowanceOfItsRegistrationPays() throws {
+        let app = try launchAllowance("2026-12-01T23:53:39.750Z")
+        pageTap(app, "Balance allowance")
+        let lines = approval(app, "Balance a transaction", timeout: 60)
+        XCTAssertEqual(lines.dropFirst().first, "\(dappStandIn) asks this wallet to complete a transaction it built, and to hand it back unsubmitted.")
+        let fee = lines.last ?? ""
+        XCTAssertTrue(fee.hasPrefix("The fee is ") && fee.hasSuffix(
+            " DUST, paid by the Dust the transaction carries: none from this wallet. No other token leaves this wallet or comes back to it."), fee)
+        decide(app, approve: true)
+        let balanced = pageAnswer(app, "balance-allowance", timeout: 60)
+        XCTAssertTrue(balanced.hasPrefix("balance-allowance: balanced "), balanced)
+    }
+
+    func testDappFeeAboveWhatItsNightGeneratedIsRefused() throws {
+        // A second later: 400 s generated, the allowance asks 401 s' worth.
+        let app = try launchAllowance("2026-12-01T23:53:40.750Z")
+        pageTap(app, "Balance allowance")
+        let refused = pageAnswer(app, "balance-allowance", timeout: 60)
+        XCTAssertTrue(refused.hasPrefix("balance-allowance: InvalidRequest: this transaction's fee allowance is more than its NIGHT has generated: "),
+                      refused)
+        XCTAssertFalse(el(app, "approval-title").exists, "no approval")
+    }
+
+    func testDappFeeWhoseNightAFrameHeldDuringTheCatchUpBringsPays() throws {
+        // The wallet holds none of the NIGHT at first: refused above what it generated, the catch-up's routes bring
+        // nothing, and a frame held during that read brings the row, which is read once the frame is applied.
+        let app = try launchAllowance("2026-12-01T23:53:39.750Z", extra: ["-UmbraUITestNightRowInHeldFrame"])
+        pageTap(app, "Balance allowance")
+        let lines = approval(app, "Balance a transaction", timeout: 60)
+        let fee = lines.last ?? ""
+        XCTAssertTrue(fee.hasPrefix("The fee is ") && fee.hasSuffix(
+            " DUST, paid by the Dust the transaction carries: none from this wallet. No other token leaves this wallet or comes back to it."), fee)
+        decide(app, approve: true)
+        let balanced = pageAnswer(app, "balance-allowance", timeout: 60)
+        XCTAssertTrue(balanced.hasPrefix("balance-allowance: balanced "), balanced)
+    }
+
+    func testDappFeeWhoseNightCannotBeReadIsRefused() throws {
+        let app = try launchAllowance("2026-12-01T23:53:39.750Z", extra: ["-UmbraUITestNightRowsFail"])
+        pageTap(app, "Balance allowance")
+        let refused = pageAnswer(app, "balance-allowance", timeout: 60)
+        XCTAssertTrue(refused.hasPrefix("balance-allowance: InternalError: the creation time of this wallet's NIGHT the transaction registers could "
+            + "not be read: ServerError: ") && refused.contains("the transfer fixture's routes fail"), refused)
+        XCTAssertFalse(el(app, "approval-title").exists, "no approval")
+    }
+
+    func testDappFeeTooSlowToDismissIsRefused() throws {
+        let app = try launchAllowance("2026-12-01T23:53:39.750Z", extra: ["-UmbraUITestSlowToDismiss"])
+        pageTap(app, "Balance allowance")
+        let refused = pageAnswer(app, "balance-allowance", timeout: 60)
+        let words = #"^balance-allowance: InvalidRequest: this transaction would take \d+\.\d{3}ms to dismiss, more than the 5\.000ms the ledger allows for its size$"#
+        XCTAssertNotNil(refused.range(of: words, options: .regularExpression), refused)
+        XCTAssertFalse(el(app, "approval-title").exists, "no approval")
     }
 
     func testExampleDappInTheWebView() throws {

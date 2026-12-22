@@ -11,6 +11,9 @@
 // The wallet is the fixture's (`-UmbraUITestFixture`: it sends no request), opened with the BIP-39 test phrase of zero
 // entropy (public), the one phrase typed or pasted here; at the large sizes no wallet is opened. What the test reads is
 // written to `CHECKS/words.txt`, the screenshots to `SHOTS`.
+//
+// `testPasteFromTheFieldsMenu` (spec 00105, E1): a paste through the field's own edit menu, hidden and shown, empties
+// the pasteboard as the app's Paste button does.
 
 import UIKit
 import XCTest
@@ -358,6 +361,36 @@ extension UmbraWalletAppUITests {
             XCTAssertEqual(checkRestoreLayout(large, "\(name) size, shown, more words", &largeLayout), largeCap, accuracy: 0.5,
                            "no higher than the cap at the \(name) size")
             large.terminate()
+        }
+    }
+
+    /// E1: Paste from the field's own edit menu, while hidden and while shown: the words reach the field and the
+    /// pasteboard holds no text after.
+    func testPasteFromTheFieldsMenu() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["-UmbraUITestReset", "-UmbraUITestFixture"]
+        app.launch()
+        XCTAssertTrue(el(app, "token-twUSDC").waitForExistence(timeout: 20))
+        logout(app)
+        for shown in [false, true] {
+            app.buttons["restore-wallet"].tap()
+            XCTAssertTrue(app.secureTextFields["mnemonic-field"].waitForExistence(timeout: 5))
+            if shown { tapEye(app, expectHidden: false) }
+            let field = shown ? shownWordsField(app) : app.secureTextFields["mnemonic-field"]
+            UIPasteboard.general.string = Self.publicPhrase
+            XCTAssertTrue(UIPasteboard.general.hasStrings)
+            field.tap()
+            field.press(forDuration: 1.2)
+            let paste = app.menuItems["Paste"]
+            XCTAssertTrue(paste.waitForExistence(timeout: 5), "the field's menu offers Paste")
+            paste.tap()
+            XCTAssertTrue(poll(5) { (field.value as? String ?? "").count >= Self.publicPhrase.count }, "the paste reached the field")
+            if shown { XCTAssertEqual(field.value as? String, Self.publicPhrase) }
+            XCTAssertFalse(UIPasteboard.general.hasStrings, "the field's paste emptied the pasteboard (\(shown ? "shown" : "hidden"))")
+            record("words.txt", "pasted from the field's menu, \(shown ? "shown" : "hidden")\tthe pasteboard \(UIPasteboard.general.hasStrings ? "still holds text" : "empty")")
+            try shot("restore-menu-paste-\(shown ? "shown" : "hidden")")
+            app.buttons["back"].tap()
+            XCTAssertTrue(app.buttons["create-wallet"].waitForExistence(timeout: 5))
         }
     }
 }

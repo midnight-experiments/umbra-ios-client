@@ -114,7 +114,7 @@ final class UnshieldedTests: XCTestCase {
         XCTAssertEqual(wallet.state.outputs.map(\.row.spentHeight), [nil, 14, nil, 21, nil, nil])
         XCTAssertEqual(wallet.state.outputs[1], UnshieldedOutput(row: UnshieldedRow(
             intentHash: b.intentHash, outputNo: b.outputNo, tokenType: night, value: "400000", height: 5, txIndex: 1,
-            blockTime: "2026-12-01T00:00:30.000Z", spentHeight: 14, spentTxIndex: 1)))
+            blockTime: "2026-12-01T00:00:30.000Z", spentHeight: 14, spentTxIndex: 1, registeredForDustGeneration: false)))
         XCTAssertEqual(wallet.state.outputs[1].row.key, "\(b.intentHash)/\(b.outputNo)")
         // The balance of a token type: the sum of its rows with no spent height.
         XCTAssertEqual(sums(wallet), ["\(night)=1000014", "\(otherToken)=250"])
@@ -618,25 +618,177 @@ final class UnshieldedTests: XCTestCase {
         XCTAssertNil(try t.storage.read(Self.aloneKey))
     }
 
-    func testARowAndAChangeThatCarryRegisteredForDustGenerationAreTaken() throws {
+    /// Whether the output generates Dust (spec 00105, Decision 11): `true` and `false` are kept, null (a server that does
+    /// not run `core-dust-generations`) and no field are none, and another value refuses the row or the change.
+    func testARowAndAChangeKeepWhetherTheirOutputGeneratesDust() throws {
         let read = try XCTUnwrap(try row())
-        // True, false, and null (a server that does not run `core-dust-generations`).
-        for registered in ["true", "false", "null"] {
-            XCTAssertEqual(try row(["registeredForDustGeneration": registered]), read, registered)
+        XCTAssertNil(read.registeredForDustGeneration, "no field: the server does not say")
+        for (registered, kept) in [("true", true), ("false", false), ("null", nil)] as [(String, Bool?)] {
+            var expected = read
+            expected.registeredForDustGeneration = kept
+            XCTAssertEqual(try row(["registeredForDustGeneration": registered]), expected, registered)
+        }
+        for other in ["1", "\"true\"", "{}"] {
+            XCTAssertNil(try row(["registeredForDustGeneration": other]), other)
         }
         let ab = String(repeating: "ab", count: 32)
         func change(_ registered: String?) -> String {
             #"{"intentHash":"0x\#(ab)","outputNo":1,"tokenType":"0x\#(night)","value":"400000","txIndex":0"#
                 + (registered.map { ",\"registeredForDustGeneration\":\($0)" } ?? "") + "}"
         }
-        let taken = UnshieldedChange(intentHash: ab, outputNo: 1, tokenType: night, value: "400000", txIndex: 0, blockTime: nil)
+        func taken(_ registered: Bool?) -> UnshieldedChange {
+            UnshieldedChange(intentHash: ab, outputNo: 1, tokenType: night, value: "400000", txIndex: 0, blockTime: nil, registeredForDustGeneration: registered)
+        }
         let changes = readUnshieldedChanges(try JSON.value(#"{"address":"\#(followAddress)","spent":[],"created":[\#(change(nil))]}"#))
-        XCTAssertEqual(changes, UnshieldedChanges(address: followAddress, incompleteResponse: false, spent: [], created: [taken]))
-        for registered in ["true", "false", "null"] {
+        XCTAssertEqual(changes, UnshieldedChanges(address: followAddress, incompleteResponse: false, spent: [], created: [taken(nil)]))
+        for (registered, kept) in [("true", true), ("false", false), ("null", nil)] as [(String, Bool?)] {
             let both = readUnshieldedChanges(try JSON.value(
                 #"{"address":"\#(followAddress)","spent":[\#(change(registered))],"created":[\#(change(registered))]}"#))
-            XCTAssertEqual(both, UnshieldedChanges(address: followAddress, incompleteResponse: false, spent: [taken], created: [taken]), registered)
+            XCTAssertEqual(both, UnshieldedChanges(address: followAddress, incompleteResponse: false, spent: [taken(kept)], created: [taken(kept)]), registered)
         }
+        XCTAssertNil(readUnshieldedChanges(try JSON.value(#"{"address":"\#(followAddress)","spent":[],"created":[\#(change("7"))]}"#)))
+    }
+
+    /// A row that does not say whether its output generates Dust (a frame's, or a server's without the module) never
+    /// takes the flag held away, as it never takes the block time away; a row that says so gives it to a row that had
+    /// none. The flag is stored with the row.
+    func testARowWithoutTheFlagKeepsTheFlagHeld() throws {
+        let t = try alone(7)
+        let made = UnshieldedRow(intentHash: String(repeating: "ab", count: 32), outputNo: 1, tokenType: night, value: "400000", height: 3, txIndex: 0,
+                                 blockTime: "2026-12-02T14:03:12Z", spentHeight: nil, spentTxIndex: nil)
+        var flagged = made
+        flagged.registeredForDustGeneration = true
+        var bare = made
+        bare.blockTime = nil
+        XCTAssertEqual(t.wallet.apply([made]), 1)
+        XCTAssertNil(t.wallet.state.outputs[0].row.registeredForDustGeneration)
+        XCTAssertEqual(t.wallet.apply([flagged]), 1, "the flag given")
+        XCTAssertEqual(t.wallet.state.outputs[0].row, flagged)
+        XCTAssertEqual(t.wallet.apply([made, bare]), 0, "neither the flag nor the block time taken away")
+        XCTAssertEqual(t.wallet.state.outputs[0].row, flagged)
+        try t.wallet.save()
+        XCTAssertEqual(try stored(t.storage).state.outputs.map(\.row), [flagged])
+    }
+
+    /// The wallet's copy of the stand-in's `row`: as a route gives it, or as a topic's frame brings it (`framed`: no
+    /// block time); `generates` nil for a row stored before the wallet kept the flag.
+    private func held(_ row: ChainRow, framed: Bool = false, generates: Bool? = false) -> UnshieldedOutput {
+        UnshieldedOutput(row: UnshieldedRow(intentHash: row.intentHash, outputNo: row.outputNo, tokenType: row.tokenType, value: row.value,
+                                            height: row.height, txIndex: row.txIndex, blockTime: framed ? nil : StandInUnshielded.blockTime(row.height),
+                                            spentHeight: nil, spentTxIndex: nil, registeredForDustGeneration: generates))
+    }
+
+    /// The block time and the flag of the NIGHT rows a dApp's fee counts (spec 00105, Decisions 10 and 11;
+    /// `readNightFields`, the library's draft stood in for by `counted`): read from `changes` above the height before
+    /// the lowest counted row that lacks one, every page; only those two fields taken, the rows saved; nothing read when
+    /// the draft counts none of them.
+    func testWhatTheRowsLackIsReadFromTheChangesAboveTheLowestCountedRow() async throws {
+        let t = try alone(20)
+        let low = t.mock.create(3, 0, "100")
+        let counted = t.mock.create(5, 0, "200")
+        let high = t.mock.create(9, 0, "300")
+        let other = t.mock.create(10, 0, "7", otherToken)
+        t.wallet.state.outputs = [held(low, framed: true, generates: nil), held(counted, generates: nil), held(high, framed: true),
+                                  held(other, framed: true, generates: nil)]
+        t.wallet.state.height = 20
+        t.wallet.state.hash = t.mock.hash(20)
+        // The draft counts none of them: nothing is read.
+        var probed: [Set<String>] = []
+        var read = await readNightFields(t.client, t.wallet) { probed.append($0); return false }
+        XCTAssertFalse(read.changed)
+        XCTAssertNil(read.refusal)
+        XCTAssertEqual(t.mock.requests, [])
+        XCTAssertEqual(probed, [[low.key, counted.key, high.key]], "unspent NIGHT that lacks a field, nothing else")
+        // It counts the row at 5: read above 4, every page, though the row at 3 lacks its block time too.
+        t.mock.registered = "true"
+        probed = []
+        read = await readNightFields(t.client, t.wallet) { probed.append($0); return $0.contains(counted.key) }
+        XCTAssertTrue(read.changed)
+        XCTAssertNil(read.refusal)
+        XCTAssertEqual(t.mock.requests, ["changes since=4 200", "changes since=4 cursor 200"])
+        XCTAssertEqual(probed.first, [low.key, counted.key, high.key])
+        XCTAssertEqual(t.wallet.state.outputs.map(\.row.registeredForDustGeneration), [nil, true, false, nil], "only what a row lacked is taken")
+        XCTAssertEqual(t.wallet.state.outputs.map(\.row.blockTime), [nil, StandInUnshielded.blockTime(5), StandInUnshielded.blockTime(9), nil])
+        XCTAssertEqual(try stored(t.storage).state.outputs, t.wallet.state.outputs, "saved")
+    }
+
+    func testARowAtHeightZeroIsReadFromEveryOutput() async throws {
+        let t = try alone(20)
+        let zero = t.mock.create(0, 0, "100")
+        t.mock.create(4, 0, "5")
+        t.wallet.state.outputs = [held(zero, framed: true)]
+        t.wallet.state.height = 20
+        let read = await readNightFields(t.client, t.wallet) { _ in true }
+        XCTAssertTrue(read.changed)
+        XCTAssertEqual(t.mock.requests, ["outputs 200"])
+        XCTAssertEqual(t.wallet.state.outputs.map(\.row.blockTime), [StandInUnshielded.blockTime(0)])
+    }
+
+    func testNothingIsReadWhenNoUnspentNightRowLacksAField() async throws {
+        let t = try alone(20)
+        let whole = t.mock.create(3, 0, "100")
+        var spent = held(t.mock.create(5, 0, "200"), framed: true, generates: nil)
+        spent.row.spentHeight = 8
+        spent.row.spentTxIndex = 0
+        t.wallet.state.outputs = [held(whole), spent, held(t.mock.create(6, 0, "7", otherToken), framed: true, generates: nil)]
+        let read = await readNightFields(t.client, t.wallet) { _ in
+            XCTFail("no probe")
+            return true
+        }
+        XCTAssertFalse(read.changed)
+        XCTAssertNil(read.refusal)
+        XCTAssertEqual(t.mock.requests, [])
+    }
+
+    /// A read that fails, or whose rows cannot be saved, keeps nothing and refuses `InternalError` in the web wallet's
+    /// words, never with the address: the creation time when a counted row lacks its block time, else the flag; the two
+    /// errors of the module named as the web wallet names them.
+    func testAFailedReadKeepsNothingAndGivesTheWebWalletsWords() async throws {
+        let storage = FailingStorage()
+        let mock = StandInUnshielded(address: followAddress, height: 20)
+        let client = UnshieldedClient(base: "http://stand-in", transport: mock)
+        let wallet = UnshieldedWallet(address: followAddress, stateFile: try WalletStateFile(storage: storage, key: Self.aloneKey))
+        let framed = mock.create(5, 0, "200")
+        let unsaid = mock.create(9, 0, "300")
+        wallet.state.outputs = [held(framed, framed: true), held(unsaid, generates: nil)]
+        wallet.state.height = 20
+        try wallet.save()
+        let before = wallet.state
+        mock.failing = true
+        mock.failureNamesTheRequest = true
+        let time = "the creation time of this wallet's NIGHT the transaction registers could not be read: "
+        let flag = "whether this wallet's NIGHT the transaction registers already generates Dust could not be read: "
+        // Both counted: the creation time's words.
+        var read = await readNightFields(client, wallet) { _ in true }
+        XCTAssertFalse(read.changed)
+        var reason = try XCTUnwrap(read.refusal?.reason)
+        XCTAssertEqual(read.refusal?.code, .internalError)
+        XCTAssertTrue(reason.hasPrefix(time + "ServerError: "), reason)
+        XCTAssertTrue(reason.contains("…") && !reason.contains(followAddress), reason)
+        XCTAssertEqual(wallet.state, before, "nothing kept")
+        // Only the row without its flag counted: the flag's words.
+        read = await readNightFields(client, wallet) { $0.contains(unsaid.key) }
+        reason = try XCTUnwrap(read.refusal?.reason)
+        XCTAssertTrue(reason.hasPrefix(flag + "ServerError: "), reason)
+        // The module not served; `since` above the server's height.
+        mock.failing = false
+        mock.served = false
+        read = await readNightFields(client, wallet) { _ in true }
+        reason = try XCTUnwrap(read.refusal?.reason)
+        XCTAssertTrue(reason.hasPrefix(time + "NotServed: the server does not serve "), reason)
+        mock.served = true
+        mock.height = 3
+        read = await readNightFields(client, wallet) { _ in true }
+        reason = try XCTUnwrap(read.refusal?.reason)
+        XCTAssertTrue(reason.hasPrefix(time + "SinceAhead: the server has not reached height 4"), reason)
+        XCTAssertEqual(wallet.state, before)
+        // The rows read and not saved: nothing kept.
+        mock.height = 20
+        storage.failingSuffix = Self.aloneKey
+        read = await readNightFields(client, wallet) { _ in true }
+        reason = try XCTUnwrap(read.refusal?.reason)
+        XCTAssertTrue(reason.hasPrefix(time + "Error: the store is full"), reason)
+        XCTAssertEqual(wallet.state, before)
     }
 
     // MARK: - a frame of the topic
@@ -652,9 +804,10 @@ final class UnshieldedTests: XCTestCase {
         XCTAssertEqual(frame.messages.count, 0)
         XCTAssertEqual(frame.unshielded, [UnshieldedChanges(
             address: followAddress, incompleteResponse: false,
-            spent: [UnshieldedChange(intentHash: a.intentHash, outputNo: a.outputNo, tokenType: night, value: "100", txIndex: 0, blockTime: nil)],
+            spent: [UnshieldedChange(intentHash: a.intentHash, outputNo: a.outputNo, tokenType: night, value: "100", txIndex: 0, blockTime: nil,
+                                     registeredForDustGeneration: false)],
             created: [UnshieldedChange(intentHash: mock.rows[1].intentHash, outputNo: mock.rows[1].outputNo, tokenType: night, value: "40", txIndex: 0,
-                                       blockTime: nil)])])
+                                       blockTime: nil, registeredForDustGeneration: false)])])
         XCTAssertEqual(frame.unshielded.first?.created.first?.key, mock.rows[1].key)
         // A height with no change of the address: a frame with no message.
         let quiet = try XCTUnwrap(frameOf(mock.block(), wallet))
@@ -741,10 +894,10 @@ final class UnshieldedTests: XCTestCase {
         XCTAssertEqual(wallet.state.outputs[0].row.spentHeight, 8)
         XCTAssertEqual(wallet.state.outputs[0].row.spentTxIndex, 0)
         XCTAssertEqual(wallet.state.outputs[0].row.blockTime, "2026-12-01T00:00:18.000Z", "the block time a route gave stays")
-        // A row a frame brought: the frame's height, no block time.
+        // A row a frame brought: the frame's height, no block time, the message's flag.
         XCTAssertEqual(wallet.state.outputs[2], UnshieldedOutput(row: UnshieldedRow(
             intentHash: mock.rows[2].intentHash, outputNo: mock.rows[2].outputNo, tokenType: night, value: "60", height: 8, txIndex: 0, blockTime: nil,
-            spentHeight: nil, spentTxIndex: nil)))
+            spentHeight: nil, spentTxIndex: nil, registeredForDustGeneration: false)))
         XCTAssertEqual(sums(wallet), ["\(night)=100", "\(otherToken)=3"])
         // The same frame again changes nothing; a height with no message moves the height alone.
         outcome = try apply(spending)

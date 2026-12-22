@@ -4,17 +4,18 @@
 //
 // - **The record** (`SentTransfer`): the transaction's hash, when it was sent, its kind (`unshielded`, or absent for a
 //   shielded transfer: the records kept before unshielded transfers existed read as shielded), the token, the amount
-//   and the recipient, the fee and the Dust chain that paid it, until when the chain takes it (`goodUntil`), the node's
+//   and the recipient, the fee and the Dust chains that paid it, until when the chain takes it (`goodUntil`), the node's
 //   verdict (`submitted`, `in block`, `finalized`, `refused`, or `unknown` when the node did not say), the blocks that
 //   took it with the times from the submission, and the reason of a failure. A transaction built for a dApp and handed
 //   back to its page unsubmitted (spec 00099, Part 4) is kept too, with the page's origin (`dapp`) and the verdict
 //   `returned` until the page has the wallet submit it: a transfer the page asked for (`makeTransfer`), or the fee of
-//   the page's own transaction (kind `fee`, which spends a Dust chain and no coin). Beside the web wallet's fields it keeps
+//   the page's own transaction (kind `fee`, which spends Dust chains and no coin). Beside the web wallet's fields it keeps
 //   the coins it spends (their positions) or, for an unshielded transfer, its outputs (as the web wallet keeps them),
 //   the change, which Details shows, and what settling found (`settled`). The records are JSON at
 //   `<wallet prefix>/transfers.json` (the web wallet's `<prefix>/transfers`), so Logout, which deletes everything under
-//   `wallet/<wallet identifier>/`, deletes them with the rest.
-// - **Marking** (`markSent`): the coins, the unshielded outputs and the Dust chain a transfer spends carry its hash
+//   `wallet/<wallet identifier>/`, deletes them with the rest. A record kept when a fee took one chain (`feeChain`) is
+//   read as a list of one (spec 00105, F1).
+// - **Marking** (`markSent`): the coins, the unshielded outputs and the Dust chains a transfer spends carry its hash
 //   (`sentIn`) from the moment the node takes it (its first status), so they are not offered again; a refusal or a
 //   drop takes the mark off. The marks are saved with what they mark, so they survive a restart.
 // - **Settling** (`settleSent`): a coin or an output a transfer marked is unmarked once it is seen spent (it then shows
@@ -68,8 +69,9 @@ public struct SentTransfer: Codable, Equatable, Sendable {
     public let to: String
     /// Specks, decimal.
     public let fee: String
-    /// The Dust chain that paid the fee, by its generation index.
-    public let feeChain: Int?
+    /// The Dust chains that paid the fee, by generation index, in the order the draft took them. A record stored when a
+    /// fee took one chain (`feeChain`) reads as a list of one.
+    public let feeChains: [Int]?
     /// Until when the chain takes it (its Dust spend's limit, and for an unshielded transfer its intent's time to live
     /// if that is earlier): after that, the coins and outputs it did not spend are free again.
     public let goodUntil: String
@@ -92,7 +94,7 @@ public struct SentTransfer: Codable, Equatable, Sendable {
     /// The origin of the dApp's page it was built for; nil for a transfer from the Send sheet.
     public var dapp: String?
 
-    public init(hash: String, at: String, kind: String? = nil, type: String, amount: String, to: String, fee: String, feeChain: Int?,
+    public init(hash: String, at: String, kind: String? = nil, type: String, amount: String, to: String, fee: String, feeChains: [Int]?,
                 goodUntil: String, status: SentStatus, positions: [Int], outputs: [String]? = nil, change: String?) {
         self.hash = hash
         self.at = at
@@ -101,7 +103,7 @@ public struct SentTransfer: Codable, Equatable, Sendable {
         self.amount = amount
         self.to = to
         self.fee = fee
-        self.feeChain = feeChain
+        self.feeChains = feeChains
         self.goodUntil = goodUntil
         self.status = status
         self.positions = positions
@@ -115,8 +117,36 @@ public struct SentTransfer: Codable, Equatable, Sendable {
     /// Whether it spends unshielded outputs: its token is an unshielded token.
     public var isUnshielded: Bool { kind == "unshielded" }
 
-    /// Whether it is the fee of a dApp's transaction: it spends a Dust chain alone.
+    /// Whether it is the fee of a dApp's transaction: it spends Dust chains alone.
     public var isFee: Bool { kind == "fee" }
+
+    /// A record as stored: its fee's chains in `feeChains`, or, kept when a fee took one chain, that one in `feeChain`.
+    private enum Stored: String, CodingKey { case feeChain }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        hash = try c.decode(String.self, forKey: .hash)
+        at = try c.decode(String.self, forKey: .at)
+        kind = try c.decodeIfPresent(String.self, forKey: .kind)
+        type = try c.decode(String.self, forKey: .type)
+        amount = try c.decode(String.self, forKey: .amount)
+        to = try c.decode(String.self, forKey: .to)
+        fee = try c.decode(String.self, forKey: .fee)
+        feeChains = try c.decodeIfPresent([Int].self, forKey: .feeChains)
+            ?? decoder.container(keyedBy: Stored.self).decodeIfPresent(Int.self, forKey: .feeChain).map { [$0] }
+        goodUntil = try c.decode(String.self, forKey: .goodUntil)
+        status = try c.decode(SentStatus.self, forKey: .status)
+        inBlock = try c.decodeIfPresent(SentBlock.self, forKey: .inBlock)
+        finalized = try c.decodeIfPresent(SentBlock.self, forKey: .finalized)
+        toInBlockMs = try c.decodeIfPresent(Double.self, forKey: .toInBlockMs)
+        toFinalizedMs = try c.decodeIfPresent(Double.self, forKey: .toFinalizedMs)
+        error = try c.decodeIfPresent(String.self, forKey: .error)
+        positions = try c.decode([Int].self, forKey: .positions)
+        outputs = try c.decodeIfPresent([String].self, forKey: .outputs)
+        change = try c.decodeIfPresent(String.self, forKey: .change)
+        settled = try c.decodeIfPresent(String.self, forKey: .settled)
+        dapp = try c.decodeIfPresent(String.self, forKey: .dapp)
+    }
 }
 
 extension SentTransfer {
@@ -126,7 +156,7 @@ extension SentTransfer {
         var m: [(String, JSONValue)] = [("hash", .string(hash)), ("at", .string(at))]
         if let kind { m.append(("kind", .string(kind))) }
         m += [("type", .string(type)), ("amount", .string(amount)), ("to", .string(to)), ("fee", .string(fee))]
-        if let feeChain { m.append(("feeChain", .number(JSONNumber(feeChain)))) }
+        if let feeChains { m.append(("feeChains", .array(feeChains.map { .number(JSONNumber($0)) }))) }
         m += [("goodUntil", .string(goodUntil)), ("status", .string(status.rawValue))]
         if let inBlock { m.append(("inBlock", block(inBlock))) }
         if let finalized { m.append(("finalized", block(finalized))) }
@@ -152,16 +182,26 @@ func loadTransfers(_ storage: Storage, prefix: String) throws -> [SentTransfer] 
 }
 
 extension Wallet {
-    /// Keeps `transfer`: a new record is added at the end, one with the same hash replaced. Written at once.
+    /// Keeps `transfer`: a new record is added at the end, one with the same hash replaced, keeping what `settleSent`
+    /// found for it (a record is kept before its submission ends, while a sync may settle it). Written at once; when the
+    /// write fails, the records in memory stay as they were.
     public func record(_ transfer: SentTransfer) throws {
-        if let i = transfers.firstIndex(where: { $0.hash == transfer.hash }) { transfers[i] = transfer } else { transfers.append(transfer) }
-        try saveTransfers()
+        var next = transfers
+        if let i = next.firstIndex(where: { $0.hash == transfer.hash }) {
+            var replacing = transfer
+            replacing.settled = replacing.settled ?? next[i].settled
+            next[i] = replacing
+        } else {
+            next.append(transfer)
+        }
+        try saveTransfers(next)
+        transfers = next
     }
 
-    func saveTransfers() throws {
+    func saveTransfers(_ records: [SentTransfer]? = nil) throws {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]
-        try shielded.storage.write(transfersKey(storagePrefix), try encoder.encode(transfers))
+        try shielded.storage.write(transfersKey(storagePrefix), try encoder.encode(records ?? transfers))
     }
 
     /// Writes both halves, and the unshielded rows once read, as they are held in memory, as a sync that passed leaves
@@ -172,19 +212,19 @@ extension Wallet {
         if let half = unshielded, half.state.height != nil { try half.save() }
     }
 
-    /// Marks the coins at `positions`, the unshielded outputs named in `outputs` ("intent hash/output number") and the
-    /// Dust chain `chain` as spent by the transfer `hash`, or, with `hash` nil, takes the marks off them: the web wallet's
-    /// `mark` in `submitSend`. Both halves are saved, and the unshielded rows when the transfer spends some
-    /// (`unshieldedChanged`).
-    public func markSent(_ hash: String?, positions: [Int], outputs: [String] = [], chain: Int?) throws {
+    /// Marks the coins at `positions`, the unshielded outputs named in `outputs` ("intent hash/output number") and each
+    /// Dust chain in `chains` (by generation index) as spent by the transfer `hash`, or, with `hash` nil, takes the marks
+    /// off them: the web wallet's `mark` in `submitSend`. Both halves are saved, and the unshielded rows when the
+    /// transfer spends some (`unshieldedChanged`). The marks are made in memory first, and stay there when a save fails.
+    public func markSent(_ hash: String?, positions: [Int], outputs: [String] = [], chains: [Int]) throws {
         for i in shielded.state.coins.indices where positions.contains(shielded.state.coins[i].position) {
             shielded.state.coins[i].sentIn = hash
         }
         if let half = unshielded, !outputs.isEmpty {
             for i in half.state.outputs.indices where outputs.contains(half.state.outputs[i].row.key) { half.state.outputs[i].sentIn = hash }
         }
-        if let dust, let chain {
-            for i in dust.state.chains.indices where dust.state.chains[i].index == chain { dust.state.chains[i].sentIn = hash }
+        if let dust {
+            for i in dust.state.chains.indices where chains.contains(dust.state.chains[i].index) { dust.state.chains[i].sentIn = hash }
         }
         try shielded.save()
         try dust?.save()
@@ -192,7 +232,7 @@ extension Wallet {
     }
 
     /// A coin or an output a transfer marked is unmarked once it is seen spent; once the chain can no longer take the
-    /// transfer (`now` past its `goodUntil`, milliseconds since 1970), every coin, output and chain it marked is
+    /// transfer (`now` past its `goodUntil`, milliseconds since 1970), every coin, output and Dust chain it marked is
     /// unmarked. The web wallet's `#settleSent`; the records say what was found (`settled`). `scope`: the coins and the
     /// chains, after a sync; the unshielded outputs, after a read of their routes or a frame of their topic (the coins
     /// and the chains are a sync's, which may be running). A sync settles before it reads the unshielded routes, on rows

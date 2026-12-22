@@ -139,6 +139,7 @@ from a Zswap seed).
 | A read | With nothing held: every page of `outputs` as of the first page's height, then `changes` since that height. With rows held: `changes` since the height held. A read is applied and saved only when every page came, each is of the route's shape and of the first page's height and hash, no row is above that height, and no row contradicts another or a row held (another type, value or creation for the same output, or a spend taken back or moved); otherwise (a malformed answer, a cursor that repeats, `since-above-height` too) the rows stay as they were. A later read may add a spend to an output held |
 | In a sync | After the two halves, as a phase `unshielded` of the same report. It passes or fails alone: its failure is `SyncReport.unshielded.error` and the view's `problem`, never the sync's error. A `404` is "not served" (`served` false), not an error |
 | State | `{address, height, hash, outputs}` with a mark per output a transfer of this wallet spends (`sentIn`), the third, optional member of the wallet's record (`wallet.plist`). A record written before it loads without it |
+| Whether an output generates Dust | Each row keeps `registeredForDustGeneration` (spec 00105, Decision 11): `true` or `false`, none where the server gives null (it has no `core-dust-generations`) or nothing; another value refuses the row. A row that does not say (a frame's, a server's without the module) never takes the flag held away, as it never takes the block time away. A row stored before the flag was kept has none |
 | In a report | The request's path shows `unshielded/outputs?address=…` with `&since=N` or `&cursor=…` after it: neither the address nor the cursor |
 | The view | `WalletView.unshielded`: the address, `served`, `problem`, the height, the outputs, a balance per token type (the sum of the rows with no spent height, and of those no transfer sent spends), the topic's state, the last read. NIGHT is the token type of 64 zeros |
 
@@ -192,12 +193,14 @@ the unproved transaction with the ledger crate (`midnight-ledger-v9` 1.0.2, the 
 
 - **`transferInputs(_:now:)`**: the coins of the token that can be spent now, the ones that pay the amount
   (`chooseCoins`: the smallest that holds it, or the largest first), each coin's commitment checked and its path to the
-  last sync's root (no request); the most valuable Dust chain that can pay now (`feeChains`), its coin, Night record,
-  both paths and their roots (`dustFee`), with at least a minute left of the grace period; the ledger parameters the
-  last sync read. A refusal is in the web wallet's words.
+  last sync's root (no request); every Dust chain that can pay now, those worth 0 included, in ascending generation
+  index (`feeChains`), each with its coin, Night record, both paths and their roots (`dustFee`), with at least a minute
+  left of the grace period; the ledger parameters the last sync read. A refusal is in the web wallet's words.
 - **`draft(_:now:)`**: the Rust library's `draftTransfer`, then each spend's nullifier checked against the coin's. The
-  result, a `DraftedTransfer`, holds the review (the coins spent, the payment's and the change's commitments, the root,
-  the fee and its rounds, the chain that pays, the end of the grace period) and the unproved transaction.
+  library chooses which chains pay as midnight-wallet does (spec 00105, F1): the smallest worth more than 0 first, a
+  retry largest first when those run out. The result, a `DraftedTransfer`, holds the review (the coins spent, the
+  payment's and the change's commitments, the root, the fee and its passes, the chains that pay it in the order taken
+  with what each pays, the end of the grace period) and the unproved transaction.
 - **The unproved transaction is a secret**: its proofs' inputs hold the coin and Dust secret keys. `DraftedTransfer`
   hands its bytes out only inside `withTransaction { … }`, never writes them, and zeroes them at `clear()` or when
   released. The secret keys stay in the Rust library's `WalletKeys`.
@@ -205,6 +208,42 @@ the unproved transaction with the ledger crate (`midnight-ledger-v9` 1.0.2, the 
   encoding is a byte shorter shifts the transaction's size and the fee. Two builds of one transfer can differ in the
   fee by a few thousandths of a percent.
 - **The amount** is read with a dot or a comma as its decimal separator; a comma typed in the Send form shows as a dot.
+- **Every coin synced before the draft** (spec 00105, Decision 8). A sync reads one padded call to each group table
+  (`paths`, `generation-paths`): a coin or Dust chain whose group did not fit waits for a later sync, and a chain whose
+  Night record a topic message rewrote has no generation path for it. Such a coin still counts in what the Send form
+  allows. Before each draft (a transfer, a NIGHT transfer, a dApp's fee), however recent the last sync, the wallet
+  checks the coins the transfer chooses and every Dust chain that can pay, a chain found and not checked yet included,
+  or the Dust half itself while no private read of it passed (`notSynced`); while something is not synced at its
+  module's last sync, it runs a sync in which that module's tables read every group missing, in as many padded calls as
+  they take (`syncFor`; a transfer's step **Paths**), and checks again. At most 3 such syncs, failed or not, and none
+  for a module the server does not serve. Only then does it refuse (`NotSynced`), naming each coin (by position) or
+  chain (by generation index), why, and the last sync's failure; a dApp's page is told how many, not which
+  (`NotSynced.forPage`). The app makes the last check and the draft in one request of the wallet's line, the follower's
+  messages held from the first sync to the draft's end (`WalletModel.draftSynced`). A dApp's fee is drafted first with
+  the wallet as it is (`draftDappBalanceBeforeSync`): while something is not synced, with no chain offered, so that a fee
+  the Dust the transaction carries pays whole (Decision 6) takes none and needs no sync; only a fee that takes a chain
+  waits for the syncs and is drafted again, as the web wallet's `draftBalance`. When those syncs leave something not
+  synced, the fee is priced once more against the carried Dust alone, under the parameters the syncs read, before the
+  refusal stands (`draftDappFeeSyncing`). A `NotSynced` stands only when something is still not synced once the
+  messages held during the syncs are applied, and a transfer's step **Paths** counts its syncs against step **Build**'s
+  bound of 3.
+- **A dApp's fee allowance** (spec 00105, Decisions 10 and 11). A Dust registration in a dApp's transaction may let its
+  NIGHT pay part of the fee. The library counts that NIGHT from this wallet's unshielded rows (`nightOutputs`: every
+  unspent NIGHT row, its block time to the millisecond, or the draft's time when it has none, so it generated nothing,
+  and its flag), at the draft and at the check before the hand-back, from the same rows (`DraftedDappBalance.night`).
+  It refuses `InvalidRequest`, in the web wallet's words, an allowance of another key, one whose NIGHT the rows hold
+  without the flag, and one above what the NIGHT generated (a row not held counts 0). Only the library knows which
+  NIGHT a transaction registers, so before the draft the connector finds which rows without a block time or a flag the
+  draft counts (`countsNightOf`: a draft with those rows' flags left out refuses for the flag) and reads what they lack
+  (`Wallet.readNightRows`: `changes` above the lowest of them, every page, only those two fields taken). A read that
+  fails refuses `InternalError` in the web wallet's words: the creation time of the NIGHT when a counted row has no
+  block time, else whether it generates Dust. After a refusal above what the NIGHT generated, the wallet reads its
+  unshielded rows once more and drafts again only if they changed (`draftConnectorDappFee`); both drafts' syncs count
+  against one bound of 3.
+- **A dApp's transaction too slow to dismiss** (spec 00105, Decision 13). The library's draft prices the whole as it
+  will be sealed and refuses `InvalidRequest`, in its own words, one that would take longer to dismiss than the ledger
+  allows for its size ("this transaction would take X to dismiss, more than the Y the ledger allows for its size"),
+  before anything is approved or proved. The app passes the refusal to the page as the draft's others.
 
 ## The node's client
 

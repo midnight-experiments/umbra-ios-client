@@ -65,9 +65,10 @@ final class UnshieldedTransferTests: XCTestCase {
         return try! keysFromSecret(phrase).addresses(network: SentTransferTests.fixture["network"]!.string!).unshielded!
     }()
 
-    /// The synthetic chain's wallet, reading its unshielded tokens, with the made-up rows read up to height 1000.
-    private static func seeded(_ storage: Storage, rows: [UnshieldedRow]? = nil) throws -> Wallet {
-        let wallet = try SentTransferTests.seeded(storage, unshielded: true)
+    /// The synthetic chain's wallet, reading its unshielded tokens, with the made-up rows read up to height 1000. With
+    /// `feeCase`, its Dust is that fee case's of the fixture.
+    private static func seeded(_ storage: Storage, rows: [UnshieldedRow]? = nil, feeCase: String? = nil) throws -> Wallet {
+        let wallet = try SentTransferTests.seeded(storage, unshielded: true, feeCase: feeCase)
         let half = try XCTUnwrap(wallet.unshielded)
         half.state.outputs = (rows ?? [a, b, c, d, spentRow, markedRow, otherRow]).map { UnshieldedOutput(row: $0) }
         if rows == nil, let i = half.state.outputs.firstIndex(where: { $0.row == markedRow }) {
@@ -104,7 +105,7 @@ final class UnshieldedTransferTests: XCTestCase {
 
     private static func record(_ hash: String, outputs: [String], goodUntil: String = "2026-12-02T00:31:20.000Z") -> SentTransfer {
         SentTransfer(hash: hash, at: "2026-12-02T00:01:21.000Z", kind: "unshielded", type: night, amount: "1000000", to: recipient,
-                     fee: "1603812893287250", feeChain: 1, goodUntil: goodUntil, status: .submitted, positions: [], outputs: outputs, change: "500000")
+                     fee: "1603812893287250", feeChains: [1], goodUntil: goodUntil, status: .submitted, positions: [], outputs: outputs, change: "500000")
     }
 
     // MARK: - what a draft takes
@@ -121,7 +122,8 @@ final class UnshieldedTransferTests: XCTestCase {
         XCTAssertEqual(inputs.unshielded.outputs.map(\.value), ["5000000", "2000000", "1500000", "500000"])
         XCTAssertEqual(inputs.unshielded.outputs.map(\.height), [990, 991, 992, 992])
         XCTAssertTrue(inputs.unshielded.outputs.allSatisfy { Bytes.hex($0.tokenType) == night })
-        XCTAssertEqual(inputs.feeChain.chain.index, 1)
+        XCTAssertEqual(inputs.feeChains.map(\.chain.index), [1])
+        XCTAssertEqual(inputs.dust.map(\.generationIndex), [1])
         XCTAssertEqual(inputs.network, "local-test")
         // The chain the node is checked against: the Dust state's.
         XCTAssertEqual(inputs.genesis, try XCTUnwrap(wallet.dust?.state.manifest?.genesis))
@@ -169,12 +171,27 @@ final class UnshieldedTransferTests: XCTestCase {
                        "the server gave the output \(half.state.outputs[i].row.key) a number the ledger does not hold")
         half.state.outputs[i].row.outputNo = 1
         // A Dust chain that pays a transfer already sent cannot pay this one.
-        try wallet.markSent("aa", positions: [], chain: 1)
+        try wallet.markSent("aa", positions: [], chains: [1])
         XCTAssertEqual(asked(half: half, dust: wallet.dust),
-                       "no Dust coin of this wallet can pay a fee now: each is waiting for a sync to read its paths, or pays a transfer already sent")
+                       "no Dust coin of this wallet can pay a fee now: it holds none, or each pays a transfer already sent")
     }
 
     // MARK: - the draft
+
+    /// The fee from every Dust chain that can pay (spec 00105, F1): the library is given the pool, in ascending index,
+    /// and takes the smaller chain whole, then the larger; given the larger alone, it would pay it all.
+    func testTheFeeIsPaidByTheChainsTheLibraryChooses() throws {
+        let wallet = try Self.seeded(MemoryStorage(), feeCase: "coins worth less than the fee taken first, completed by the next")
+        let inputs = try Self.inputs(wallet, "1000000")
+        XCTAssertEqual(inputs.feeChains.map(\.chain.index), [0, 1])
+        XCTAssertEqual(inputs.dust.map(\.generationIndex), [0, 1])
+        let drafted = try draftUnshieldedTransfer(keys: wallet.keys, inputs: inputs)
+        drafted.clear()
+        let r = drafted.review
+        XCTAssertEqual(r.feeChains.map(\.chain), [0, 1])
+        XCTAssertEqual(r.feeChains.first?.pays, inputs.feeChains[0].value, "the smaller chain pays its whole value")
+        XCTAssertEqual(r.feeChains.reduce(Decimal(0)) { $0 + Decimal(string: $1.pays)! }, Decimal(string: r.fee)!)
+    }
 
     /// The library's draft: the output its review spends, the change, the height, the limits; the bytes held until
     /// cleared.
@@ -190,7 +207,8 @@ final class UnshieldedTransferTests: XCTestCase {
         XCTAssertEqual(r.to, Self.recipient)
         XCTAssertEqual(Bytes.hex(r.tokenType), night)
         XCTAssertEqual(r.syncedHeight, 1000)
-        XCTAssertEqual(r.feeChain, 1)
+        XCTAssertEqual(r.feeChains.map(\.chain), [1])
+        XCTAssertEqual(r.feeChains.map(\.pays), [r.fee])
         XCTAssertGreaterThan(compareDecimal(r.fee, "0"), 0)
         XCTAssertEqual(r.ttl, Self.now + 30 * 60)
         XCTAssertEqual(r.goodUntil, min(drafted.inputs.dustGoodUntil, r.ttl))
@@ -256,7 +274,7 @@ final class UnshieldedTransferTests: XCTestCase {
     func testMarksKeepTheOutputsFromTheNextTransferUntilTakenOff() throws {
         let storage = MemoryStorage()
         let wallet = try Self.seeded(storage)
-        try wallet.markSent("aa", positions: [], outputs: [c.key], chain: 1)
+        try wallet.markSent("aa", positions: [], outputs: [c.key], chains: [1])
         let again = try Self.reopened(storage, like: wallet)
         let half = try XCTUnwrap(again.unshielded)
         XCTAssertEqual(half.state.outputs.first { $0.row.key == c.key }?.sentIn, "aa")
@@ -265,7 +283,7 @@ final class UnshieldedTransferTests: XCTestCase {
         XCTAssertEqual(again.dust?.state.chains.first?.sentIn, "aa")
         XCTAssertEqual(again.shielded.state.coins.filter { $0.sentIn != nil }.count, 0, "an unshielded transfer marks no coin")
         // A refusal: the marks off.
-        try again.markSent(nil, positions: [], outputs: [c.key], chain: 1)
+        try again.markSent(nil, positions: [], outputs: [c.key], chains: [1])
         let third = try Self.reopened(storage, like: wallet)
         XCTAssertEqual(third.unshielded?.spendable(type: night).map(\.row.key), [a, b, c, d].map(\.key))
         XCTAssertNil(third.dust?.state.chains.first?.sentIn)
@@ -280,12 +298,12 @@ final class UnshieldedTransferTests: XCTestCase {
         let first = try Self.draft(wallet, "1000000")
         defer { first.clear() }
         XCTAssertEqual(first.outputKeys, [c.key])
-        try wallet.markSent("aa", positions: [], outputs: first.outputKeys, chain: nil)
+        try wallet.markSent("aa", positions: [], outputs: first.outputKeys, chains: [])
         let second = try Self.draft(wallet, "1000000")
         defer { second.clear() }
         XCTAssertEqual(second.outputKeys, [b.key])
         XCTAssertTrue(Set(first.outputKeys).isDisjoint(with: second.outputKeys))
-        try wallet.markSent("bb", positions: [], outputs: second.outputKeys, chain: nil)
+        try wallet.markSent("bb", positions: [], outputs: second.outputKeys, chains: [])
         XCTAssertTrue(refusal { try Self.draft(wallet, "5500001") }.contains("the outputs that can be spent now hold 5500000, less than 5500001"))
     }
 
@@ -297,7 +315,7 @@ final class UnshieldedTransferTests: XCTestCase {
         let storage = MemoryStorage()
         let wallet = try Self.seeded(storage)
         try wallet.record(Self.record("aa", outputs: [c.key]))
-        try wallet.markSent("aa", positions: [], outputs: [c.key], chain: 1)
+        try wallet.markSent("aa", positions: [], outputs: [c.key], chains: [1])
         let before = try millisecondsOf(iso: "2026-12-02T00:05:00Z")
         XCTAssertFalse(try wallet.settleSent(now: before, scope: .unshielded))
         XCTAssertFalse(try wallet.settleSent(now: before))
@@ -326,7 +344,7 @@ final class UnshieldedTransferTests: XCTestCase {
         let storage = MemoryStorage()
         let wallet = try Self.seeded(storage)
         try wallet.record(Self.record("aa", outputs: [c.key]))
-        try wallet.markSent("aa", positions: [], outputs: [c.key], chain: 1)
+        try wallet.markSent("aa", positions: [], outputs: [c.key], chains: [1])
         let after = try millisecondsOf(iso: "2026-12-02T00:31:21Z")
         XCTAssertTrue(try wallet.settleSent(now: after))
         XCTAssertNil(wallet.dust?.state.chains.first?.sentIn, "the chain is the sync's")
@@ -350,11 +368,11 @@ final class UnshieldedTransferTests: XCTestCase {
         let storage = MemoryStorage()
         let wallet = try Self.seeded(storage)
         try wallet.record(Self.record("aa", outputs: [c.key]))
-        try wallet.markSent("aa", positions: [], outputs: [c.key], chain: 1)
-        var shielded = SentTransfer(hash: "bb", at: "2026-12-02T00:01:22.000Z", type: night, amount: "1", to: "x", fee: "1", feeChain: nil,
+        try wallet.markSent("aa", positions: [], outputs: [c.key], chains: [1])
+        var shielded = SentTransfer(hash: "bb", at: "2026-12-02T00:01:22.000Z", type: night, amount: "1", to: "x", fee: "1", feeChains: nil,
                                     goodUntil: "2026-12-02T00:31:20.000Z", status: .submitted, positions: [3], change: nil)
         try wallet.record(shielded)
-        try wallet.markSent("bb", positions: [3], chain: nil)
+        try wallet.markSent("bb", positions: [3], chains: [])
         XCTAssertFalse(try wallet.settleSent(now: try millisecondsOf(iso: "2026-12-02T00:31:20Z"), scope: .unshielded), "not past its limit yet")
         let after = try millisecondsOf(iso: "2026-12-02T00:31:21Z")
         XCTAssertTrue(try wallet.settleSent(now: after, scope: .unshielded))
@@ -385,21 +403,22 @@ final class UnshieldedTransferTests: XCTestCase {
         XCTAssertEqual(again.transfers, [r])
         XCTAssertTrue(again.transfers[0].isUnshielded)
         guard case let .object(fields) = r.json else { return XCTFail("not an object") }
-        XCTAssertEqual(fields.map(\.0), ["hash", "at", "kind", "type", "amount", "to", "fee", "feeChain", "goodUntil", "status", "positions", "outputs",
+        XCTAssertEqual(fields.map(\.0), ["hash", "at", "kind", "type", "amount", "to", "fee", "feeChains", "goodUntil", "status", "positions", "outputs",
                                          "change"])
         XCTAssertEqual(r.json["kind"]?.string, "unshielded")
         XCTAssertEqual(r.json["outputs"]?.array, [.string(c.key)])
         XCTAssertEqual(try again.view().json["send"]?["sent"]?.array?.first?["kind"]?.string, "unshielded")
-        let shielded = SentTransfer(hash: "bb", at: "2026-12-02T00:01:22.000Z", type: night, amount: "1", to: "x", fee: "1", feeChain: 1,
+        let shielded = SentTransfer(hash: "bb", at: "2026-12-02T00:01:22.000Z", type: night, amount: "1", to: "x", fee: "1", feeChains: [1],
                                     goodUntil: "2026-12-02T03:00:20.000Z", status: .submitted, positions: [3], change: nil)
         guard case let .object(plain) = shielded.json else { return XCTFail("not an object") }
-        XCTAssertEqual(plain.map(\.0), ["hash", "at", "type", "amount", "to", "fee", "feeChain", "goodUntil", "status", "positions", "change"])
+        XCTAssertEqual(plain.map(\.0), ["hash", "at", "type", "amount", "to", "fee", "feeChains", "goodUntil", "status", "positions", "change"])
         let before = #"{"hash":"cc","at":"2026-12-02T00:01:23.000Z","type":"\#(night)","amount":"1","to":"x","fee":"1","feeChain":1,"# +
             #""goodUntil":"2026-12-02T03:00:20.000Z","status":"submitted","positions":[3],"change":null}"#
         let old = try JSONDecoder().decode(SentTransfer.self, from: Data(before.utf8))
         XCTAssertNil(old.kind)
         XCTAssertNil(old.outputs)
         XCTAssertFalse(old.isUnshielded)
+        XCTAssertEqual(old.feeChains, [1])
     }
 
     private static func reopened(_ storage: Storage, like wallet: Wallet) throws -> Wallet {

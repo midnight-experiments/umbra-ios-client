@@ -134,12 +134,35 @@ final class StandInShielded: @unchecked Sendable {
     }
 }
 
+/// In front of `ShieldedWithTables`: `answer` answers the requests it takes (nil passes one on); `/shielded/…` goes to
+/// the stand-in module, any other path is answered `404` in the core's envelope. Every request's path is kept.
+final class RoutedTransport: HTTPTransport, @unchecked Sendable {
+    let shielded: ShieldedWithTables
+    let answer: (HTTPRequest) -> HTTPResponse?
+    private let lock = NSLock()
+    private var pathsNow: [String] = []
+
+    init(_ module: StandInShielded, answer: @escaping (HTTPRequest) -> HTTPResponse?) {
+        shielded = ShieldedWithTables(module)
+        self.answer = answer
+    }
+
+    var paths: [String] { lock.withLock { pathsNow } }
+
+    func send(_ request: HTTPRequest) async throws -> HTTPResponse {
+        lock.withLock { pathsNow.append(request.url.path) }
+        if let answered = answer(request) { return answered }
+        return try await shielded.send(request)
+    }
+}
+
 final class TopicTests: XCTestCase {
     /// A wallet with no Dust half as a sync at height `h` of the stand-in left it: the files of that height, scanned, its
     /// manifest, and a coin whose nullifier is the stand-in's entry 7. `finds`: the scan vector's wallet A, whose scan
     /// finds entries of the chain; else the BIP-39 test phrase, whose scan finds none. `delay`: blocks before a private
     /// read.
-    func wallet(_ module: StandInShielded, at h: Int, finds: Bool = false, delay: Int = 0, storage: Storage = MemoryStorage()) throws -> Wallet {
+    func wallet(_ module: StandInShielded, at h: Int, finds: Bool = false, delay: Int = 0, storage: Storage = MemoryStorage(),
+                transport: HTTPTransport? = nil) throws -> Wallet {
         let keys: WalletKeys
         if finds {
             let scan = try vectorJSON("commitments-file/scan.json")
@@ -153,7 +176,7 @@ final class TopicTests: XCTestCase {
         options.readDelay = delay
         options.sync.expectedGenesis = StandInShielded.genesis
         options.sync.heightAheadSeconds = 0.02
-        let wallet = try Wallet.withKeys(server: "http://stand-in", keys: keys, options: options, storage: storage, transport: module.transport,
+        let wallet = try Wallet.withKeys(server: "http://stand-in", keys: keys, options: options, storage: storage, transport: transport ?? module.transport,
                                          scanner: CoreScanner(threads: 2))
         XCTAssertNil(wallet.dust)
         let w = wallet.shielded
@@ -296,6 +319,74 @@ final class TopicTests: XCTestCase {
         XCTAssertFalse(module.lines(from: before).contains { $0.contains("/1005/") })
     }
 
+    /// A wallet whose scan finds coins at the server's 5, its delay 3 blocks: a frame of 1005, a height no server reached,
+    /// is a gap; the update it asks for is refused at 1005 and reads every file as of 5. Neither the frame's height nor the
+    /// refused target counts as seen, so what was found waits for its delay (spec 00105, B1).
+    func testAFrameOfAHeightNoServerReachedDoesNotHastenThePrivateRead() async throws {
+        let module = try StandInShielded(height: 5)
+        let wallet = try self.wallet(module, at: 2, finds: true, delay: 3)
+        wallet.filesAt = (2, nil)
+        let follow = wallet.follow()
+        let owner = TopicOwner(wallet, follow)
+        let loop = Task { await owner.run(tailReadSeconds: 5) }
+        let socket = try await self.follow(owner)
+        socket.feed.yield(.message(frame(module, 1005)))
+        try await until("the files at the server's height") { await owner.filesAt == 5 }
+        try await sleep(0.3)
+        let lines = module.lines()
+        XCTAssertTrue(lines.contains { $0.hasPrefix("shielded/1005/file/") && $0.hasSuffix(" 409") }, lines.joined(separator: "\n"))
+        XCTAssertFalse(lines.contains { $0.hasSuffix("/manifest 200") }, "no private read: \(lines.joined(separator: "\n"))")
+        let pending = await owner.pending, seen = await owner.heightSeen, readIn = await owner.readIn
+        XCTAssertEqual(pending, [6, 8, 9])
+        XCTAssertEqual(seen, 5)
+        XCTAssertEqual(readIn, 3)
+        await owner.stop()
+        await loop.value
+        try await until("no work running") { await !owner.busy }
+    }
+
+    /// A sync whose shielded half read privately at 5 and whose Dust half's private read was refused `410` (the target
+    /// moves to 7): both halves read their files as of 7, and the shielded half reads privately again at 7, so it ends at
+    /// the height its files are at (spec 00105, B3, Decision 2). Dust, answered `404` from then on, is left out.
+    func testATargetMovedAfterAHalfsPrivateReadReadsThatHalfAgain() async throws {
+        let module = try StandInShielded(height: 5)
+        let refused = Guarded(wrappedValue: false)
+        let transport = RoutedTransport(module) { request in
+            let path = request.url.path
+            guard path.hasPrefix("/dust/") else { return nil }
+            if refused.wrappedValue { return StandInUnshielded.notFound(path) }
+            if path.hasSuffix("/manifest") {
+                refused.wrappedValue = true
+                module.height = 7
+                let body = #"{"code":"height-gone","message":"refused by the stand-in","latest":7,"manifest":"/dust/7/manifest"}"#
+                return HTTPResponse(status: 410, headers: ["content-type": "application/json", "x-umbra-height": "7"], body: Data(body.utf8))
+            }
+            return HTTPResponse(status: 416, headers: ["content-range": "bytes */0", "x-umbra-height": String(module.height)], body: Data())
+        }
+        var options = WalletOptions()
+        options.sync.expectedGenesis = StandInShielded.genesis
+        options.sync.heightAheadSeconds = 0.02
+        let wallet = try Wallet.withKeys(server: "http://stand-in", keys: try keysFromSecret(followPhrase), options: options, storage: MemoryStorage(),
+                                         transport: transport, scanner: CoreScanner(threads: 2))
+        XCTAssertNotNil(wallet.dust)
+        let w = wallet.shielded
+        w.state.genesis = StandInShielded.genesis
+        w.state.manifest = module.manifest(at: 2)
+        w.commitments = module.file("commitments", at: 2)
+        w.nullifiers = module.file("nullifiers", at: 2)
+        w.state.scanned = w.commitmentsHeld
+        w.state.filesHeight = 2
+        let report = try await wallet.sync()
+        XCTAssertNil(report.error, report.error ?? "")
+        let paths = transport.paths
+        XCTAssertTrue(paths.contains("/shielded/5/manifest"), paths.joined(separator: "\n"))
+        XCTAssertTrue(paths.contains("/dust/5/manifest"), paths.joined(separator: "\n"))
+        XCTAssertTrue(paths.contains("/shielded/7/manifest"), "a second private read at the new target: \(paths.joined(separator: "\n"))")
+        XCTAssertEqual(w.state.manifest?.height, 7, "the shielded half at the height its files are at")
+        XCTAssertEqual(w.state.filesHeight, 7)
+        XCTAssertEqual(w.commitments, module.file("commitments", at: 7))
+    }
+
     /// A target height that left the server's window (`410 height-gone`): the update moves to the latest height the
     /// refusal names and reads every file as of it.
     func testATargetGoneMovesEveryFileToTheLatestHeight() async throws {
@@ -432,6 +523,8 @@ final class TopicTests: XCTestCase {
         var lastOutcome: SocketOutcome? { follow.socketView.log.last?.messages.first?.outcome }
         var frames: Int { follow.socketView.frames }
         var reportKinds: [String] { wallet.reports.map(\.kind) }
+        var heightSeen: Int? { wallet.heightSeen }
+        var readIn: Int? { wallet.readIn }
         func stop() { follow.stop() }
     }
 
@@ -667,5 +760,151 @@ final class TopicTests: XCTestCase {
         wallet.stopFollowing()
         XCTAssertEqual(try storage.read(key).map { [UInt8]($0) }, module.file("commitments", at: 4))
         XCTAssertEqual(module.count, 0, "nothing sent")
+    }
+
+    /// The ledger parameters read at one sync, then answered `503` at the next: the wallet holds none after it, so a
+    /// draft refuses and a transfer syncs first (spec 00105, B4).
+    func testAFailedParameterReadLeavesNoParameters() async throws {
+        let module = try StandInShielded(height: 5)
+        let reads = Guarded(wrappedValue: 0)
+        let transport = RoutedTransport(module) { request in
+            guard request.url.path == "/chain/parameters" else { return nil }
+            reads.wrappedValue += 1
+            if reads.wrappedValue == 1 {
+                return HTTPResponse(status: 200, headers: ["content-type": "application/json"], body: Data(#"{"parameters":"00","shieldedRootTtl":3600}"#.utf8))
+            }
+            return HTTPResponse(status: 503, headers: ["content-type": "application/json"],
+                                body: Data(#"{"error":{"code":"unavailable","message":"the node is not reachable"}}"#.utf8))
+        }
+        let wallet = try self.wallet(module, at: 2, transport: transport)
+        _ = try await wallet.sync()
+        XCTAssertEqual(wallet.parameters?["parameters"]?.string, "00")
+        module.height = 6
+        let second = try await wallet.sync()
+        XCTAssertNil(second.error, "a note, not the sync's error")
+        XCTAssertEqual(reads.wrappedValue, 2)
+        XCTAssertNil(wallet.parameters, "none held after the failed read")
+        XCTAssertThrowsError(try wallet.transferInputs(TransferRequest(tokenType: Data(count: 32), amount: "1", to: "x"), now: 0)) { error in
+            XCTAssertEqual(errorMessage(error), "the server gave no ledger parameters: the fee cannot be priced")
+        }
+    }
+
+    /// A private read that fails (the stand-in serves no masks) is not made again before a new height arrives: the
+    /// follower runs a due read at once, and would otherwise send them back to back. At the next height it is made once
+    /// more (spec 00105, B6).
+    func testAPrivateReadThatFailedWaitsForANewHeight() async throws {
+        let module = try StandInShielded(height: 2)
+        let wallet = try self.wallet(module, at: 2, finds: true, delay: 0)
+        wallet.filesAt = (2, nil)
+        let follow = wallet.follow()
+        let owner = TopicOwner(wallet, follow)
+        let loop = Task { await owner.run(tailReadSeconds: 5) }
+        let socket = try await self.follow(owner)
+        for h in [3, 4] {
+            module.height = h
+            socket.feed.yield(.message(frame(module, h)))
+            try await until("the private read at \(h)") { self.privateRead(module.lines(), at: h) }
+            try await sleep(0.5)
+            let lines = module.lines()
+            XCTAssertEqual(lines.filter { $0 == "shielded/\(h)/manifest 200" }.count, 1, lines.joined(separator: "\n"))
+            let left = await owner.readIn
+            XCTAssertEqual(left, 1, "the read waits for a new height")
+        }
+        await owner.stop()
+        await loop.value
+        try await until("no work running") { await !owner.busy }
+    }
+
+    /// A pass that fails before its private read (the store full: the files' save refused) is not run again before a
+    /// new height arrives either: one update a height, not updates back to back (spec 00105, B6).
+    func testAPassThatFailedBeforeItsPrivateReadWaitsForANewHeight() async throws {
+        let module = try StandInShielded(height: 2)
+        let storage = FailingStorage()
+        let wallet = try self.wallet(module, at: 2, finds: true, delay: 0, storage: storage)
+        wallet.filesAt = (2, nil)
+        storage.failingSuffix = "/commitments"
+        let follow = wallet.follow()
+        let owner = TopicOwner(wallet, follow)
+        let loop = Task { await owner.run(tailReadSeconds: 5) }
+        let socket = try await self.follow(owner)
+        for (i, h) in [3, 4].enumerated() {
+            module.height = h
+            socket.feed.yield(.message(frame(module, h)))
+            try await until("the update at \(h)") { await owner.reportKinds.filter { $0 == "update" }.count > i }
+            try await sleep(0.5)
+            let updates = await owner.reportKinds.filter { $0 == "update" }.count
+            XCTAssertEqual(updates, i + 1, "one update at \(h)")
+        }
+        let lines = module.lines()
+        XCTAssertFalse(lines.contains { $0.hasSuffix("/manifest 200") }, "no private read: \(lines.joined(separator: "\n"))")
+        await owner.stop()
+        await loop.value
+        try await until("no work running") { await !owner.busy }
+    }
+
+    /// A stored commitments file and a stored Dust map, each with one byte changed: an update at the files' height reads
+    /// each whole again in place of the copy, of the same length, and saves it, so the next launch loads the repaired
+    /// files (spec 00105, B7).
+    func testARepairOfTheSameLengthIsSaved() async throws {
+        let module = try StandInShielded(height: 5)
+        let era = 0
+        let map = (0..<(4 * 6)).map { UInt8(truncatingIfNeeded: $0 &* 37 &+ 11) }
+        let mapTag = try fileEtag(genesis: StandInShielded.genesis, era: era, module: SyncModule.dust.rawValue, name: "first-coins", bytes: map)
+        let example = try parseManifest(.dust, String(decoding: try vectorData("manifest/dust-mainnet.json"), as: UTF8.self))
+        let dustManifest = Manifest(module: .dust, format: example.format, genesis: StandInShielded.genesis, height: 5, blockHash: example.blockHash,
+                                    blockTime: example.blockTime, oldestHeight: 5, globalTtl: example.globalTtl, eraFirstHeight: era,
+                                    parameters: example.parameters, profile: example.profile,
+                                    names: example.names.mapValues { var entry = $0; entry.changed = entry.changed?.map { $0.map { _ in 5 } }; return entry })
+        let transport = RoutedTransport(module) { request in
+            let path = request.url.path
+            guard path.hasPrefix("/dust/") else { return nil }
+            var headers = ["x-umbra-height": "5"]
+            if path == "/dust/5/manifest" {
+                headers["content-type"] = "application/json"
+                return HTTPResponse(status: 200, headers: headers, body: Data(try! writeManifest(dustManifest).utf8))
+            }
+            guard path == "/dust/5/file/first-coins", let from = request.headers["Range"].flatMap({ Int($0.dropFirst("bytes=".count).dropLast()) }) else {
+                headers["content-range"] = "bytes */0"
+                return HTTPResponse(status: 416, headers: headers, body: Data())
+            }
+            headers["etag"] = "\"\(mapTag)\""
+            if from >= map.count {
+                headers["content-range"] = "bytes */\(map.count)"
+                return HTTPResponse(status: 416, headers: headers, body: Data())
+            }
+            headers["content-range"] = "bytes \(from)-\(map.count - 1)/\(map.count)"
+            return HTTPResponse(status: 206, headers: headers, body: Data(map[from...]))
+        }
+        var options = WalletOptions()
+        options.sync.expectedGenesis = StandInShielded.genesis
+        let storage = MemoryStorage()
+        let keys = try keysFromSecret(followPhrase)
+        let wallet = try Wallet.withKeys(server: "http://stand-in", keys: keys, options: options, storage: storage, transport: transport,
+                                         scanner: CoreScanner(threads: 2))
+        let w = wallet.shielded
+        w.state.genesis = StandInShielded.genesis
+        w.state.manifest = module.manifest(at: 5)
+        w.commitments = module.file("commitments", at: 5)
+        w.commitments[40] ^= 0xff
+        w.nullifiers = module.file("nullifiers", at: 5)
+        w.state.scanned = w.commitmentsHeld
+        w.state.filesHeight = 5
+        let d = try XCTUnwrap(wallet.dust)
+        d.state.genesis = StandInShielded.genesis
+        d.state.eraFirstHeight = era
+        d.map = map
+        d.map[5] ^= 0xff
+        d.state.scanned = d.mapHeld
+        d.state.filesHeight = 5
+        try wallet.saveFiles()
+        wallet.see(5)
+
+        await wallet.update(readFiles: true, height: 5)
+        XCTAssertNil(wallet.lastUpdate?.error, wallet.lastUpdate?.error ?? "")
+        XCTAssertEqual(w.commitments, module.file("commitments", at: 5), "repaired in memory")
+        XCTAssertEqual(d.map, map)
+        let reopened = try Wallet.withKeys(server: "http://stand-in", keys: keys, options: options, storage: storage, transport: transport)
+        XCTAssertEqual(reopened.shielded.commitments, module.file("commitments", at: 5), "the repaired commitments saved")
+        XCTAssertEqual(reopened.dust?.map, map, "the repaired map saved")
     }
 }

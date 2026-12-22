@@ -90,33 +90,28 @@ function steps(request: { type: string; amount: bigint; to: string }) {
   const transfer = shieldedTransfer(ledger, kernel, keys, wallet.shielded, { coins, recipient, amount: request.amount });
   const base = ledger.Transaction.fromParts(network, transfer.offer);
 
-  // The fee, from the most valuable Dust coin that can pay now.
-  const from = feeChains(ledger, keys, dust)[0];
-  if (from === undefined) throw new Error("no Dust coin of this wallet can pay a fee now: each is waiting for a sync to read its paths, or pays a transfer already sent");
+  // The fee: every Dust chain that can pay now; `payFeeWithDust` chooses among them as midnight-wallet does.
+  const chains = feeChains(ledger, keys, dust);
+  const first = chains[0];
+  if (first === undefined) throw new Error("no Dust coin of this wallet can pay a fee now: it holds none, or each pays a transfer already sent");
   const grace = Number(dustManifest.parameters.dustGracePeriodSeconds) * 1000;
-  const goodUntil = from.ctime.getTime() + grace;
-  if (Date.now() > goodUntil - 60_000) throw new Error(`the Dust paths are of ${from.ctime.toISOString()}, too old for the chain to take a spend dated then: sync again`);
-  const local = dustLocalState(ledger, keys, dust, from.chain);
+  const goodUntil = first.ctime.getTime() + grace;
+  if (Date.now() > goodUntil - 60_000) throw new Error(`the Dust paths are of ${first.ctime.toISOString()}, too old for the chain to take a spend dated then: sync again`);
+  const localFor = (from: any) => dustLocalState(ledger, keys, dust, from.chain);
   const parameters = ledger.LedgerParameters.deserialize(fromHex(hex.replace(/^0x/, "")));
   const ttl = new Date(Date.now() + INTENT_TTL_MS);
-  const paid = payFeeWithDust(ledger, keys, { network, base, local, from, ttl, parameters });
+  const paid = payFeeWithDust(ledger, keys, { network, base, chains, localFor, ttl, parameters });
   // The unproved transaction: its length only; its bytes zeroed.
   const bytes: Uint8Array = paid.transaction.serialize();
   const size = bytes.length;
   bytes.fill(0);
 
   const owner: bigint = keys.dustPublicKey;
-  const chain = from.chain;
-  const info = generationInfo(owner, chain.record);
   const p = dustManifest.parameters;
-  const inputs = {
-    request: { type: request.type, amount: request.amount.toString(), to: request.to },
-    coins: coins.map((c: any) => ({ position: c.position, value: c.value.toString(), commitment: c.commitment, nullifier: c.nullifier })),
-    paths: paths.map((path: any, i: number) => ({ position: coins[i].position, siblings: path.siblings.map((s: Uint8Array) => toHex(s)), root: toHex(path.root) })),
-    root: transfer.root,
-    rootHeight: transfer.rootHeight,
-    feeChain: { index: chain.index, value: from.value.toString(), ctime: seconds(from.ctime.getTime()), height: from.height },
-    dust: {
+  const dustOf = (from: any) => {
+    const chain = from.chain;
+    const info = generationInfo(owner, chain.record);
+    return {
       coin: { initialValue: chain.last.initialValue.toString(), owner: le32(owner), nonce: le32(chain.last.nonce), seq: chain.last.seq, ctime: seconds(chain.last.ctime), backingNight: chain.last.backingNight, mtIndex: chain.last.mtIndex },
       generationInfo: { value: info.value.toString(), owner: le32(info.owner), nonce: info.nonce, dtime: info.dtime === undefined ? null : seconds(info.dtime.getTime()) },
       generationIndex: chain.index,
@@ -127,7 +122,16 @@ function steps(request: { type: string; amount: bigint; to: string }) {
       height: from.height,
       blockTime: seconds(from.ctime.getTime()),
       parameters: { nightDustRatio: String(p.nightDustRatio), generationDecayRate: Number(p.generationDecayRate), dustGracePeriodSeconds: String(p.dustGracePeriodSeconds) },
-    },
+    };
+  };
+  const inputs = {
+    request: { type: request.type, amount: request.amount.toString(), to: request.to },
+    coins: coins.map((c: any) => ({ position: c.position, value: c.value.toString(), commitment: c.commitment, nullifier: c.nullifier })),
+    paths: paths.map((path: any, i: number) => ({ position: coins[i].position, siblings: path.siblings.map((s: Uint8Array) => toHex(s)), root: toHex(path.root) })),
+    root: transfer.root,
+    rootHeight: transfer.rootHeight,
+    feeChains: chains.map((f: any) => ({ index: f.chain.index, value: f.value.toString(), ctime: seconds(f.ctime.getTime()), height: f.height })),
+    dust: chains.map(dustOf),
     goodUntil: seconds(goodUntil),
     now: NOW,
   };
@@ -142,10 +146,10 @@ function steps(request: { type: string; amount: bigint; to: string }) {
     rootHeight: transfer.rootHeight,
     root: transfer.root,
     fee: paid.fee.toString(),
-    feeRounds: paid.rounds,
-    feeChain: chain.index,
-    dustHeight: from.height,
-    dustTime: seconds(from.ctime.getTime()),
+    feeRounds: paid.passes,
+    feeChains: paid.shares.map((share: any) => ({ chain: share.coin.chain.index, pays: share.pays.toString() })),
+    dustHeight: first.height,
+    dustTime: seconds(first.ctime.getTime()),
     goodUntil: seconds(goodUntil),
     ttl: seconds(ttl.getTime()),
   };
@@ -161,23 +165,26 @@ for (const c of given.cases) {
   try {
     const made = steps(request);
     // `draftTransfer` itself, at the same time: its figures must be the steps' (the fee within 0.1 %: the randomness
-    // moves the transaction's size, and so the fee, a little).
+    // moves the transaction's size, and so the fee, a little; so the chains that pay, and each one's share but the
+    // last, which pays the rest of the fee).
     const draft = await draftTransfer({ ...platform, now: () => 0 }, keys, wallet.shielded, wallet.dust, { network, prover: "http://127.0.0.1:1" },
       request, wallet.parameters.parameters);
     const figures = draft.review;
     const expected = {
       type: made.review.tokenType, amount: made.review.amount, to: made.review.to, inputs: made.review.inputs.map((i: any) => ({ position: i.position, value: i.value })),
-      change: made.review.change, rootHeight: made.review.rootHeight, feeChain: made.review.feeChain, dustHeight: made.review.dustHeight,
+      change: made.review.change, rootHeight: made.review.rootHeight, feeChains: made.review.feeChains.map((s: any) => s.chain),
+      wholeShares: made.review.feeChains.slice(0, -1).map((s: any) => s.pays), dustHeight: made.review.dustHeight,
       dustTime: new Date(made.review.dustTime * 1000).toISOString(), goodUntil: new Date(made.review.goodUntil * 1000).toISOString(),
     };
     const got = {
       type: figures.type, amount: figures.amount, to: figures.to, inputs: figures.inputs, change: figures.change, rootHeight: figures.rootHeight,
-      feeChain: figures.feeChain, dustHeight: figures.dustHeight, dustTime: figures.dustTime, goodUntil: figures.goodUntil,
+      feeChains: figures.feeChains.map((s: any) => s.chain), wholeShares: figures.feeChains.slice(0, -1).map((s: any) => s.pays),
+      dustHeight: figures.dustHeight, dustTime: figures.dustTime, goodUntil: figures.goodUntil,
     };
     const feeGap = Math.abs(Number(BigInt(figures.fee) - BigInt(made.review.fee))) / Number(made.review.fee);
     result.draftTransferAgrees = JSON.stringify(got) === JSON.stringify(expected) && feeGap <= 0.001;
     Object.assign(result, { inputs: made.inputs, review: made.review, transactionBytes: made.size, error: null });
-    out += `  ${request.type.slice(0, 8)}… ${request.amount}: ${made.inputs.coins.length} coin(s), change ${made.review.change ?? "none"}, fee ${made.review.fee} in ${made.review.feeRounds} rounds from chain ${made.review.feeChain}; unproved transaction ${made.size} bytes (not kept); draftTransfer's figures ${result.draftTransferAgrees ? "the same" : "DIFFER"}\n`;
+    out += `  ${request.type.slice(0, 8)}… ${request.amount}: ${made.inputs.coins.length} coin(s), change ${made.review.change ?? "none"}, fee ${made.review.fee} in ${made.review.feeRounds} passes from chains ${made.review.feeChains.map((s: any) => s.chain).join(", ")}; unproved transaction ${made.size} bytes (not kept); draftTransfer's figures ${result.draftTransferAgrees ? "the same" : "DIFFER"}\n`;
   } catch (error) {
     result.error = error instanceof Error ? error.message : String(error);
     out += `  ${request.type.slice(0, 8)}… ${request.amount}: refused: ${result.error}\n`;

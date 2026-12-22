@@ -22,7 +22,8 @@
 //
 // Sending (plan 00068, phase 5; unshielded transfers, spec 00099 Part 3): a transfer's steps that touch the wallet (its
 // draft, the marks on the coins or unshielded outputs it spends, its record) run in the same line of requests
-// (`inLine`); the rest (the proofs, the check, the node) is the Send sheet's (`TransferModel`).
+// (`inLine`), and so do the syncs for the paths of what a draft uses (`syncFor`, Decision 8 of spec 00105), of which
+// the follower is told as of a sync; the rest (the proofs, the check, the node) is the Send sheet's (`TransferModel`).
 //
 // Following new heights: `follow` starts the wallet's `Follow` and its socket's loop on this actor, so the frames and
 // the requests take the wallet in turn. A sync runs on its user's request. The follower's own work, an incremental update
@@ -107,14 +108,20 @@ protocol OpenWallet: AnyObject {
     var hasParameters: Bool { get }
     /// The time a transfer is dated at, milliseconds since 1970: now (the transfer fixture's own time in the UI tests).
     func transferNow() -> Int64
+    /// What a draft would use that is not synced (Decision 8 of spec 00105): the coins of a shielded transfer of
+    /// `request`, and the Dust; nil `request` for the Dust alone (a NIGHT transfer, a dApp's fee).
+    func notSynced(_ request: TransferRequest?) -> [Unsynced]
+    /// The syncs for the paths of what `notSynced` lists, at most `Wallet.pathSyncs` with the `after` already run for the
+    /// same draft: how many ran in all; throws `NotSynced` when something is still not synced after them.
+    func syncFor(_ request: TransferRequest?, after: Int) async throws -> Int
     /// The unproved transaction of a transfer of `request` from the last sync, at `now` (seconds since 1970).
     func draft(_ request: TransferRequest, now: UInt64) throws -> DraftedTransfer
     /// The unproved transaction of an unshielded transfer of `request` from the unshielded outputs last read, at `now`
     /// (seconds since 1970).
     func draftUnshielded(_ request: TransferRequest, now: UInt64) throws -> DraftedUnshieldedTransfer
-    /// Marks the coins (by position), the unshielded outputs (by "intent hash/output number") and the Dust chain a
-    /// transfer spends with its hash, or takes the marks off (`hash` nil).
-    func markSent(_ hash: String?, positions: [Int], outputs: [String], chain: Int?) throws
+    /// Marks the coins (by position), the unshielded outputs (by "intent hash/output number") and the Dust chains (by
+    /// generation index) a transfer spends with its hash, or takes the marks off (`hash` nil).
+    func markSent(_ hash: String?, positions: [Int], outputs: [String], chains: [Int]) throws
     /// Keeps a transfer's record (a new one, or one with the same hash replaced).
     func record(_ transfer: SentTransfer) throws
 
@@ -122,6 +129,17 @@ protocol OpenWallet: AnyObject {
     /// The Dust fee of a dApp's proven, unbound `transaction`, drafted from the last sync at `now` (seconds since 1970);
     /// throws a `ConnectorError`.
     func draftDappBalance(_ transaction: Data, now: UInt64) throws -> DraftedDappBalance
+    /// The same before any sync for the paths (spec 00105, Decisions 6 and 8; `Wallet.draftDappBalanceBeforeSync`): nil
+    /// when the fee takes a Dust chain while something is not synced; a fee the Dust the transaction carries pays whole
+    /// takes none, and is drafted then.
+    func draftDappBalanceBeforeSync(_ transaction: Data, now: UInt64) throws -> DraftedDappBalance?
+    /// The NIGHT rows the draft of a dApp's `transaction` at `now` (seconds since 1970) counts toward a fee allowance,
+    /// read where they lack their block time or flag, after a catch-up of the routes with `since` (spec 00105, Decisions
+    /// 10 and 11; `Wallet.readNightRows`), without `catchUp` only compared with `since`; each read run through `hold`,
+    /// which holds the follower's frames during it, applies them after and says whether the read covers what the socket
+    /// brought meanwhile. Nil for a wallet that reads no unshielded rows.
+    func readNightRows(_ transaction: Data, now: UInt64, since: [UnshieldedRow]?, catchUp: Bool,
+                       hold: (_ read: () async -> Void) async -> Bool) async -> NightRowsRead?
 }
 
 extension Wallet: OpenWallet {
@@ -386,6 +404,109 @@ actor WalletModel {
             try self.stillAsked(since: made)
             guard let wallet = self.wallet else { throw ModelError(description: "no wallet is open") }
             return try body(wallet)
+        }
+        running[number] = { task.cancel() }
+        tail = Task { _ = try? await task.value }
+        return try await task.value
+    }
+
+    /// The NIGHT rows the draft of a dApp's `transaction` counts, read at the wallet's time after every request made
+    /// before it, the follower's frames held during each of its reads and applied after it, as an update holds them
+    /// (`OpenWallet.readNightRows`; NIGHT a frame held during a read brings is read once those frames are applied, spec
+    /// 00105, Decision 8). Nil for a wallet that reads no unshielded rows.
+    func readNightRows(_ transaction: Data, since: [UnshieldedRow]?, catchUp: Bool) async throws -> NightRowsRead? {
+        let previous = tail
+        let made = generation
+        let number = nextNumber()
+        let task = Task { () async throws -> NightRowsRead? in
+            defer { self.running[number] = nil }
+            await previous?.value
+            try self.stillAsked(since: made)
+            guard let wallet = self.wallet else { throw ModelError(description: "no wallet is open") }
+            let follow = self.live?.following
+            let read = await wallet.readNightRows(transaction, now: UInt64(wallet.transferNow() / 1000), since: since, catchUp: catchUp) { read in
+                guard (try? self.stillAsked(since: made)) != nil else { return true }
+                follow?.holdFrames()
+                self.busy = true
+                await read()
+                self.busy = false
+                return follow?.releaseFrames() ?? true
+            }
+            try self.stillAsked(since: made)
+            return read
+        }
+        running[number] = { task.cancel() }
+        tail = Task { _ = try? await task.value }
+        return try await task.value
+    }
+
+    /// The syncs a transfer or a dApp's fee runs, after every request made before it, for the paths of what its draft
+    /// uses (Decision 8 of spec 00105; `OpenWallet.syncFor`): how many ran in all, `after` (the syncs already run for the
+    /// same draft) included, `after` when everything is synced; throws `NotSynced` when something is still not synced
+    /// after them. Cancelled (Logout), it throws `CancellationError`.
+    func syncFor(_ request: TransferRequest?, after: Int = 0) async throws -> Int {
+        try await synced(request, after: after) { _ in }.syncs
+    }
+
+    /// The draft `body` makes of what `request` uses (nil: the Dust alone), in one request of the line with the syncs
+    /// for its paths that it still needs (`syncFor`), so that nothing the follower applies comes between their last check
+    /// and the draft: a message that arrives meanwhile waits for the draft's end. `after`: the syncs already run for the
+    /// same draft (a transfer's step Paths), which count against the one bound. Throws as `syncFor` does.
+    func draftSynced<T>(_ request: TransferRequest?, after: Int = 0, _ body: @escaping (OpenWallet) throws -> T) async throws -> T {
+        try await synced(request, after: after, body).value
+    }
+
+    /// `draftSynced`, with how many syncs ran in all, `after` included: a dApp's fee drafted again counts them against
+    /// the one bound (`draftConnectorDappFee`).
+    func draftSyncedCounting<T>(_ request: TransferRequest?, after: Int, _ body: @escaping (OpenWallet) throws -> T) async throws -> (syncs: Int, value: T) {
+        try await synced(request, after: after, body)
+    }
+
+    /// `syncFor`, then `body`, in one request of the line. The follower is told of each sync (`syncStarted`, `synced`),
+    /// and the messages that waited during it are applied before the check again: one may rewrite a chain's Night record,
+    /// which then needs its generation path again (`changeRecord`), or bring what the syncs could not, so a `NotSynced`
+    /// stands only when something is still not synced once they are applied. The syncs of every round, `after` included,
+    /// count against the one bound (`Wallet.pathSyncs`). `body` runs on this actor right after the last check, with no
+    /// suspension between them.
+    private func synced<T>(_ request: TransferRequest?, after: Int, _ body: @escaping (OpenWallet) throws -> T) async throws -> (syncs: Int, value: T) {
+        let previous = tail
+        let made = generation
+        let number = nextNumber()
+        let task = Task { () async throws -> (syncs: Int, value: T) in
+            defer { self.running[number] = nil }
+            await previous?.value
+            try self.stillAsked(since: made)
+            guard let wallet = self.wallet else { throw ModelError(description: "no wallet is open") }
+            var syncs = after
+            while !wallet.notSynced(request).isEmpty {
+                let follow = self.live?.following
+                follow?.syncStarted()
+                self.busy = true
+                do {
+                    syncs = try await wallet.syncFor(request, after: syncs)
+                } catch is CancellationError {
+                    self.busy = false
+                    throw CancellationError()
+                } catch let refused as NotSynced {
+                    // The messages held during the syncs are applied first: what they bring is checked again before
+                    // the refusal stands.
+                    self.busy = false
+                    follow?.synced()
+                    try self.stillAsked(since: made)
+                    let missing = wallet.notSynced(request)
+                    if !missing.isEmpty { throw NotSynced(missing: missing, syncs: refused.syncs, failed: refused.failed) }
+                    syncs = refused.syncs
+                    continue
+                } catch {
+                    self.busy = false
+                    follow?.synced()
+                    throw error
+                }
+                self.busy = false
+                follow?.synced()
+                try self.stillAsked(since: made)
+            }
+            return (syncs, try body(wallet))
         }
         running[number] = { task.cancel() }
         tail = Task { _ = try? await task.value }

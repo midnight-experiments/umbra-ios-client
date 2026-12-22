@@ -35,11 +35,12 @@ public func keysFromSecret(_ secret: String) throws -> WalletKeys {
     try WalletKeys.fromSecret(secret: secret)
 }
 
-/// Whether `secret` is a 32-byte Zswap seed in hex (`0x` allowed): a shielded-only wallet.
+/// Whether `secret` is a 32-byte Zswap seed in hex (`0x` allowed): a shielded-only wallet. ASCII digits only, as the
+/// Rust library takes (spec 00105, C5).
 public func isZswapSeedHex(_ secret: String) -> Bool {
     var text = Substring(secret.trimmingCharacters(in: .whitespacesAndNewlines))
     if text.hasPrefix("0x") { text = text.dropFirst(2) }
-    return text.count == 64 && text.allSatisfy(\.isHexDigit)
+    return text.count == 64 && text.allSatisfy { $0.isASCII && $0.isHexDigit }
 }
 
 /// Whether `secret` opens a wallet: a Zswap seed in hex, or a valid BIP-39 phrase of 12 to 24 words once trimmed,

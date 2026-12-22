@@ -60,6 +60,65 @@ final class MaterialStoreTests: XCTestCase {
     }
 }
 
+/// A source in the test's process (`URLProtocol`, host `held-source.test`): each request is held until a second one
+/// arrives, then both are answered `200` with `bytes`.
+final class HeldSource: URLProtocol {
+    private static let lock = NSLock()
+    nonisolated(unsafe) static var bytes = Data()
+    nonisolated(unsafe) private static var held: [(source: HeldSource, thread: Thread, mode: String)] = []
+
+    override class func canInit(with request: URLRequest) -> Bool { request.url?.host == "held-source.test" }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+    override func startLoading() {
+        let mode = RunLoop.current.currentMode?.rawValue ?? RunLoop.Mode.default.rawValue
+        let ready = Self.lock.withLock { () -> [(source: HeldSource, thread: Thread, mode: String)] in
+            Self.held.append((self, Thread.current, mode))
+            guard Self.held.count == 2 else { return [] }
+            defer { Self.held = [] }
+            return Self.held
+        }
+        // Each answered on the thread that started it, as `URLProtocol`'s client expects.
+        for r in ready { r.source.perform(#selector(answer), on: r.thread, with: nil, waitUntilDone: false, modes: [r.mode]) }
+    }
+
+    @objc private func answer() {
+        let response = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: ["Content-Length": String(Self.bytes.count)])!
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: Self.bytes)
+        client?.urlProtocolDidFinishLoading(self)
+    }
+
+    override func stopLoading() {}
+}
+
+final class MaterialStoreTwoDownloadsTests: XCTestCase {
+    /// Two downloads of a missing file at once through one store, the source holding the first answer until the second
+    /// request arrives: each writes a temporary file of its own name, both end with the file's hash in place, and nothing
+    /// is left under a temporary name (spec 00105, C4).
+    func testTwoDownloadsAtOnceEachWriteATemporaryFileOfTheirOwn() async throws {
+        let folder = try temporaryFolder("material-twice")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let bytes = Data((0..<(8 << 20)).map { UInt8(truncatingIfNeeded: $0 &* 31 &+ $0 >> 9) })
+        HeldSource.bytes = bytes
+        let name = "zswap/10/test.prover"
+        let sha256 = SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined()
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [HeldSource.self]
+        let store = try MaterialStore(folder: folder, files: [ExpectedMaterialFile(name: name, sha256: sha256, size: UInt64(bytes.count), what: "a test file")],
+                                      session: URLSession(configuration: configuration))
+        async let first = store.download(from: "http://held-source.test/")
+        async let second = store.download(from: "http://held-source.test/")
+        let (a, b) = try await (first, second)
+        XCTAssertEqual(a, [name])
+        XCTAssertEqual(b, [name])
+        XCTAssertTrue(store.complete)
+        XCTAssertEqual(try Data(contentsOf: folder.appendingPathComponent(name)), bytes)
+        let left = (FileManager.default.enumerator(at: folder, includingPropertiesForKeys: nil)?.allObjects as? [URL] ?? []).map(\.lastPathComponent)
+        XCTAssertFalse(left.contains { $0.hasSuffix(".download") }, left.joined(separator: ", "))
+    }
+}
+
 /// The stand-in source's address, or a skip.
 func materialStandIn() throws -> String {
     guard let address = ProcessInfo.processInfo.environment["UMBRA_MATERIAL_STAND_IN"], !address.isEmpty else {

@@ -18,7 +18,8 @@
 // Its coins are made up, so it cannot build a transfer: the Send sheet's review works, and Send now says why it goes no
 // further. The UI tests of sending use the transfer fixture (`TransferFixture.swift`), whose chain is made up too but
 // whole. Its sync takes 0.3 s, or the seconds `-UmbraUITestFixtureSyncSeconds <s>` gives, so a test can see the sync
-// that opening Send starts and the review waiting for it.
+// that opening Send starts and the review waiting for it. `-UmbraUITestFixtureEth <base units>` makes its twETH coin
+// read and spendable, holding that many base units, for the review of an amount with 18 decimals.
 
 #if DEBUG
 import Foundation
@@ -46,6 +47,12 @@ final class FixtureWallet: OpenWallet {
     private let following = ProcessInfo.processInfo.arguments.contains("-UmbraUITestFixtureFollowing")
     /// Whether the made-up following's coin is due for its private read (`-UmbraUITestFixtureReadDue`): a delay of 0.
     private let readDue = ProcessInfo.processInfo.arguments.contains("-UmbraUITestFixtureReadDue")
+    /// The twETH coin's base units when it is read and spendable (`-UmbraUITestFixtureEth <base units>`).
+    private let eth: String? = {
+        let arguments = ProcessInfo.processInfo.arguments
+        guard let i = arguments.firstIndex(of: "-UmbraUITestFixtureEth"), i + 1 < arguments.count else { return nil }
+        return arguments[i + 1]
+    }()
     /// The state of the unshielded outputs shown, when the wallet reads them (`-UmbraUITestFixtureUnshielded <case>`):
     /// `notServed`, `problem` or `alone`; anything else, a read that passed.
     private let unshieldedCase: String = {
@@ -84,8 +91,8 @@ final class FixtureWallet: OpenWallet {
             coin(70_001, Self.usdc, "12500000"),
             coin(70_010, Self.usdc, "750000"),
             coin(70_020, Self.pss, "100000000"),
-            // Its group is not read yet: it is not spendable until a sync reads it.
-            coin(70_030, Self.eth, "10000000000000000", pathHeight: nil),
+            // Its group is not read yet: a transfer syncs it before its draft, step Paths (unless a test reads it).
+            eth.map { coin(70_030, Self.eth, $0) } ?? coin(70_030, Self.eth, "10000000000000000", pathHeight: nil),
         ]
     }
 
@@ -300,6 +307,11 @@ final class FixtureWallet: OpenWallet {
 
     var hasParameters: Bool { true }
 
+    /// Nothing is read: the fixture's coins and Dust count as synced.
+    func notSynced(_ request: TransferRequest?) -> [Unsynced] { [] }
+
+    func syncFor(_ request: TransferRequest?, after: Int) async throws -> Int { after }
+
     func transferNow() -> Int64 { currentMilliseconds() }
 
     func draft(_ request: TransferRequest, now: UInt64) throws -> DraftedTransfer {
@@ -310,12 +322,21 @@ final class FixtureWallet: OpenWallet {
         throw WalletError("this fixture wallet's outputs and Dust are made up: it cannot build a transfer")
     }
 
-    func markSent(_ hash: String?, positions: [Int], outputs: [String], chain: Int?) throws {}
+    func markSent(_ hash: String?, positions: [Int], outputs: [String], chains: [Int]) throws {}
 
     func record(_ transfer: SentTransfer) throws {}
 
     func draftDappBalance(_ transaction: Data, now: UInt64) throws -> DraftedDappBalance {
         throw ConnectorError(.insufficientFunds, "this fixture wallet's Dust is made up: it cannot pay a fee")
     }
+
+    /// Nothing waits for a sync here: the draft.
+    func draftDappBalanceBeforeSync(_ transaction: Data, now: UInt64) throws -> DraftedDappBalance? {
+        try draftDappBalance(transaction, now: now)
+    }
+
+    /// It reads no unshielded rows.
+    func readNightRows(_ transaction: Data, now: UInt64, since: [UnshieldedRow]?, catchUp: Bool,
+                       hold: (_ read: () async -> Void) async -> Bool) async -> NightRowsRead? { nil }
 }
 #endif

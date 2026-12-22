@@ -28,7 +28,7 @@ final class ModuleClientTests: XCTestCase {
         let file = (0..<(3 * fileReadBytes + 100)).map { UInt8(truncatingIfNeeded: $0 &* 7) }
         let transport = StandInTransport { request, _ in
             let range = request.headers["Range"]!.dropFirst("bytes=".count).split(separator: "-").map { Int($0)! }
-            return HTTPResponse(status: 206, headers: [:], body: Data(file[range[0]...range[1]]))
+            return HTTPResponse(status: 206, headers: ["content-range": "bytes \(range[0])-\(range[1])/\(file.count)"], body: Data(file[range[0]...range[1]]))
         }
         let meter = Meter()
         let client = ModuleClient(base: "http://stand-in/", module: .shielded, transport: transport, meter: meter)
@@ -211,6 +211,64 @@ final class ModuleClientTests: XCTestCase {
         XCTAssertEqual(transport.sent.count, 5)
     }
 
+    /// The code of a `RouteAnswerError.server`, or the error described.
+    private func code(_ error: Error) -> String {
+        if case let .server(_, code, _)? = error as? RouteAnswerError { return code }
+        return "\(error)"
+    }
+
+    /// A fixed range is taken only as asked: a `206` of another range of the same length, or with no `Content-Range`, and
+    /// a `200` (the whole file) for a range that does not start at byte 0, are refused; a `200` for a range from byte 0
+    /// that is the whole file is taken (spec 00105, C1).
+    func testAFixedRangeAnsweredWithAnotherRangeIsRefused() async throws {
+        let file = bytes(200)
+        let answers: [(String, HTTPResponse)] = [
+            ("another range", HTTPResponse(status: 206, headers: ["content-range": "bytes 0-35/200"], body: Data(file[0..<36]))),
+            ("no Content-Range", HTTPResponse(status: 206, headers: [:], body: Data(file[36..<72]))),
+            ("the whole file", HTTPResponse(status: 200, headers: [:], body: Data(file[0..<36]))),
+        ]
+        for (what, answer) in answers {
+            let client = ModuleClient(base: "http://stand-in", module: .dust, transport: StandInTransport { _, _ in answer }, meter: Meter())
+            do {
+                _ = try await client.fileRange("generation-paths", start: 36, end: 72, etag: "ab")
+                XCTFail("\(what) was taken")
+            } catch {
+                XCTAssertEqual(code(error), "wrong-range", what)
+            }
+        }
+        let whole = ModuleClient(base: "http://stand-in", module: .dust,
+                                 transport: StandInTransport { _, _ in HTTPResponse(status: 200, headers: [:], body: Data(file[0..<36])) }, meter: Meter())
+        let read = try await whole.fileRange("generation-paths", start: 0, end: 36, etag: "ab")
+        XCTAssertEqual(read, Array(file[0..<36]))
+    }
+
+    /// A pinned tail that needs more than one range joins its answers only under one strong `ETag`: a first `206` with
+    /// none, or a weak one, is refused, as is a later `206` whose `ETag` is missing or another; a tail in one answer
+    /// needs none (spec 00105, C1). Answer 0 stands for every answer.
+    func testAPinnedTailJoinsItsAnswersOnlyUnderTheFirstStrongEtag() async throws {
+        func tail(of size: Int, answer: Int, etag: String?) async throws -> FileTail {
+            let server = TailServer(file: bytes(size), limit: 1000)
+            let transport = StandInTransport { request, n in
+                let a = server.answer(request)
+                guard answer == 0 || n == answer else { return a }
+                var headers = a.headers
+                headers["etag"] = etag
+                return HTTPResponse(status: a.status, headers: headers, body: a.body)
+            }
+            return try await ModuleClient(base: "http://stand-in", module: .dust, transport: transport, meter: Meter()).fileTail("spends", from: 100, pinned: true)
+        }
+        for (answer, etag) in [(1, nil), (1, "W/\"ab\""), (0, "\"ab\", \"cd\""), (2, nil), (2, "\"other\""), (3, "\"other\"")] as [(Int, String?)] {
+            do {
+                _ = try await tail(of: 2500, answer: answer, etag: etag)
+                XCTFail("answer \(answer) with the ETag \(etag ?? "missing") was taken")
+            } catch {
+                XCTAssertEqual(code(error), "wrong-range", "answer \(answer), ETag \(etag ?? "missing")")
+            }
+        }
+        let one = try await tail(of: 900, answer: 1, etag: nil)
+        XCTAssertEqual(one.bytes, Array(bytes(900)[100...]), "one answer: nothing to join")
+    }
+
     func testContentRangeAndEntityTag() {
         XCTAssertEqual(ContentRange("bytes 0-9/10"), ContentRange("bytes 0-9/10"))
         let r = ContentRange("bytes 2700000-2739887/2739888")
@@ -228,6 +286,7 @@ final class ModuleClientTests: XCTestCase {
         XCTAssertEqual(entityTag("\"ab12\""), "ab12")
         XCTAssertNil(entityTag("W/\"ab12\""))
         XCTAssertNil(entityTag("ab12"))
+        XCTAssertNil(entityTag("\"ab\", \"cd\""), "two tags are not one strong tag")
         XCTAssertNil(entityTag(nil))
         XCTAssertEqual(ModuleRoutes.range(from: 36), "bytes=36-")
     }

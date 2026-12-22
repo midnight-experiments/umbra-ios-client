@@ -137,6 +137,37 @@ public func describeCalls(calls: Int, requests: Int) -> String {
     "\(calls) call\(calls == 1 ? "" : "s") of \(requests) request\(requests == 1 ? "" : "s")"
 }
 
+/// The PIR client of one table, as `readRecords` uses it: the Rust library's `PsClient`, or a test's stand-in.
+protocol PirTable {
+    /// A request for `row`: its bytes, and what `decode` takes back with the request's answer.
+    func request(row: Int) throws -> (bytes: Data, state: AnyObject)
+    /// The row's cells, `u16` little-endian, from the answer to the request whose state is `state`.
+    func decode(_ state: AnyObject, answer: Data) throws -> Data
+}
+
+/// Makes the client of a table of `rows` rows and `cols` columns from its masks file.
+typealias PirTables = @Sendable (_ rows: Int, _ cols: Int, _ masks: Data) throws -> PirTable
+
+/// The Rust library's `PsClient`.
+private struct RustPirTable: PirTable {
+    let client: PsClient
+
+    func request(row: Int) throws -> (bytes: Data, state: AnyObject) {
+        let built = try client.request(row: UInt32(row))
+        return (built.bytes(), built)
+    }
+
+    func decode(_ state: AnyObject, answer: Data) throws -> Data {
+        guard let request = state as? PsRequest else { throw WalletError("not a request of this table") }
+        return try client.decode(request: request, answer: answer)
+    }
+}
+
+/// The clients every read uses but a test's.
+let rustPirTables: PirTables = { rows, cols, masks in
+    RustPirTable(client: try PsClient(rows: UInt32(rows), cols: UInt32(cols), masks: masks))
+}
+
 /// Reads the records of `keys` of `name` at the manifest's height. Each record is `recordBytes` long and lies where
 /// `placeKey` puts its key. Every padding but `none` sends at least one call, also with nothing to read.
 public func readRecords(_ client: ModuleClient, _ manifest: Manifest, masks: MaskStore, name: String, keys: [Int], recordBytes: Int,
@@ -152,10 +183,10 @@ public func readRecords(_ client: ModuleClient, _ manifest: Manifest, masks: Mas
     let reads = places.map { RowRead(table: $0.place.table, row: $0.place.row) }
     let plans = Array(try planPadded(manifest, name, reads: reads, padding: options.padding).prefix(options.maxCalls))
     var records: [Int: [UInt8]] = [:]
-    var clients: [Int: PsClient] = [:]
+    var clients: [Int: PirTable] = [:]
     let served = t.cols / manifest.profile.ring
     let held = try manifest.blocksToDownload(name)
-    func tableClient(_ table: Int) throws -> PsClient {
+    func tableClient(_ table: Int) throws -> PirTable {
         if let c = clients[table] { return c }
         // A name with no record lists no masks: its call is dummies alone, built against masks of zeros, never decoded.
         let blocks: [[UInt8]] = try (0..<served).map { b in
@@ -163,28 +194,27 @@ public func readRecords(_ client: ModuleClient, _ manifest: Manifest, masks: Mas
             guard let bytes = masks[maskKey(name, table, b)] else { throw WalletError("no masks held of \(name) \(table)/\(b)") }
             return bytes
         }
-        let c = try PsClient(rows: UInt32(t.rows), cols: UInt32(t.cols), masks: Data(try MasksFile.file(rows: t.rows, blocks: blocks)))
+        let c = try client.pirTables(t.rows, t.cols, Data(try MasksFile.file(rows: t.rows, blocks: blocks)))
         clients[table] = c
         return c
     }
     var rows = 0
     for plan in plans {
         var body = Data(count: plan.layout.bodyBytes)
-        var states: [PsRequest] = []
+        var states: [AnyObject] = []
         for (i, request) in plan.requests.enumerated() {
-            let built = try tableClient(request.table).request(row: UInt32(request.row))
-            let bytes = built.bytes()
+            let (bytes, state) = try tableClient(request.table).request(row: request.row)
             if bytes.count != plan.layout.requestBytes {
                 throw WalletError("a request to \(name) is \(bytes.count) bytes, not \(plan.layout.requestBytes)")
             }
             body.replaceSubrange((i * plan.layout.requestBytes)..<((i + 1) * plan.layout.requestBytes), with: bytes)
-            states.append(built)
+            states.append(state)
         }
         let answer = try await client.query(height: manifest.height, name: name, genesis: manifest.genesis, body: body,
                                             counts: plan.layout.countsParameter)
         for (i, a) in try splitAnswers(plan, answer: answer).enumerated() where a.real {
             rows += 1
-            let decoded = try tableClient(a.table).decode(request: states[i], answer: Data(a.answer))
+            let decoded = try tableClient(a.table).decode(states[i], answer: Data(a.answer))
             let cells = cellsOf(decoded)
             for (key, place) in places where place.table == a.table && place.row == a.row {
                 records[key] = try manifest.profile.recordOfRow(recordBytes: recordBytes, layout: layout, key: key, rowCells: cells)

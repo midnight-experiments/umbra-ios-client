@@ -5,7 +5,7 @@
 // unshielded transfer, its outputs, and the change, and what the wallet found since (its coins or outputs seen spent,
 // or freed when the chain could no longer take it). A transaction built for a dApp shows the page's origin and the
 // verdict "returned" until the page has the wallet submit it; the fee of a dApp's own transaction shows its fee and the
-// Dust chain it holds (spec 00099, Part 4).
+// Dust chains it holds (spec 00099, Part 4; several since spec 00105, F1).
 
 import SwiftUI
 import UmbraWallet
@@ -50,7 +50,8 @@ struct TransfersSection: View {
             Pair(name: "Fee", value: "\(dust(t.fee)) DUST")
             Pair(name: "Height", value: t.height.map { int($0) } ?? "none")
             if t.isFee {
-                Pair(name: "Dust chain it holds", value: t.feeChain.map { String($0) } ?? "none")
+                Pair(name: (t.feeChains?.count ?? 0) > 1 ? "Dust chains it holds" : "Dust chain it holds",
+                     value: t.feeChains.flatMap { $0.isEmpty ? nil : $0.map(String.init).joined(separator: ", ") } ?? "none")
             } else if t.isUnshielded {
                 Pair(name: "Outputs it spends", value: (t.outputs ?? []).map(shortOutput).joined(separator: ", ")
                     + (t.change.map { "; change \(units($0, token.decimals))" } ?? ""))
@@ -101,8 +102,13 @@ struct TransfersSection: View {
 
     private func settledText(_ t: SentTransfer) -> String? {
         if t.isFee {
-            return t.settled == "expired" ? "Not seen paid before the chain stopped taking it: its Dust chain is free again."
-                : t.status == .refused ? nil : "Its Dust chain is held until the fee is seen paid or the chain stops taking the transaction."
+            // A fee the Dust its transaction carries pays whole takes no chain of this wallet (spec 00105, Decision 6).
+            if (t.feeChains ?? []).isEmpty {
+                return t.status == .refused ? nil : "The Dust the transaction carries pays its fee: no Dust chain of this wallet is held."
+            }
+            let held = (t.feeChains?.count ?? 0) > 1 ? "Dust chains are" : "Dust chain is"
+            return t.settled == "expired" ? "Not seen paid before the chain stopped taking it: its \(held) free again."
+                : t.status == .refused ? nil : "Its \(held) held until the fee is seen paid or the chain stops taking the transaction."
         }
         if t.status == .returned, t.settled == nil {
             return "Handed back to the dApp unsubmitted: its \(spends(t)) are held until \(t.isUnshielded ? "the wallet" : "a sync") sees them spent "
@@ -122,7 +128,7 @@ struct TransfersSection: View {
     private func summary(_ t: SentTransfer) -> String {
         let token = token(t)
         let spent = t.isUnshielded ? "outputs \((t.outputs ?? []).joined(separator: " "))" : "coins \(t.positions.map(String.init).joined(separator: " "))"
-        let what = t.isFee ? "fee of a dApp's transaction, Dust chain \(t.feeChain.map(String.init) ?? "none")"
+        let what = t.isFee ? "fee of a dApp's transaction, Dust \(t.feeChains.map(chainsText) ?? "chain none")"
             : "\(units(t.amount, token.decimals)) \(token.symbol)\(t.isUnshielded ? " unshielded" : "") to \(t.to)"
         var parts = [what, verdict(t),
                      "fee \(t.fee) specks", "height \(t.height.map(String.init) ?? "none")", spent, "change \(t.change ?? "none")", "hash \(t.hash)"]

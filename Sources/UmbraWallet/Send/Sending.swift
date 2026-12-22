@@ -73,6 +73,16 @@ public func expiredReason(verdict: String) -> String? {
     return expiredCodes[code]
 }
 
+/// Whether a submission that threw was refused: the node's refusal, or a status that drops the transaction (`invalid`,
+/// `dropped`, `usurped`). Nothing was spent then, so what it marked is freed. A submission whose outcome is not known
+/// (`SubmissionUnknown`: no block in time, a failed lookup of its block) is taken by its type first, whatever its words.
+public func submissionRefused(_ error: Error) -> Bool {
+    if error is SubmissionUnknown { return false }
+    if error is NodeRefusal { return true }
+    let words = (error as? WalletError)?.message ?? String(describing: error)
+    return words.range(of: #"reports the transaction as (invalid|dropped|usurped)"#, options: .regularExpression) != nil
+}
+
 /// Whether the node did not answer in time (`withNode`).
 private final class Silence: @unchecked Sendable {
     private let lock = NSLock()
@@ -97,15 +107,16 @@ private final class Silence: @unchecked Sendable {
 /// Opens a connection to the node at `url`, runs `body` with it, and closes it. When the node gives no answer within
 /// `seconds` (the opening included), the connection is closed, which fails the call waiting, and this throws "the node
 /// at … did not answer in N s". `body` is handed a function that stops the time (a submission's first status), after
-/// which the node takes as long as it takes.
-public func withNode<T>(_ url: String, answerWithin seconds: Double,
+/// which the node takes as long as it takes (a submission's own deadline then bounds it). `socket` makes the WebSocket
+/// (the system's by default; a test's stand-in).
+public func withNode<T>(_ url: String, answerWithin seconds: Double, socket: (URL) -> TopicSocket = { URLSessionTopicSocket(url: $0) },
                         _ body: (_ node: NodeConnection, _ answered: @escaping @Sendable () -> Void) async throws -> T) async throws -> T {
     let silence = Silence()
     let words = "the node at \(url) did not answer in \(Int(seconds)) s"
     let started = Date()
     let node: NodeConnection
     do {
-        node = try await NodeConnection.open(url, timeoutSeconds: seconds)
+        node = try await NodeConnection.open(url, timeoutSeconds: seconds, socket: socket)
     } catch {
         // `open` says "did not answer" itself when its time is up.
         throw error

@@ -13,8 +13,9 @@
 //    checked against its etag (a first sync's files, and the bytes the topic's messages appended, are checked here);
 // 4. for a private read: the masks that changed at T, the candidates' records in a padded call to `commitments` at T
 //    (each settled by decrypting the coin and recomputing its commitment), and one padded call to `paths` for the groups
-//    of the coins it holds no record of a full group for, each path checked against T's root. A coin whose group was
-//    read full has its path assembled again at every later height from public data, with no call.
+//    of the coins it holds no record of a full group for (in the sync a spend runs for its paths, as many calls as those
+//    groups take), each path checked against T's root. A coin whose group was read full has its path assembled again at
+//    every later height from public data, with no call.
 //
 // A module whose files a topic message brought to T skips 1 and 2, and reads as of T, for a private read, the group
 // roots, which a message does not carry. No update reads the latest manifest. Where a coin was spent (`nullifiers`'
@@ -112,6 +113,10 @@ public struct ShieldedStored: Codable, Sendable {
     var groups: [Int: GroupRecord]
     /// The height the files are at.
     var filesHeight: Int?
+    /// The nullifier entries every coin was compared with when the state was written: the file is written first, so the
+    /// entries past this count are compared at load. Absent in a state of an earlier build: the whole file is compared
+    /// once (spec 00105, B8).
+    var nullifiersCompared: Int?
 }
 
 /// What a sync did, for the report.
@@ -130,10 +135,12 @@ public struct ShieldedSummary: Equatable, Sendable, Codable {
 
 
 extension ShieldedSummary {
-    /// The same summary with the entries scanned and the candidates found over a whole sync or update, its passes added.
-    func over(entries: Int, candidates: Int) -> ShieldedSummary {
+    /// The same summary with the entries scanned and the candidates found over a whole sync or update, its passes added,
+    /// and what an `earlier` private read of the run settled and dropped (spec 00105, B3).
+    func over(entries: Int, candidates: Int, earlier: ShieldedSummary? = nil) -> ShieldedSummary {
         ShieldedSummary(height: height, blockTime: blockTime, entries: self.entries, nullifiers: nullifiers, newEntries: entries, newCandidates: candidates,
-                        settled: settled, dropped: dropped, pending: pending, first: first)
+                        settled: settled + (earlier?.settled ?? 0), dropped: dropped + (earlier?.dropped ?? 0), pending: pending,
+                        first: earlier?.first ?? first)
     }
 }
 
@@ -239,6 +246,27 @@ public final class ShieldedWallet {
             let name = String(key.dropFirst("\(prefix)/masks/".count))
             if let bytes = try storage.read(key) { masks[name] = [UInt8](bytes) }
         }
+        // A process ended between the nullifier file and the state: the entries the state was not compared with.
+        _ = try markSpent(from: Swift.max(stored.nullifiersCompared ?? 0, state.start.nullifiers))
+    }
+
+    /// Compares every coin's nullifier with the nullifier entries held from entry `from` on, with no request: a match
+    /// makes the coin spent. Returns how many coins became spent.
+    func markSpent(from: Int) throws -> Int {
+        guard nullifiersHeld > from else { return 0 }
+        let range = Array(nullifiers[((from - state.start.nullifiers) * nullifierEntryBytes)...])
+        var spent = 0
+        for i in state.coins.indices {
+            let matches = try nullifierMatches(range, nullifier: try Bytes.fromHex(state.coins[i].nullifier, length: 32), first: from)
+                .filter { !state.coins[i].spentEntries.contains($0) }
+            if matches.isEmpty { continue }
+            if state.coins[i].spentEntries.isEmpty { spent += 1 }
+            state.coins[i].spentEntries += matches
+            // A new matching entry puts the question of where it was spent again.
+            if state.coins[i].spend == SpendPlace.notSpent { state.coins[i].spend = nil }
+            state.coins[i].cleanReads = []
+        }
+        return spent
     }
 
     /// Writes the files that changed, every block of masks, then the state.
@@ -259,6 +287,12 @@ public final class ShieldedWallet {
         try writeState()
     }
 
+    /// A file read whole again in place of the copy: the next save writes it, though its length may be the copy's (spec
+    /// 00105, B7).
+    func replaced(_ name: String) {
+        written[name] = nil
+    }
+
     private func writeFiles() throws {
         for (name, bytes) in [("commitments", commitments), ("nullifiers", nullifiers), ("roots", roots)] where written[name] != bytes.count {
             try storage.write("\(prefix)/\(name)", Data(bytes))
@@ -269,7 +303,8 @@ public final class ShieldedWallet {
     private func writeState() throws {
         let stored = ShieldedStored(genesis: state.genesis, manifest: try state.manifest.map { try writeManifest($0) },
                                     start: [state.start.commitments, state.start.nullifiers], scanned: state.scanned,
-                                    candidates: state.candidates, coins: state.coins, groups: groups, filesHeight: state.filesHeight)
+                                    candidates: state.candidates, coins: state.coins, groups: groups, filesHeight: state.filesHeight,
+                                    nullifiersCompared: nullifiersHeld)
         try stateFile.update { $0.shielded = stored }
     }
 
@@ -448,6 +483,7 @@ private func shieldedPrivate(_ ctx: SyncContext, _ wallet: ShieldedWallet, _ how
             let read = try await readTail(client, "paths", held: wallet.roots, align: nodeBytes, context: wallet.context("paths"), hash: wallet.rootsHash,
                                           height: target, identity: { try await shieldedIdentity(client, wallet, height: target) })
             apply(read, to: &wallet.roots, &wallet.rootsHash)
+            if read.kind == .replace { wallet.replaced("roots") }
             wallet.state.readAt = target
             note("as of height \(target), what a topic message does not carry: group roots \(before) → \(wallet.rootsHeld); \(checkWords([read]))")
         }
@@ -524,9 +560,10 @@ private func shieldedPrivate(_ ctx: SyncContext, _ wallet: ShieldedWallet, _ how
             let unspent = wallet.state.coins.indices.filter { !wallet.state.coins[$0].isSpent && wallet.state.coins[$0].position < size }
             var read = 0
             var sent = (calls: 0, requests: 0)
-            if options.readShieldedPaths {
+            if (options.readShieldedPaths && how.callsPaths) || how.allPaths {
                 // The groups the wallet holds no full record of, as many as one call carries; the rest wait for the next read.
-                let room = try manifest.profile.requestsPerTable(tables: pathsEntry.tables!)
+                // In a spend's sync (`allPaths`), every one of them, in as many calls as they take.
+                let room = how.allPaths ? Int.max : try manifest.profile.requestsPerTable(tables: pathsEntry.tables!)
                 var taken: [Int: Set<Int>] = [:]
                 var wanted: [Int] = []
                 for i in unspent {
@@ -539,7 +576,7 @@ private func shieldedPrivate(_ ctx: SyncContext, _ wallet: ShieldedWallet, _ how
                     wanted.append(place.group)
                 }
                 let result = try await readRecords(client, manifest, masks: wallet.masks, name: "paths", keys: wanted, recordBytes: groupSize * nodeBytes,
-                                                   options: ReadOptions(padding: options.padding, maxCalls: 1))
+                                                   options: ReadOptions(padding: options.padding, maxCalls: how.allPaths ? Int.max : 1))
                 sent = (result.calls, result.requests)
                 for group in wanted {
                     guard let record = result.records[group] else { continue }
@@ -548,30 +585,12 @@ private func shieldedPrivate(_ ctx: SyncContext, _ wallet: ShieldedWallet, _ how
                     read += 1
                 }
             }
-            var assembled = 0
-            var failed = 0
             let memo = try wallet.memo()
-            for i in unspent {
-                let position = wallet.state.coins[i].position
-                let group = position / groupSize
-                // A group read while filling leads only to the root of the height it was read at.
-                guard let held = wallet.groups[group], held.full || held.height == manifest.height else { continue }
-                do {
-                    let slot = position % groupSize
-                    let record = [UInt8](held.record)
-                    if Array(record[(slot * nodeBytes)..<((slot + 1) * nodeBytes)]) != (try Bytes.fromHex(wallet.state.coins[i].commitment, length: 32)) {
-                        throw WalletError("the group's slot does not hold the coin's commitment")
-                    }
-                    _ = try merklePath(hash, roots: roots, position: position, record: record,
-                                       options: PathOptions(expectedRoot: expectedRoot, memo: memo, tree: wallet.tree))
-                    wallet.state.coins[i].pathHeight = manifest.height
-                    assembled += 1
-                } catch {
-                    // Wrong cells or roots: the record is not kept, and the next scheduled read reads the group again.
-                    failed += 1
-                    if held.height == manifest.height { wallet.groups[group] = nil }
-                    ctx.log("shielded path of position \(position): \(errorMessage(error))")
-                }
+            let tree = wallet.tree
+            let (assembled, failed) = assemblePaths(&wallet.state.coins, groups: &wallet.groups, unspent: unspent, height: manifest.height,
+                                                    log: ctx.log) { position, record in
+                _ = try merklePath(hash, roots: roots, position: position, record: record,
+                                   options: PathOptions(expectedRoot: expectedRoot, memo: memo, tree: tree))
             }
             note("\(describeCalls(calls: sent.calls, requests: sent.requests)) reading \(read) group\(read == 1 ? "" : "s"); \(assembled) "
                  + "path\(assembled == 1 ? "" : "s") lead to the root of height \(manifest.height)" + (failed > 0 ? "; \(failed) failed their check" : ""))
@@ -585,6 +604,41 @@ private func shieldedPrivate(_ ctx: SyncContext, _ wallet: ShieldedWallet, _ how
                                                  nullifiers: manifest.names["nullifiers"]!.entries!, newEntries: scanned,
                                                  newCandidates: found, settled: settled, dropped: dropped, pending: wallet.state.candidates.count, first: first),
                         gained: gained, scanned: scanned, found: found)
+}
+
+/// The paths of the coins at `unspent` (indices in `coins`) through the group records held: a coin whose group's slot
+/// holds its commitment and whose path `check` takes (it throws when the path does not lead to the root) is at
+/// `height`. The paths assembled and the ones that failed.
+func assemblePaths(_ coins: inout [WalletCoin], groups: inout [Int: GroupRecord], unspent: [Int], height: Int, log: (String) -> Void,
+                   check: (_ position: Int, _ record: [UInt8]) throws -> Void) -> (assembled: Int, failed: Int) {
+    var assembled = 0
+    var failed = 0
+    for i in unspent {
+        let position = coins[i].position
+        let group = position / groupSize
+        // A group read while filling leads only to the root of the height it was read at.
+        guard let held = groups[group], held.full || held.height == height else { continue }
+        do {
+            let slot = position % groupSize
+            let record = [UInt8](held.record)
+            if Array(record[(slot * nodeBytes)..<((slot + 1) * nodeBytes)]) != (try Bytes.fromHex(coins[i].commitment, length: 32)) {
+                throw WalletError("the group's slot does not hold the coin's commitment")
+            }
+            try check(position, record)
+            coins[i].pathHeight = height
+            assembled += 1
+        } catch {
+            // Wrong cells or roots: the record is not kept, and the next scheduled read reads the group again. Every coin
+            // in it loses its height, as its path came from that record (spec 00105, B2).
+            failed += 1
+            if held.height == height {
+                groups[group] = nil
+                for j in coins.indices where coins[j].position / groupSize == group { coins[j].pathHeight = nil }
+            }
+            log("shielded path of position \(position): \(errorMessage(error))")
+        }
+    }
+    return (assembled, failed)
 }
 
 /// The files as of T against the manifest of T: each count exactly the manifest's (the files are at its height), and each
@@ -646,6 +700,7 @@ func shieldedFiles(_ ctx: SyncContext, _ wallet: ShieldedWallet, target: Int, re
         apply(c, to: &wallet.commitments, &wallet.commitmentsHash)
         apply(n, to: &wallet.nullifiers, &wallet.nullifiersHash)
         if let p { apply(p, to: &wallet.roots, &wallet.rootsHash) }
+        for (name, read) in [("commitments", c), ("nullifiers", n), ("roots", p)] where read?.kind == .replace { wallet.replaced(name) }
         // A commitments file read whole again is scanned again from its start.
         if c.kind == .replace { wallet.state.scanned = wallet.state.start.commitments }
         note("as of height \(target): commitments \(heldBefore.0) → \(wallet.commitmentsHeld), nullifiers \(heldBefore.1) → \(wallet.nullifiersHeld), "
@@ -664,18 +719,7 @@ func optionalRead<T>(_ body: () async throws -> T?) async throws -> T? {
 /// Returns the note.
 func spendsSince(_ ctx: SyncContext, _ wallet: ShieldedWallet, from: Int) throws -> String {
     guard wallet.nullifiersHeld > from else { return "no new entries" }
-    let range = Array(wallet.nullifiers[((from - wallet.state.start.nullifiers) * nullifierEntryBytes)...])
-    var spent = 0
-    for i in wallet.state.coins.indices {
-        let matches = try nullifierMatches(range, nullifier: try Bytes.fromHex(wallet.state.coins[i].nullifier, length: 32), first: from)
-            .filter { !wallet.state.coins[i].spentEntries.contains($0) }
-        if matches.isEmpty { continue }
-        if wallet.state.coins[i].spentEntries.isEmpty { spent += 1 }
-        wallet.state.coins[i].spentEntries += matches
-        // A new matching entry puts the question of where it was spent again.
-        if wallet.state.coins[i].spend == SpendPlace.notSpent { wallet.state.coins[i].spend = nil }
-        wallet.state.coins[i].cleanReads = []
-    }
+    let spent = try wallet.markSpent(from: from)
     let note = "\(wallet.nullifiersHeld - from) new entries; \(spent) coin\(spent == 1 ? "" : "s") newly spent"
     ctx.log("shielded spends: \(wallet.nullifiersHeld - from) new nullifier entries, \(spent) coin\(spent == 1 ? "" : "s") newly spent")
     return note

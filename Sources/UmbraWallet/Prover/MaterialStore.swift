@@ -6,10 +6,10 @@
 // excluded from device backups, so a later launch downloads nothing.
 //
 // - **A download** fetches each file not held from `<source>/<name>`, writes it under a temporary name beside its
-//   place (`<name>.download`), checks the answer's status, the file's size and its SHA-256, and only then moves it into
-//   place and records where it came from (`origins.json`: the address, the size, the hash, when). A file missing at the
-//   source, cut short, of another size or with another hash is not kept, and the error names it. The files already held
-//   stay.
+//   place (`<name>.<UUID>.download`, one per download), checks the answer's status, the file's size and its SHA-256,
+//   and only then moves it into place and records where it came from (`origins.json`: the address, the size, the hash,
+//   when). A file missing at the source, cut short, of another size or with another hash is not kept, and the error
+//   names it. The files already held stay.
 // - **Before use** (`material()`), every file is read and its SHA-256 checked again; the Rust library's
 //   `ProvingMaterial` checks each against the ledger's hash once more. A file that is missing or fails names itself,
 //   and a file whose hash fails is deleted, so the next download fetches it again. Nothing is proved without all 12.
@@ -153,9 +153,9 @@ public final class MaterialStore: @unchecked Sendable {
     /// Downloads `file` from `url` under a temporary name beside its place, checks it, and moves it into place.
     private func fetch(_ file: MaterialFileState, from url: URL, received: @escaping @Sendable (UInt64) -> Void) async throws {
         let target = path(file.name)
-        let temporary = target.appendingPathExtension("download")
+        // A name of its own: two downloads of one file do not share it (spec 00105, C4).
+        let temporary = target.appendingPathExtension("\(UUID().uuidString).download")
         try fileManager.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try? fileManager.removeItem(at: temporary)
         defer { try? fileManager.removeItem(at: temporary) }
 
         var request = URLRequest(url: url)

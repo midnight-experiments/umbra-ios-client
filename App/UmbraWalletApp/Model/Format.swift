@@ -1,7 +1,8 @@
 // How the screens write numbers, amounts, sizes and times, as the web wallet's page writes them (`src/ui/main.ts`,
-// "formatting"): thousands with commas, a token's amount from its base units with at most 8 decimals, bytes in B, kB
-// or MB (and in kilobytes alone, for the status), milliseconds or seconds. Amounts are decimal strings, because a Dust
-// balance in specks passes 2^64; the arithmetic on them (sum, compare, difference) is done on their digits.
+// "formatting"): thousands with commas, a token's amount from its base units with at most 8 decimals (every one on a
+// payment's review; `formatUnits` in the library), bytes in B, kB or MB (and in kilobytes alone, for the status),
+// milliseconds or seconds. Amounts are decimal strings, because a Dust balance in specks passes 2^64; the arithmetic on
+// them (sum, compare, difference) is done on their digits.
 
 import Foundation
 import UmbraWallet
@@ -53,13 +54,12 @@ func trimmedDigits(_ value: String) -> String {
 /// A balance in base units as an amount: the whole part with commas, and the fraction without its trailing zeros,
 /// at most 8 of its digits.
 func units(_ value: String, _ decimals: Int) -> String {
-    let digits = trimmedDigits(value)
-    if decimals == 0 { return grouped(digits) }
-    let padded = String(repeating: "0", count: max(0, decimals + 1 - digits.count)) + digits
-    let whole = grouped(trimmedDigits(String(padded.dropLast(decimals))))
-    var fraction = String(padded.suffix(decimals))
-    while fraction.hasSuffix("0") { fraction.removeLast() }
-    return fraction.isEmpty ? whole : "\(whole).\(fraction.prefix(8))"
+    formatUnits(value, decimals: decimals, maxFraction: 8)
+}
+
+/// An amount of a payment's review: as `units`, with every decimal.
+func reviewUnits(_ value: String, _ decimals: Int) -> String {
+    formatUnits(value, decimals: decimals)
 }
 
 /// A balance in base units as a decimal amount, every digit kept and no separators: what a form field takes.

@@ -194,6 +194,15 @@ final class ProverModel: ObservableObject {
         if let r = prover.request(id) { show(r) }
     }
 
+    /// Logout: every request forgotten, here and in the prover, with what they proved; one proving is dropped when it
+    /// ends, and its end adds nothing here (`changed` finds no request).
+    func forget() {
+        prover.forget()
+        requests = []
+        proofCounts = [:]
+        testKinds = [:]
+    }
+
     /// A transfer's unproved transaction, proved with the threads set, after the requests made before it. The prover
     /// clears it when the request ends; the result is the request's (`ended`), never written anywhere.
     func proveTransfer(_ transfer: UnprovedTransaction, label: String, proofs: Int) -> UUID {

@@ -248,6 +248,47 @@ final class DustTests: XCTestCase {
         XCTAssertEqual(node.depth, n)
     }
 
+    /// A chain moves on to its next coin only when that coin's path leads to the manifest's root: with the path failed it
+    /// stays where it was, its sent mark and last path kept, and waits; with the path, it moves (spec 00105, B2).
+    func testAChainMovesOnOnlyWhenItsNextCoinsPathLeadsToTheRoot() {
+        let first = VectorWalk.coin(position: 3, entry: nil)
+        let next = Reached(coin: VectorWalk.coin(position: 9, entry: 0), commitment: [], next: [], depth: 1)
+        let held = [Data(repeating: 1, count: 32)]
+        let chain = DustChain(index: 0, record: Data(count: 64), first: first, last: first, steps: 0, status: .checked, commitmentPathHeight: 5,
+                              generationPathHeight: nil, commitmentPath: held, generationPath: nil, sentIn: "aa")
+        var failed = chain
+        XCTAssertFalse(stepChain(&failed, to: next, status: .checked, path: nil, height: 6))
+        XCTAssertEqual(failed.last, first, "not moved on")
+        XCTAssertEqual(failed.steps, 0)
+        XCTAssertEqual(failed.sentIn, "aa", "its sent mark kept")
+        XCTAssertEqual(failed.commitmentPath, held)
+        XCTAssertEqual(failed.commitmentPathHeight, 5)
+        XCTAssertEqual(failed.status, .waiting, "checked again at the next sync")
+
+        var passed = chain
+        let path = [Data(repeating: 2, count: 32)]
+        XCTAssertTrue(stepChain(&passed, to: next, status: .checked, path: path, height: 6))
+        XCTAssertEqual(passed.last, next.coin)
+        XCTAssertEqual(passed.steps, 1)
+        XCTAssertNil(passed.sentIn)
+        XCTAssertEqual(passed.commitmentPath, path)
+        XCTAssertEqual(passed.commitmentPathHeight, 6)
+        XCTAssertEqual(passed.status, .checked)
+    }
+
+    /// The Dust half's snapshot holds the height a chain waits from: a pass that fails and goes back keeps it (spec 00105,
+    /// B6).
+    func testTheSnapshotKeepsTheHeightAChainWaitsFrom() throws {
+        let wallet = try Wallet.open(server: followServer, secret: followPhrase, storage: MemoryStorage())
+        let d = try XCTUnwrap(wallet.dust)
+        d.toCheckSince = 100
+        let before = d.snapshot()
+        // What a private read does before its save, which then fails.
+        d.toCheckSince = nil
+        d.restore(before)
+        XCTAssertEqual(d.toCheckSince, 100)
+    }
+
     /// The journal puts back every key a sync wrote or deleted, byte for byte, and nothing after a commit.
     func testTheJournalPutsStorageBackAfterAFailedSync() throws {
         let base = MemoryStorage()

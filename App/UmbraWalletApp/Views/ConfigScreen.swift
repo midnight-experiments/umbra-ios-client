@@ -16,6 +16,8 @@ import UmbraWallet
 struct ConfigScreen: View {
     @EnvironmentObject var model: AppModel
     @EnvironmentObject var connector: ConnectorModel
+    @EnvironmentObject var prover: ProverModel
+    @EnvironmentObject var transfer: TransferModel
     /// Whether Logout's confirmation shows.
     @State private var confirmingLogout = false
 
@@ -32,7 +34,14 @@ struct ConfigScreen: View {
         .background(Brand.black.ignoresSafeArea())
         .scrollDismissesKeyboard(.interactively)
         .alert("Log out of this wallet?", isPresented: $confirmingLogout) {
-            Button("Logout", role: .destructive) { Task { await model.logout() } }
+            Button("Logout", role: .destructive) {
+                Task {
+                    await model.logout()
+                    // The wallet's proofs and its last transfer go with it.
+                    prover.forget()
+                    transfer.reset()
+                }
+            }
             Button("Cancel", role: .cancel) {}
         } message: {
             Text(logoutStops + "Its key and everything synced for it are deleted from this device. To open it again you need its words (or "

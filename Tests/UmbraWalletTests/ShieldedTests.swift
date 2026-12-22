@@ -69,6 +69,30 @@ final class ShieldedTests: XCTestCase {
         }
         XCTAssertGreaterThan(settled, 5)
     }
+
+    /// Two coins of one group whose paths were assembled at height 7: a later check at 7 fails for the first, the group's
+    /// record is dropped, and neither coin keeps the height its path came from (spec 00105, B2).
+    func testAFailedPathCheckClearsTheHeightOfEveryCoinInItsGroup() {
+        func hex(_ byte: UInt8) -> String { String(repeating: String(format: "%02x", byte), count: 32) }
+        func coin(_ position: Int, _ byte: UInt8) -> WalletCoin {
+            WalletCoin(position: position, commitment: hex(byte), nonce: hex(0), type: hex(0), value: "1", nullifier: hex(0xee), foundAt: 5,
+                       spentEntries: [], spend: nil, cleanReads: [], pathHeight: 7, sentIn: nil)
+        }
+        var coins = [coin(0, 1), coin(1, 2)]
+        var record = [UInt8](repeating: 0, count: groupSize * nodeBytes)
+        record.replaceSubrange(0..<nodeBytes, with: [UInt8](repeating: 1, count: nodeBytes))
+        record.replaceSubrange(nodeBytes..<(2 * nodeBytes), with: [UInt8](repeating: 2, count: nodeBytes))
+        var groups = [0: GroupRecord(record: Data(record), full: false, height: 7)]
+        var logged: [String] = []
+        let (assembled, failed) = assemblePaths(&coins, groups: &groups, unspent: [0, 1], height: 7, log: { logged.append($0) }) { position, _ in
+            if position == 0 { throw WalletError("the path does not lead to the root") }
+        }
+        XCTAssertEqual(assembled, 0)
+        XCTAssertEqual(failed, 1)
+        XCTAssertNil(groups[0], "the record is dropped")
+        XCTAssertEqual(coins.map(\.pathHeight), [nil, nil], "neither coin is spendable until its group is read again")
+        XCTAssertEqual(logged.count, 1)
+    }
 }
 
 /// The JSON value of a vector field that is an array of integers.

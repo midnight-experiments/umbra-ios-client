@@ -37,8 +37,10 @@ The package's tests on the Mac, by class (each runs with `swift test --filter`):
   is taken); an integer out of range; a server's error text cut of the address and the cursor; a frame that cannot be
   placed (no hash, no list of messages, no height, two messages for the address) or does not fit the rows held, each
   answered by a read; frames waiting for a read under way; a read that began before a reconnect leaving the next one
-  due; the address subscription sent once a sync finds the module served; and a sync that notes a module the server
-  dropped as not served.
+  due; the address subscription sent once a sync finds the module served; a sync that notes a module the server
+  dropped as not served; and the block time and the flag a dApp's fee counts read from `changes` above the lowest
+  counted row that lacks one (`outputs` at height 0), only those fields taken, and a read that failed keeping nothing
+  (spec 00105, Decisions 10 and 11).
 - `FollowTests`, `TopicTests`: the following of new heights, against a stand-in module whose files grow with UmbraDB's
   fixture chain (the web wallet's own test of its follower, ported).
 - `MetalScanTests`: the Metal scan's matches against the CPU scan's, on UmbraDB's scan vectors and on made-up files of
@@ -47,6 +49,31 @@ The package's tests on the Mac, by class (each runs with `swift test --filter`):
   transfer against the web wallet's answers for a synthetic chain of made-up keys, the records of transfers sent, the
   address book, the node's client against the web wallet's answers on recorded Preprod metadata, the prover's requests,
   the material's store.
+- `SpendSyncTests`: every coin a draft uses synced before it (spec 00105, Decision 8), the web wallet's
+  `test/spend-sync.test.ts` ported, against a stand-in server whose `paths`, `generation-paths`, `first-coins` and
+  `commitments` answer real records (`PathsWorld.swift`: the trees built with the Rust library's tree hash, a plain PIR
+  client in place of `PsClient`): a coin whose group did not fit a sync's one call, taken by the coin choice and synced
+  before the draft; 33 groups missing, read in two calls of the one sync before the draft; a Dust chain whose generation
+  path a sync left for later, synced and paying; a chain whose Night record following rewrote, synced before a dApp's
+  fee; a server that keeps failing, refused after 3 syncs with the coin and the failure named (a dApp's page told how
+  many, not which); a coin whose group's answer failed its check (its root), read again within the bound; a chain found
+  and not checked yet, synced and paying; a dApp's transaction whose own Dust pays its whole fee
+  (`Fixtures/dapp-carried.json`), drafted with no sync though a chain is not synced, where the counter's deploy waits
+  for the sync; 34 chains found and not checked, their first-coin records read in two calls of the one sync; a Dust
+  half whose first private read failed, synced before the draft; the shielded table read as in any
+  sync when only the Dust needs its paths; a Dust module the server stops serving, refused and named; a coin found by
+  the shielded half's read again after the target moved (spec 00105, B3), synced before the draft; a dApp's deploy whose
+  carried Dust covers its fee only at the prices the syncs read (Preprod's, then Preview's, from the parameters vector,
+  `Fixtures/dapp-allowance.json`), drafted though the syncs for a path all fail. The stand-in's plain PIR client refuses
+  an answer decoded with another request's state.
+- `DappAllowanceTests`: a dApp's Dust registration whose allowance lets this wallet's NIGHT pay its fee (spec 00105,
+  Decisions 10 and 11; `Fixtures/dapp-allowance.json`): the rows the library is given; the draft with no chain, the
+  seal and the check with the rows the draft counted; the refusals in the web wallet's words (a row a second later,
+  generating, missing, without a block time or the flag, another key's registration); which rows the draft counts; the
+  rows it counts read before it from a stand-in of `mod-unshielded` where they lack a field, and once more after a
+  refusal above what they generated (a draft again only when they changed); a read that failed, in the web wallet's
+  words; the connector's second pricing after the syncs, and one bound of 3 syncs over both drafts; and a deploy that
+  takes longer to dismiss than the chain allows, refused at the draft in the library's words (Decision 13).
 
 ```sh
 swift test --filter MetalScanTests
@@ -83,7 +110,14 @@ OUT=<folder> PORT=<free port> UNREACHABLE=<another free port> WEB_WALLET=<web wa
   window, closed connections or the Dust routes gone; the reason reported and both halves unchanged. It was written
   before the reads by height and has not been brought to them.
 - `transfer-web-wallet.mts` and `node-web-wallet.mts` write `TransferTests`' and `NodeTests`' fixtures again from the
-  web wallet's code; `prove-transfer.mts` has a proof server prove the made-up wallet's transactions `TransferTests`
+  web wallet's code (the first also makes the fee cases of `Fixtures/fee-cases.json`, the shared table of the Dust
+  coin choice, from the made-up wallet's own chains, and fails unless the web wallet's outcome is the table's);
+  `dapp-carried-web-wallet.mts` writes `Fixtures/dapp-carried.json`, the example counter's deploy carrying the whole value
+  of one of those chains toward its fee (mock-proved), with the web wallet's draft of each fee, for `SentTransferTests`
+  and the stand-in dApp; `dapp-allowance-web-wallet.mts` writes `Fixtures/dapp-allowance.json`, the counter's deploy
+  with a Dust registration of the made-up wallet's NIGHT (and of another key's), and carrying Dust worth its fee at
+  Preview's prices and not at Preprod's, with the web wallet's draft, seal, check and refusals of each, for
+  `DappAllowanceTests` and `SpendSyncTests`; `prove-transfer.mts` has a proof server prove the made-up wallet's transactions `TransferTests`
   wrote and a native ledger verifier judge them, with copies of one byte changed.
 
 ## The prover
@@ -183,8 +217,10 @@ status's dot, its beat and its height for screenshots.
 | `testTokenRows` | A token's balance and counts, its coins, a coin's position, path and spend height, the Dust chains |
 | `testSendForm` | Opening Send starts a sync, said on the sheet, and Review waits for it; each refusal of the form in the web wallet's words; an amount typed with a comma read with it as the decimal separator and shown with a dot; Max; the review's coins and change; Send now disabled while the proving material is missing |
 | `testAddressBook` | The address book's button beside the address; its list of Wallet Alice, Wallet Bob and Wallet Charlie, each its name and its address shortened; a choice replacing the field's text, a second choice replacing the first, Close leaving it; the review reached with Bob's and with Charlie's address; no button on the transfer fixture (network `local-test`) |
-| `testSendAccepted` | With `SEND` and `MATERIAL`: the review's estimate and the material downloaded from it; Send now's six steps each seen running and done; "Accepted: finalized in block 1,001" and the hash; the coins spent "sent, not seen yet"; the record in Transfers sent and over a launch; none after Full Sync or Logout |
+| `testSendAccepted` | With `SEND` and `MATERIAL`: the review's estimate and the material downloaded from it; the coins' paths waiting (`-UmbraUITestPathsWait`), step Paths "1 sync for the paths …"; Send now's six steps each seen running and done; "Accepted: finalized in block 1,001" and the hash; the coins spent "sent, not seen yet"; the record in Transfers sent and over a launch; none after Full Sync or Logout |
 | `testSendRefused` | The node takes the transaction, then reports it invalid: refused, no coin marked; then refused by the verdict: nothing submitted, no record |
+| `testSendPathsSyncedByAHeldMessage` | The syncs for the paths all fail, but a message held during them makes what the transfer uses synced once applied (`-UmbraUITestPathsHeldMessage`): step Paths "3 syncs …" done, accepted, one submission (spec 00105, Decision 8) |
+| `testSendPathsBoundCountsStepPathsSyncs` | Step Paths passes on its third sync (`-UmbraUITestPathsSyncs 3`) and the paths wait again before step Build (`-UmbraUITestPathsWaitAgain`): Build has no sync left of the bound of 3 and refuses "… (after 3 syncs for the paths)", nothing submitted, no record (spec 00105, Decision 8) |
 | `testSendNodeDoesNotAnswer` | A node that answers nothing, a port where nothing listens, a node that never answers the submission |
 | `testSendProofFails` | The room iOS reports below what a proof needs: the proof refused with the reason, nothing submitted |
 | `testSendNeedsTheMaterial` | The material's source missing a file: the download stops naming it, Send now stays disabled; from the good source, enabled |

@@ -32,10 +32,10 @@ func choiceToken(_ value: String) -> (symbol: String, decimals: Int) {
     return c.kind == .unshielded ? unshieldedTokenOf(c.type) : tokenOf(c.type)
 }
 
-/// The coins of `type` a transfer can spend now: unspent, not in a transfer already sent, with a path to the root of
-/// the last sync.
+/// The coins of `type` a transfer can spend: unspent, and not in a transfer already sent. A coin whose path waits for a
+/// sync is among them: the transfer syncs the coins it chooses before its draft (step Paths, Decision 8 of spec 00105).
 func spendableCoins(_ view: WalletView, type: String) -> [CoinView] {
-    view.coins.filter { $0.type == type && !$0.spent && $0.sentIn == nil && $0.pathHeight != nil && $0.pathHeight == view.shieldedHeight }
+    view.coins.filter { $0.type == type && !$0.spent && $0.sentIn == nil }
 }
 
 /// The outputs of `type` an unshielded transfer can spend now: unspent, and not in a transfer already sent.
@@ -112,7 +112,7 @@ func reviewSendForm(_ view: WalletView, type choice: String, address: String, am
     let available = sumValues(coins)
     if compareDecimal(amount, available) > 0 {
         let balance = view.balances.first { $0.type == type }?.value ?? "0"
-        let rest = compareDecimal(available, balance) < 0 ? " (the rest waits for a sync)" : ""
+        let rest = compareDecimal(available, balance) < 0 ? " (the rest is in a transfer sent and not seen yet)" : ""
         return .failure(SendProblem("The wallet can send \(units(available, t.decimals)) \(t.symbol) now\(rest)."))
     }
     // No proof server is asked for (the web wallet's form asks for one here): the proofs are made on this device.

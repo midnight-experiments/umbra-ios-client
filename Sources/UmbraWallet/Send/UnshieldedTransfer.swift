@@ -9,9 +9,9 @@
 //    (`UnshieldedWallet.spendable`), in the order held, and the height they are synced to. The library spends the
 //    smallest that holds the amount, else the largest first; `chooseOutputs` makes the same choice for the Send form's
 //    review, before the draft.
-// 2. **Fee in Dust**: as for a shielded transfer (`Transfer.swift`): the most valuable chain that can pay now, its coin
-//    and its two paths, its declared time checked against the grace period with a minute in hand; the ledger parameters
-//    the last sync read.
+// 2. **Fee in Dust**: as for a shielded transfer (`Transfer.swift`): every chain that can pay now, each with its coin
+//    and its two paths, their one declared time checked against the grace period with a minute in hand; the ledger
+//    parameters the last sync read. The library chooses which chains pay (spec 00105, F1).
 // 3. **The transaction**: `draftUnshieldedTransfer` of the Rust library; each output its review says it spends is then
 //    checked to be one of the rows given, once, with its value.
 //
@@ -70,7 +70,7 @@ public func chooseOutputs<Output: ValuedOutput>(_ outputs: [Output], amount: Str
 }
 
 /// What an unshielded transfer takes, all of it public: the request, the rows it may spend and the height they are
-/// synced to, the chain that pays and its paths, the ledger parameters and the time. What the Rust library's
+/// synced to, the chains that can pay and their paths, the ledger parameters and the time. What the Rust library's
 /// `draftUnshieldedTransfer` is given.
 public struct UnshieldedTransferInputs {
     public let network: String
@@ -81,10 +81,11 @@ public struct UnshieldedTransferInputs {
     public let outputs: [UnshieldedRow]
     /// The same rows and the height they are synced to, as `draftUnshieldedTransfer` takes them.
     public let unshielded: UnshieldedSpend
-    /// The chain that pays, with its value at the declared time, and its coin with both paths and roots.
-    public let feeChain: FeeChain
-    public let dust: DustFee
-    /// Until when the chain takes the Dust spend: its declared time plus the grace period, seconds since 1970. The
+    /// The chains that can pay, in ascending generation index, each with its value at the declared time; and, in the
+    /// same order, each one's coin with both paths and roots. The draft's review names those that pay (`feeChains`).
+    public let feeChains: [FeeChain]
+    public let dust: [DustFee]
+    /// Until when the chain takes the Dust spends: their declared time plus the grace period, seconds since 1970. The
     /// transfer's own limit (`UnshieldedTransferReview.goodUntil`) is the earlier of this and its intent's time to live.
     public let dustGoodUntil: UInt64
     /// The ledger parameters in force, the ledger's tagged serialization (the core's parameters route).
@@ -130,27 +131,28 @@ public func unshieldedTransferInputs(keys: WalletKeys, unshielded: UnshieldedWal
         },
         height: UInt64(height))
 
-    // The fee, from the most valuable Dust coin that can pay now, as a shielded transfer's.
-    guard let from = try feeChains(keys: keys, wallet: dust).first else {
-        throw WalletError("no Dust coin of this wallet can pay a fee now: each is waiting for a sync to read its paths, or pays a transfer already sent")
+    // The fee: every Dust chain that can pay now, as a shielded transfer's; the library chooses among them.
+    let pool = try feeChains(keys: keys, wallet: dust)
+    guard let first = pool.first else {
+        throw WalletError("no Dust coin of this wallet can pay a fee now: it holds none, or each pays a transfer already sent")
     }
     guard let grace = dustManifest.parameters?.dustGracePeriodSeconds else { throw WalletError("the mod-dust manifest has no Dust parameters") }
-    let (goodUntil, beyond) = from.ctime.addingReportingOverflow(grace)
+    let (goodUntil, beyond) = first.ctime.addingReportingOverflow(grace)
     if beyond { throw WalletError("the mod-dust manifest's grace period, \(grace) s, is beyond what a time holds") }
     // A minute in hand for the proof and the block.
     if now > goodUntil || goodUntil - now < 60 {
-        throw WalletError("the Dust paths are of \(isoString(milliseconds: Int64(from.ctime) * 1000)), too old for the chain to take a spend dated then: sync again")
+        throw WalletError("the Dust paths are of \(isoString(milliseconds: Int64(first.ctime) * 1000)), too old for the chain to take a spend dated then: sync again")
     }
-    let fee = try dustFee(keys: keys, wallet: dust, from: from)
+    let fees = try dustFees(keys: keys, wallet: dust, pool: pool)
     let ledgerParameters = try Bytes.fromHex(hex.hasPrefix("0x") ? String(hex.dropFirst(2)) : hex)
     return UnshieldedTransferInputs(network: network, genesis: dustManifest.genesis, request: request, outputs: rows, unshielded: spend,
-                                    feeChain: from, dust: fee, dustGoodUntil: goodUntil, ledgerParameters: ledgerParameters, now: now)
+                                    feeChains: pool, dust: fees, dustGoodUntil: goodUntil, ledgerParameters: ledgerParameters, now: now)
 }
 
 /// The unproved transaction of an unshielded transfer and its figures. The transaction's bytes are a secret (see the
 /// file's description): they are reached only inside `withTransaction`, and zeroed by `clear()` or when this is released.
 public final class DraftedUnshieldedTransfer {
-    /// The public figures: the outputs spent, the payment and the change, the fee and the chain that pays, the limits.
+    /// The public figures: the outputs spent, the payment and the change, the fee and the chains that pay it, the limits.
     public let review: UnshieldedTransferReview
     /// What the transfer was built from, all public.
     public let inputs: UnshieldedTransferInputs

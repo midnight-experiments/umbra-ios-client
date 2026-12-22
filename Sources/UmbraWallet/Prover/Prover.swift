@@ -202,7 +202,10 @@ public final class Prover: @unchecked Sendable {
             }
         }
         onChange(request)
-        queue.async { [self] in run(request.id) }
+        // The queue holds the identifier alone: a request forgotten while it waits (a Logout) leaves nothing of it, its
+        // label included, in the block that would run it.
+        let id = request.id
+        queue.async { [self] in run(id) }
         return request
     }
 
@@ -223,6 +226,22 @@ public final class Prover: @unchecked Sendable {
         }
         if ended != nil { finish(id) }
         if let changed { onChange(changed) }
+    }
+
+    /// Forgets every request (a Logout): an ended one at once, its proved bytes with it; a waiting one ends as cancelled
+    /// and is forgotten, never proved; one proving is forgotten now and ends as cancelled when its proof does, its result
+    /// discarded. Those waiting for a request are told it ended; `request` knows none of them any more.
+    public func forget() {
+        let waiting: [ProvingRequest] = lock.withLock {
+            let waiting = requests.values.filter { $0.state == .waiting }.map { r -> ProvingRequest in
+                var r = r
+                r.state = .cancelled
+                return r
+            }
+            requests.removeAll()
+            return waiting
+        }
+        for r in waiting { finish(r.id, as: r) }
     }
 
     /// The request as it stands.
@@ -282,9 +301,11 @@ public final class Prover: @unchecked Sendable {
 
         var hashed: Result<String, Error>?
         if case let .success(proved) = result { hashed = Result { try hash(proved) } }
-        // The outcome, and whether a cancellation came while proving, read and written at once.
+        // The outcome, and whether a cancellation came while proving, read and written at once. A request forgotten
+        // meanwhile (`forget`) ends as cancelled and is not held again.
         let ended: ProvingRequest = lock.withLock {
-            r.cancelling = requests[id]?.cancelling ?? false
+            let forgotten = requests[id] == nil
+            r.cancelling = forgotten || (requests[id]?.cancelling ?? false)
             switch (r.cancelling, result, hashed) {
             case (true, _, _):
                 r.state = .cancelled
@@ -299,11 +320,11 @@ public final class Prover: @unchecked Sendable {
                 r.state = .failed
                 r.error = Self.reason(WalletError("the proved transaction's hash was not read"))
             }
-            requests[id] = r
+            if !forgotten { requests[id] = r }
             return r
         }
         onChange(ended)
-        finish(id)
+        finish(id, as: ended)
     }
 
     /// Moves the request to `r` if it is still in `state` (a cancellation may have ended it meanwhile); says whether it
@@ -318,11 +339,11 @@ public final class Prover: @unchecked Sendable {
         return moved
     }
 
-    /// The request has ended: its transaction cleared and dropped, its waiters told.
-    private func finish(_ id: UUID) {
+    /// The request has ended: its transaction cleared and dropped, its waiters told (as `given`, or as it is held).
+    private func finish(_ id: UUID, as given: ProvingRequest? = nil) {
         let (transaction, waiting, ended): (UnprovedTransaction?, [CheckedContinuation<ProvingRequest?, Never>], ProvingRequest?) = lock.withLock {
             own[id] = nil
-            return (transactions.removeValue(forKey: id), waiters.removeValue(forKey: id) ?? [], requests[id])
+            return (transactions.removeValue(forKey: id), waiters.removeValue(forKey: id) ?? [], given ?? requests[id])
         }
         transaction?.clear()
         for w in waiting { w.resume(returning: ended) }

@@ -5,8 +5,9 @@
 // real node is reached: the stand-in keeps what it was sent in `OUT/node-kept/` and its log in `OUT/node.jsonl`, which
 // the tests read, and a verifier outside the app reads after them (`runs/5/tools/verify-sent.mjs`).
 //
-// - `testSendAccepted`: the material missing, its download, the review's estimate; build, root, prove, verdict and
-//   submit, each running and done; accepted and finalized; the coins pending on the Wallet screen; Transfers sent in
+// - `testSendAccepted`: the material missing, its download, the review's estimate; the coins' paths waiting
+//   (`-UmbraUITestPathsWait`), synced at step Paths before the draft (Decision 8 of spec 00105); build, root, prove,
+//   verdict and submit, each running and done; accepted and finalized; the coins pending on the Wallet screen; Transfers sent in
 //   Details; a sync where the height arrives (the coins spent, the change); the record after a relaunch, gone after Full
 //   Sync and after Logout.
 // - `testSendRefused`: refused at the submission after the node took it (no coin stays marked; the record says
@@ -22,6 +23,16 @@
 // - `testOpeningSendSyncs`: a live wallet (the public phrase) through the stand-in server: opening Send starts a sync,
 //   seen on the sheet, whose requests are a sync's at one height (the manifest of that height); a sync that fails is
 //   said on the sheet. Needs only the stand-in server, not the node's.
+// - Spec 00105: `testSendBlockLookupFails` (D4: the node fails the lookup of the block that holds the transaction, in
+//   words that read like a refusal: not known, the coins kept marked); `testSendCancelWhileWaitingForTheWallet` (D5:
+//   Cancel while the submission waits for the wallet's turn, held by `-UmbraUITestWalletTurnPause`: nothing submitted);
+//   `testSendWritesRefused` (D6: each of a transfer's writes refused in turn, `-UmbraUITestRefuseWrite`);
+//   `testKillDuringSubmission` (D6: Android's `KillDuringSubmissionUITests`, ported: the app ended while the node holds
+//   the transaction, launched again: the transfer submitted, its coins sent); `testReviewShowsEveryDecimal` (E3: the
+//   fixture wallet's twETH coin, `-UmbraUITestFixtureEth`, reviewed with all 18 decimals);
+//   `testSendPathsSyncedByAHeldMessage` (Decision 8: the syncs for the paths fail, a message held during them is applied
+//   and the check after it passes) and `testSendPathsBoundCountsStepPathsSyncs` (Decision 8: step Paths' syncs count
+//   against step Build's bound), both Android's.
 //
 // `-UmbraUITestStepPause 1.5` holds each step a moment, so its running state can be read and photographed; with
 // `TEXT_SIZE` set (a content size category, `UICTContentSizeCategoryAccessibilityL`) the app runs at that text size.
@@ -135,7 +146,7 @@ extension UmbraWalletAppUITests {
         // The outcome shows at the top of the sheet, under the amount; the sheet scrolls back to it.
         let outcome = el(app, "transfer-outcome")
         XCTAssertTrue(outcome.waitForExistence(timeout: timeout), "the outcome")
-        let steps = ["sync", "build", "root", "chain", "prove", "check", "verdict", "submit"].map { el(app, "transfer-step-\($0)") }.filter(\.exists)
+        let steps = ["sync", "paths", "build", "root", "chain", "prove", "check", "verdict", "submit"].map { el(app, "transfer-step-\($0)") }.filter(\.exists)
             .map(\.label)
         record("send.txt", "\(prefix)outcome\t\(outcome.label)")
         for s in steps { record("send.txt", "\(prefix)step\t\(s)") }
@@ -191,7 +202,7 @@ extension UmbraWalletAppUITests {
 
     func testSendAccepted() throws {
         let submitted = submissions()
-        let app = launchTransferFixture()
+        let app = launchTransferFixture(extra: ["-UmbraUITestPathsWait"])
         try configureSending(app, node: "/accept")
         reviewTransfer(app, amount: "1500000")
         XCTAssertTrue(el(app, "review-coins").label.contains("2 coins of 1,700,000"), el(app, "review-coins").label)
@@ -215,9 +226,10 @@ extension UmbraWalletAppUITests {
         XCTAssertNotNil(hash.range(of: "^[0-9a-f]{64}$", options: .regularExpression), hash)
         record("send.txt", "accepted\thash \(hash)")
         try shot("accepted")
-        for key in ["build", "root", "prove", "verdict", "submit"] {
+        for key in ["paths", "build", "root", "prove", "verdict", "submit"] {
             XCTAssertTrue(stepLine(app, key).contains(": done"), stepLine(app, key))
         }
+        XCTAssertTrue(stepLine(app, "paths").contains("1 sync for the paths of the coins and Dust the transfer uses"), stepLine(app, "paths"))
         XCTAssertTrue(stepLine(app, "prove").contains("5 proofs"), stepLine(app, "prove"))
         XCTAssertEqual(submissions() - submitted, 1)
         app.buttons["send-close"].tap()
@@ -306,6 +318,44 @@ extension UmbraWalletAppUITests {
         XCTAssertTrue(coinLine(app, 1).contains("unspent"), coinLine(app, 1))
         rows = transfersSent(app)
         XCTAssertEqual(rows.count, 1, "no record for a transfer never submitted")
+    }
+
+    /// The syncs for the paths all fail, but a message held during them makes what the transfer uses synced once applied
+    /// (`-UmbraUITestPathsHeldMessage`): the check after it finds nothing missing, and the transfer goes on (spec 00105,
+    /// Decision 8: the last check is made with the held messages applied). Android's, ported.
+    func testSendPathsSyncedByAHeldMessage() throws {
+        let submitted = submissions()
+        let app = launchTransferFixture(extra: ["-UmbraUITestPathsWait", "-UmbraUITestPathsSyncFails", "-UmbraUITestPathsHeldMessage"])
+        try configureSending(app, node: "/accept")
+        reviewTransfer(app, amount: "1500000")
+        materialFromTheReview(app)
+        let outcome = try sendNow(app, prefix: "paths-held-")
+        XCTAssertTrue(outcome.hasPrefix("Accepted: finalized in block 1,001."), outcome)
+        XCTAssertTrue(stepLine(app, "paths").contains("3 syncs for the paths of the coins and Dust the transfer uses"), stepLine(app, "paths"))
+        XCTAssertTrue(stepLine(app, "build").contains(": done"), stepLine(app, "build"))
+        XCTAssertEqual(submissions() - submitted, 1)
+        record("send.txt", "paths held message\t\(stepLine(app, "paths"))\t\(outcome)")
+    }
+
+    /// Step Paths passes on its third sync; a message applied before step Build makes the paths wait again
+    /// (`-UmbraUITestPathsWaitAgain`): Build's draft has no sync left of the bound (3 for the draft, step Paths' counted),
+    /// and refuses (spec 00105, Decision 8: up to 3 syncs a draft). Android's, ported.
+    func testSendPathsBoundCountsStepPathsSyncs() throws {
+        let submitted = submissions()
+        let app = launchTransferFixture(extra: ["-UmbraUITestPathsWait", "-UmbraUITestPathsSyncs", "3", "-UmbraUITestPathsWaitAgain"])
+        try configureSending(app, node: "/accept")
+        reviewTransfer(app, amount: "1500000")
+        materialFromTheReview(app)
+        let outcome = try sendNow(app, prefix: "paths-bound-")
+        let paths = stepLine(app, "paths")
+        XCTAssertTrue(paths.contains("3 syncs for the paths of the coins and Dust the transfer uses"), paths)
+        XCTAssertTrue(outcome.hasPrefix("The transfer could not be built: "), outcome)
+        XCTAssertTrue(outcome.contains("Dust chain 0: its Night record has no generation path at the sync's height (after 3 syncs for the paths)"), outcome)
+        XCTAssertTrue(outcome.hasSuffix("Nothing was submitted."), outcome)
+        XCTAssertEqual(submissions() - submitted, 0, "nothing submitted")
+        app.buttons["send-close"].tap()
+        XCTAssertEqual(transfersSent(app), [], "no record for a transfer never built")
+        record("send.txt", "paths bound\t\(paths)\t\(outcome)")
     }
 
     func testSendNodeDoesNotAnswer() throws {
@@ -496,5 +546,192 @@ extension UmbraWalletAppUITests {
         try shot("expired-root-built-again")
         XCTAssertEqual(validations() - validated, 2, "a verdict for each build")
         XCTAssertEqual(submissions() - submitted, 1)
+    }
+
+    // MARK: - spec 00105
+
+    /// D4: the node fails the lookup of the block that holds the transaction, in words that read like a refusal: the
+    /// outcome is not known, the record says so (no answer), the coins stay marked.
+    func testSendBlockLookupFails() throws {
+        let submitted = submissions()
+        let app = launchTransferFixture()
+        try configureSending(app, node: "/header-error")
+        reviewTransfer(app, amount: "1500000")
+        materialFromTheReview(app)
+        let outcome = try sendNow(app, prefix: "header-error-")
+        XCTAssertTrue(outcome.hasPrefix("The node took the transaction; whether the chain holds it is not known: the node did not give the block "),
+                      outcome)
+        XCTAssertTrue(outcome.contains("chain_getHeader: the node reports the transaction as invalid"), outcome)
+        try shot("block-lookup-fails")
+        XCTAssertEqual(submissions() - submitted, 1)
+        app.buttons["send-close"].tap()
+        XCTAssertTrue(coinLine(app, 3).contains("sent, not seen yet"), coinLine(app, 3))
+        XCTAssertTrue(coinLine(app, 6).contains("sent, not seen yet"), coinLine(app, 6))
+        let rows = transfersSent(app)
+        XCTAssertEqual(rows.count, 1)
+        XCTAssertTrue(rows[0].contains("; no answer; "), rows.first ?? "")
+        record("send.txt", "block lookup fails\t\(rows.first ?? "")")
+    }
+
+    /// D5: Cancel while the submission waits for the wallet's turn (held 10 s, as a sync holding the wallet would):
+    /// nothing submitted, the outcome cancelled, no coin marked, no record.
+    func testSendCancelWhileWaitingForTheWallet() throws {
+        let submitted = submissions()
+        let app = launchTransferFixture(extra: ["-UmbraUITestWalletTurnPause", "10"])
+        try configureSending(app, node: "/accept")
+        reviewTransfer(app, amount: "1500000")
+        materialFromTheReview(app)
+        let sendButton = app.buttons["send-now"]
+        centre(app, sendButton)
+        sendButton.tap()
+        let verdict = el(app, "transfer-step-verdict")
+        XCTAssertTrue(poll(300) { verdict.exists && verdict.label.contains(": done") }, "the verdict, then the wait for the wallet")
+        let cancel = app.buttons["transfer-cancel"]
+        XCTAssertTrue(cancel.waitForExistence(timeout: 5), "Cancel while the wallet's turn is waited for")
+        cancel.tap()
+        let outcome = el(app, "transfer-outcome")
+        XCTAssertTrue(outcome.waitForExistence(timeout: 60))
+        XCTAssertTrue(outcome.label.hasPrefix("Cancelled"), outcome.label)
+        try shot("cancel-at-the-wallets-turn")
+        XCTAssertEqual(submissions() - submitted, 0, "nothing submitted")
+        record("send.txt", "cancelled at the wallet's turn\t\(outcome.label)")
+        app.buttons["send-close"].tap()
+        XCTAssertTrue(coinLine(app, 3).contains("unspent"), coinLine(app, 3))
+        XCTAssertEqual(transfersSent(app).count, 0, "no record")
+    }
+
+    /// D6: each of a transfer's writes refused in turn, one launch each (`-UmbraUITestRefuseWrite`): the record before
+    /// the submission (nothing submitted, no record); the marks at the node's first status (accepted, the failure said,
+    /// the coins kept from another transfer while the app runs); the record's "submitted" (accepted, the failure said,
+    /// the marks kept over a relaunch).
+    func testSendWritesRefused() throws {
+        let submitted = submissions()
+        var app = launchTransferFixture(extra: ["-UmbraUITestRefuseWrite", "record"])
+        try configureSending(app, node: "/accept")
+        reviewTransfer(app, amount: "1500000")
+        materialFromTheReview(app)
+        var outcome = try sendNow(app, prefix: "refuse-record-")
+        XCTAssertTrue(outcome.hasPrefix("The transfer's record could not be kept: the store refused the write"), outcome)
+        XCTAssertTrue(outcome.hasSuffix("Nothing was submitted, and no coin is marked spent."), outcome)
+        XCTAssertTrue(stepLine(app, "submit").contains(": failed"), stepLine(app, "submit"))
+        try shot("record-refused")
+        XCTAssertEqual(submissions() - submitted, 0, "nothing submitted")
+        app.buttons["send-close"].tap()
+        XCTAssertTrue(coinLine(app, 3).contains("unspent"), coinLine(app, 3))
+        XCTAssertEqual(transfersSent(app).count, 0, "no record")
+        record("send.txt", "record refused\t\(outcome)")
+
+        // The marks' write refused: they hold in memory while the app runs.
+        app.terminate()
+        app = launchTransferFixture(reset: false, extra: ["-UmbraUITestRefuseWrite", "marks"])
+        reviewTransfer(app, amount: "1500000")
+        outcome = try sendNow(app, prefix: "refuse-marks-")
+        XCTAssertTrue(outcome.hasPrefix("Accepted: finalized in block 1,001."), outcome)
+        XCTAssertTrue(outcome.contains("The marks on what it spends could not be saved (the store refused the write"), outcome)
+        try shot("marks-refused")
+        XCTAssertEqual(submissions() - submitted, 1)
+        app.buttons["send-close"].tap()
+        XCTAssertTrue(coinLine(app, 3).contains("sent, not seen yet"), coinLine(app, 3))
+        XCTAssertTrue(coinLine(app, 6).contains("sent, not seen yet"), coinLine(app, 6))
+        // Not offered again while the app runs: the same amount is more than the form can send now.
+        app.openSend()
+        type(app, "send-address", Self.fixtureRecipient)
+        type(app, "send-amount", "1500000")
+        app.buttons["send-review"].tap()
+        let problem = el(app, "send-problem")
+        XCTAssertTrue(problem.waitForExistence(timeout: 5), "the coins not offered")
+        XCTAssertTrue(problem.label.hasPrefix("The wallet can send "), problem.label)
+        record("send.txt", "marks refused, sending again\t\(problem.label)")
+        app.buttons["send-close"].tap()
+        var rows = transfersSent(app)
+        XCTAssertEqual(rows.count, 1)
+        XCTAssertTrue(rows[0].contains("; finalized; "), rows.first ?? "")
+        record("send.txt", "marks refused\t\(outcome)")
+
+        // The record's "submitted" refused: the marks were written, and hold over a relaunch. (The last launch's marks
+        // were never written: its coins are free again, and coin 1 pays this one.)
+        app.terminate()
+        app = launchTransferFixture(reset: false, extra: ["-UmbraUITestRefuseWrite", "status"])
+        reviewTransfer(app, amount: "300000")
+        outcome = try sendNow(app, prefix: "refuse-status-")
+        XCTAssertTrue(outcome.hasPrefix("Accepted: finalized in block 1,001."), outcome)
+        XCTAssertTrue(outcome.contains("Its record could not be updated to submitted (the store refused the write"), outcome)
+        try shot("status-refused")
+        XCTAssertEqual(submissions() - submitted, 2)
+        app.buttons["send-close"].tap()
+        XCTAssertTrue(coinLine(app, 1).contains("sent, not seen yet"), coinLine(app, 1))
+        record("send.txt", "status refused\t\(outcome)")
+        app.terminate()
+        app = launchTransferFixture(reset: false)
+        // Marked still, or spent by the launch's sync where the height that holds it arrives (which spends marked coins
+        // only): not offered.
+        let line = coinLine(app, 1)
+        XCTAssertTrue(line.contains("sent, not seen yet") || line.hasSuffix(", spent"), line)
+        rows = transfersSent(app)
+        XCTAssertEqual(rows.count, 2)
+        XCTAssertTrue(rows.allSatisfy { $0.contains("; finalized; ") }, rows.joined(separator: " | "))
+    }
+
+    /// D6, Android's `KillDuringSubmissionUITests` ported: the app ended while the stand-in node holds the transaction in
+    /// a block and gives no finality (`/no-final`); launched again, the transfer is there as submitted, with no height,
+    /// its coins sent and the other unspent, submitted once.
+    func testKillDuringSubmission() throws {
+        let submitted = submissions()
+        let app = launchTransferFixture()
+        try configureSending(app, node: "/no-final")
+        reviewTransfer(app, amount: "1500000")
+        materialFromTheReview(app)
+        let sendButton = app.buttons["send-now"]
+        centre(app, sendButton)
+        sendButton.tap()
+        let submit = el(app, "transfer-step-submit")
+        XCTAssertTrue(poll(300) { submit.exists && submit.label.contains(": running") && submit.label.contains("in block") },
+                      "the submission in a block, waiting for finality")
+        XCTAssertEqual(submissions() - submitted, 1)
+        record("send.txt", "killed during\t\(submit.label)")
+        app.terminate()
+
+        let again = launchTransferFixture(reset: false)
+        let rows = transfersSent(again)
+        XCTAssertEqual(rows.count, 1)
+        let row = rows.first ?? ""
+        XCTAssertTrue(row.contains("; submitted; "), row)
+        XCTAssertTrue(row.contains("height none"), row)
+        XCTAssertTrue(row.contains("coins 3 6"), row)
+        XCTAssertTrue(row.contains("change 200000"), row)
+        XCTAssertTrue(coinLine(again, 3).contains("sent, not seen yet"), coinLine(again, 3))
+        XCTAssertTrue(coinLine(again, 6).contains("sent, not seen yet"), coinLine(again, 6))
+        XCTAssertTrue(coinLine(again, 1).contains("unspent"), coinLine(again, 1))
+        XCTAssertEqual(submissions() - submitted, 1, "submitted once")
+        record("send.txt", "launched again\t\(row)")
+        try shot("killed-during-submission-relaunched")
+    }
+
+    /// E3: the review of 1,234,567.123456789012345678 twETH shows every digit, the amount on as many lines as it takes;
+    /// the fixture wallet's twETH coin holds one base unit more, so the change is one base unit.
+    func testReviewShowsEveryDecimal() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["-UmbraUITestReset", "-UmbraUITestFixture", "-UmbraUITestFixtureEth", "1234567123456789012345679"]
+        app.launch()
+        XCTAssertTrue(el(app, "token-twUSDC").waitForExistence(timeout: 20))
+        app.openSend()
+        let review = app.buttons["send-review"]
+        XCTAssertTrue(review.waitForExistence(timeout: 5))
+        app.buttons["send-token"].tap()
+        let eth = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'twETH'")).firstMatch
+        XCTAssertTrue(eth.waitForExistence(timeout: 5))
+        eth.tap()
+        type(app, "send-address", Self.otherAddress)
+        type(app, "send-amount", "1234567.123456789012345678")
+        review.tap()
+        let amount = el(app, "review-amount")
+        XCTAssertTrue(amount.waitForExistence(timeout: 15), "the review")
+        XCTAssertTrue(amount.label.contains("1,234,567.123456789012345678"), amount.label)
+        XCTAssertTrue(el(app, "review-coins").label.contains("1 coin of 1,234,567.123456789012345679"), el(app, "review-coins").label)
+        XCTAssertTrue(el(app, "review-change").label.contains("0.000000000000000001"), el(app, "review-change").label)
+        // Wrapped at its full size: more than one line of the 34-point figure.
+        XCTAssertGreaterThan(amount.frame.height, 60, "\(amount.frame)")
+        record("send.txt", "review of 18 decimals\t\(amount.label); \(el(app, "review-change").label); amount \(amount.frame)")
+        try shot("review-every-decimal")
     }
 }

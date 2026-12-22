@@ -7,6 +7,11 @@
 //    FR-013), and Review waits for it: this step runs when that sync failed, or the sheet stayed open over 3 minutes.
 //    The parameters are not stored between launches: the fee is priced and the Dust spend dated from a sync this
 //    recent.
+//    **Paths**, then, however recent the last sync, whenever a coin the draft spends or a Dust chain that can pay its
+//    fee is not synced (its path, or a Dust path, not read at the last sync's height: more groups than one padded call
+//    carries, an answer that failed its check, a Night record changed since): syncs whose group tables read every group
+//    missing, 3 at most (`OpenWallet.syncFor`, Decision 8 of spec 00105). Only what is still not synced after them
+//    refuses the transfer, named with why.
 // 2. **Build**: the coins and their paths, the payment and the change, the fee in Dust; the unproved transaction
 //    (`OpenWallet.draft`, in the wallet's line of requests). For an unshielded transfer (NIGHT or another unshielded
 //    token), the outputs that can be spent now, the payment and the change, signed with the wallet's unshielded key,
@@ -23,21 +28,25 @@
 //    `checkWellFormed` (balanced, signed, within the ledger's limits), on this device. A refusal ends the transfer with
 //    the ledger's reason, the node not asked. It is the last guard of the ledger's limit the draft checks.
 // 6. **Node's verdict**, asked without submitting.
-// 7. **Submit**: the coins, or the unshielded outputs, and the Dust chain are marked as spent by the transfer as soon as
-//    the node takes it, and it is followed into a block and to finality; the record is kept with the wallet's data
-//    (`SentTransfer`).
+// 7. **Submit**: the transfer's record is kept with the wallet's data (`SentTransfer`, as unknown) before the transaction
+//    goes to the node, and nothing is submitted when that write fails; the coins, or the unshielded outputs, and the
+//    Dust chain are marked as spent by the transfer as soon as the node takes it (its first status), then the record says
+//    submitted; it is followed into a block and to finality (no block 3 minutes after the first status: the outcome is
+//    not known). A write that fails once the node has the transaction is said in the outcome, and stops nothing.
 //
 // Then the outcome: accepted (finalized, or in a block), refused (by the node's verdict or at the submission: no coin
 // or output stays marked), a failure before the submission (nothing was submitted), cancelled, or unknown (the node did
-// not say whether it took it; the record says so). A node that gives no answer within a time fails its step with that
+// not say whether it took it, or took it and gave no block or failed to give the block: the record says so). Cancel is
+// looked at once more right before the submission, after the wait for the wallet's turn. A node that gives no answer within a time fails its step with that
 // reason (`withNode`). An expired root (the node's verdict by the ledger's codes, or the Dust spend's time passed before
 // the submission) is said, and the transfer is built and proved again from a new sync, twice at most.
 //
 // One transfer at a time: the Send sheet cannot be closed while one runs. The unproved transaction lives only in the
 // `DraftedTransfer` or `DraftedUnshieldedTransfer`, which the prover clears when its request ends; nothing of it is kept
-// or shown here. In Debug builds `-UmbraUITestNodeSeconds <n>` shortens the time a node has to answer, and
+// or shown here. In Debug builds `-UmbraUITestNodeSeconds <n>` shortens the time a node has to answer,
 // `-UmbraUITestStepPause <s>` holds each step that long once it shows as running, so the UI tests can read and
-// photograph it.
+// photograph it, and `-UmbraUITestWalletTurnPause <s>` holds the wait for the wallet's turn before the submission that
+// long, as a sync holding the wallet would.
 
 import Foundation
 import PsClient
@@ -47,7 +56,7 @@ import UmbraWallet
 
 /// A step of a transfer, as the Send sheet shows it.
 struct TransferStep: Identifiable, Equatable {
-    enum Key: String { case sync, build, root, chain, prove, check, verdict, submit }
+    enum Key: String { case sync, paths, build, root, chain, prove, check, verdict, submit }
     enum State: String { case waiting, running, done, failed, skipped }
 
     let key: Key
@@ -59,6 +68,7 @@ struct TransferStep: Identifiable, Equatable {
     var name: String {
         switch key {
         case .sync: return "Sync"
+        case .paths: return "Paths"
         case .build: return "Build"
         case .root: return "Root against the node"
         case .chain: return "Chain against the node"
@@ -79,7 +89,7 @@ enum TransferOutcome: Equatable {
     /// A step before the submission failed: nothing was submitted.
     case failed(String)
     case cancelled
-    /// The node did not say whether it took it.
+    /// The node did not say whether it took it, or took it and the outcome is not known.
     case unknown(String)
 
     var text: String {
@@ -121,11 +131,11 @@ final class TransferModel: ObservableObject {
         return 20
     }
 
-    /// Debug builds: a pause at the start of each step, for the UI tests.
-    private func pause() async {
+    /// Debug builds: a pause at the start of each step (or where `argument` says), for the UI tests.
+    private func pause(_ argument: String = "-UmbraUITestStepPause") async {
         #if DEBUG
         let arguments = ProcessInfo.processInfo.arguments
-        if let i = arguments.firstIndex(of: "-UmbraUITestStepPause"), i + 1 < arguments.count, let s = Double(arguments[i + 1]) {
+        if let i = arguments.firstIndex(of: argument), i + 1 < arguments.count, let s = Double(arguments[i + 1]) {
             try? await Task.sleep(nanoseconds: UInt64(s * 1e9))
         }
         #endif
@@ -202,6 +212,8 @@ final class TransferModel: ObservableObject {
         case let e as WalletError: return clause(e.message)
         case let PsError.Failed(reason): return clause(reason)
         case let e as NodeRefusal: return clause(e.description)
+        case let e as SubmissionUnknown: return clause(e.reason)
+        case let e as NotSynced: return clause(e.message)
         default: return clause(message(error))
         }
     }
@@ -257,15 +269,41 @@ final class TransferModel: ObservableObject {
         }
         if cancelling { return .ended(.cancelled) }
 
+        // Every coin and Dust chain the draft uses synced before it, however recent the last sync (Decision 8 of spec
+        // 00105): a NIGHT transfer uses the Dust alone.
+        let uses: TransferRequest? = review.kind == .shielded ? request : nil
+        let unsynced: Bool
+        do {
+            unsynced = try await app.model.inLine { !$0.notSynced(uses).isEmpty }
+        } catch {
+            return .ended(.failed("No wallet is open: \(words(error))."))
+        }
+        // The syncs step Paths runs count against step Build's bound of `Wallet.pathSyncs` (one bound for the draft).
+        var pathsSyncs = 0
+        if unsynced {
+            do {
+                pathsSyncs = try await step(.paths, { try await app.model.syncFor(uses) }, note: { "\(plural($0, "sync")) for the paths of the coins and Dust the transfer uses" })
+            } catch {
+                return .ended(.failed("The coins this transfer uses could not be synced: \(words(error)). Nothing was submitted."))
+            }
+            if cancelling { return .ended(.cancelled) }
+        }
+
         // 2. The unproved transaction.
         let draft: Draft
         do {
             draft = try await step(.build, {
                 switch review.kind {
+                // With what it uses checked again in the same request (`draftSynced`): a message the follower applied
+                // since step Paths may have rewritten a chain's record.
                 case .shielded:
-                    return Draft.shielded(try await app.model.inLine { w in try w.draft(request, now: UInt64(w.transferNow() / 1000)) })
+                    return Draft.shielded(try await app.model.draftSynced(uses, after: pathsSyncs) { w in
+                        try w.draft(request, now: UInt64(w.transferNow() / 1000))
+                    })
                 case .unshielded:
-                    return Draft.unshielded(try await app.model.inLine { w in try w.draftUnshielded(request, now: UInt64(w.transferNow() / 1000)) })
+                    return Draft.unshielded(try await app.model.draftSynced(uses, after: pathsSyncs) { w in
+                        try w.draftUnshielded(request, now: UInt64(w.transferNow() / 1000))
+                    })
                 }
             }, note: { $0.buildNote })
         } catch {
@@ -373,8 +411,18 @@ final class TransferModel: ObservableObject {
         }
         if cancelling { return .ended(.cancelled) }
 
-        // 7. The submission, which cannot be undone.
-        let walletNow = (try? await app.model.inLine { $0.transferNow() }) ?? currentMilliseconds()
+        // 7. The submission, which cannot be undone. The wallet's time is read in the wallet's turn, which a sync may hold.
+        await pause("-UmbraUITestWalletTurnPause")
+        let walletNow: Int64
+        do {
+            walletNow = try await app.model.inLine { $0.transferNow() }
+        } catch {
+            set(.submit, .failed, note: words(error))
+            return .ended(.failed("The wallet's time could not be read: \(words(error)). Nothing was submitted."))
+        }
+        // Cancel, once more, right before the submission (and before a build again for an expired one): nothing waits
+        // between this and the step.
+        if cancelling { return .ended(.cancelled) }
         do {
             try checkStillGood(goodUntil: draft.goodUntil, now: walletNow)
         } catch {
@@ -386,45 +434,56 @@ final class TransferModel: ObservableObject {
     }
 
     private func submit(_ bytes: [UInt8], hash: String, draft: Draft, form: SendReview, node: String, app: AppModel) async -> Round {
-        let positions = draft.positions
-        let outputs = draft.outputs
-        let chain = draft.feeChain
         let noun = draft.noun
+        let model = app.model
         // What sees them spent: a sync, or for unshielded outputs a read of their routes (at a sync, or by the topic).
         let seen = form.kind == .unshielded ? "the wallet sees them spent" : "a sync sees them spent"
         var record = SentTransfer(hash: hash, at: isoString(milliseconds: currentMilliseconds()), kind: form.kind == .unshielded ? "unshielded" : nil,
-                                  type: form.type, amount: form.amount, to: form.to, fee: draft.fee, feeChain: chain,
+                                  type: form.type, amount: form.amount, to: form.to, fee: draft.fee, feeChains: draft.feeChains,
                                   goodUntil: isoString(milliseconds: Int64(draft.goodUntil) * 1000), status: .unknown,
-                                  positions: positions, outputs: outputs.isEmpty ? nil : outputs, change: draft.change)
+                                  positions: draft.positions, outputs: draft.outputs.isEmpty ? nil : draft.outputs, change: draft.change)
         let taken = Taken()
         set(.submit, .running, note: "sent to the node")
         await pause()
         let started = Date()
         func ms() -> Double { Date().timeIntervalSince(started) * 1000 }
+        // The record first, so the marks the node's first status puts on what it spends always have a record that frees
+        // them. When it cannot be written, nothing goes to the node.
+        do {
+            try await model.inLine { try $0.record(record) }
+        } catch {
+            let reason = words(error)
+            set(.submit, .failed, ms: ms(), note: reason)
+            return .ended(.failed("The transfer's record could not be kept: \(reason). Nothing was submitted, and no \(noun) is marked spent."))
+        }
+        self.record = record
+        var submitted = record
+        submitted.status = .submitted
+        let wasSubmitted = submitted
         do {
             let submission = try await withNode(node, answerWithin: answerSeconds) { n, answered in
                 try await submitTransaction(n, transaction: bytes, onStatus: { status in
                     answered()
-                    let first = taken.take()
-                    Task { @MainActor in
-                        self.set(.submit, .running, note: status)
-                        if first {
-                            // The node took it: the coins or outputs and the chain it spends are marked, so they are not offered
-                            // again.
-                            taken.marking = Task {
-                                try? await app.model.inLine { try $0.markSent(hash, positions: positions, outputs: outputs, chain: chain) }
-                            }
+                    if taken.take() {
+                        // The node took it: what it spends is marked (kept in memory when the write fails), then its record
+                        // says so. Started here, before the submission can end, which waits for both writes.
+                        taken.marking = Task { @MainActor in
+                            var failed: [String] = []
+                            if let problem = await self.mark(wasSubmitted, taken: true, model: model) { failed.append(problem) }
+                            if let problem = await self.store(wasSubmitted, model: model) { failed.append(problem) } else { self.record = wasSubmitted }
+                            return failed
                         }
                     }
+                    Task { @MainActor in self.set(.submit, .running, note: status) }
                 })
             }
-            await taken.marked()
+            var failed = await taken.marked()
             record.status = submission.finalized != nil ? .finalized : submission.inBlock != nil ? .inBlock : .submitted
             record.inBlock = submission.inBlock.map { SentBlock(hash: $0.hash, height: $0.height) }
             record.finalized = submission.finalized.map { SentBlock(hash: $0.hash, height: $0.height) }
             record.toInBlockMs = submission.toInBlockMs
             record.toFinalizedMs = submission.toFinalizedMs
-            await keep(record, app: app)
+            if let problem = await keep(record, model: model) { failed.append(problem) }
             let text: String
             if let f = submission.finalized {
                 text = "Accepted: finalized in block \(int(f.height)). Its \(noun)s show as sent until \(seen)."
@@ -434,34 +493,71 @@ final class TransferModel: ObservableObject {
                 text = "Submitted: the node took it; no block yet."
             }
             set(.submit, .done, ms: ms(), note: record.status.rawValue + (record.height.map { " at height \(int($0))" } ?? ""))
-            return .ended(.accepted(text))
+            return .ended(.accepted(text + unsaved(failed)))
         } catch {
-            await taken.marked()
+            var failed = await taken.marked()
             let reason = words(error)
             record.error = reason
-            if error is NodeRefusal || reason.range(of: #"reports the transaction as (invalid|dropped|usurped)"#, options: .regularExpression) != nil {
+            // A lookup that failed, or no block in time, is taken by its type before its words are read: not a refusal.
+            if submissionRefused(error) {
                 // Refused, or dropped by the node: nothing was spent; the marks come off.
                 record.status = .refused
-                _ = try? await app.model.inLine { try $0.markSent(nil, positions: positions, outputs: outputs, chain: chain) }
-                await keep(record, app: app)
+                if let problem = await mark(record, taken: false, model: model) { failed.append(problem) }
+                if let problem = await keep(record, model: model) { failed.append(problem) }
                 set(.submit, .failed, ms: ms(), note: reason)
-                return .ended(.refused("The node refused the transaction: \(reason). No \(noun) is marked spent."))
+                return .ended(.refused("The node refused the transaction: \(reason). No \(noun) is marked spent." + unsaved(failed)))
             }
-            record.status = taken.wasTaken ? .submitted : .unknown
-            await keep(record, app: app)
+            record.status = taken.wasTaken && !(error is SubmissionUnknown) ? .submitted : .unknown
+            if let problem = await keep(record, model: model) { failed.append(problem) }
             set(.submit, .failed, ms: ms(), note: reason)
+            if error is SubmissionUnknown {
+                return .ended(.unknown("The node took the transaction; whether the chain holds it is not known: \(reason). Its \(noun)s stay marked as "
+                    + "sent until \(seen), or until the chain can no longer take it." + unsaved(failed)))
+            }
             if taken.wasTaken {
                 return .ended(.unknown("The node took the transaction, then stopped answering: \(reason). Its \(noun)s stay marked as sent until "
-                    + "\(seen), or until the chain can no longer take it."))
+                    + "\(seen), or until the chain can no longer take it." + unsaved(failed)))
             }
             return .ended(.unknown("The node did not answer the submission: \(reason). It may or may not reach the chain; its \(noun)s are not "
-                + "marked, and the record says so."))
+                + "marked, and the record says so." + unsaved(failed)))
         }
     }
 
-    private func keep(_ record: SentTransfer, app: AppModel) async {
+    /// Marks what `record` spends (its coins or outputs, and each Dust chain that pays its fee) with its hash, or takes the
+    /// marks off: what failed, in words, or nil.
+    private func mark(_ record: SentTransfer, taken: Bool, model: WalletModel) async -> String? {
+        let (hash, positions, outputs, chains) = (taken ? record.hash : nil, record.positions, record.outputs ?? [], record.feeChains ?? [])
+        do {
+            try await model.inLine { try $0.markSent(hash, positions: positions, outputs: outputs, chains: chains) }
+            return nil
+        } catch {
+            return taken ? "The marks on what it spends could not be saved (\(words(error))): they hold in memory only, until the app ends or "
+                + "the wallet is opened again (a change of its settings opens it again)."
+                : "The marks on what it spends could not be taken off (\(words(error)))."
+        }
+    }
+
+    /// Writes `record` over the one of its hash: what failed, in words, or nil.
+    private func store(_ record: SentTransfer, model: WalletModel) async -> String? {
+        do {
+            try await model.inLine { try $0.record(record) }
+            return nil
+        } catch {
+            return "Its record could not be updated to \(record.status.rawValue) (\(words(error)))."
+        }
+    }
+
+    /// The wallet's record, then the sheet's, which says what Details holds: what failed, in words, or nil (the sheet's
+    /// record left as it was).
+    private func keep(_ record: SentTransfer, model: WalletModel) async -> String? {
+        if let problem = await store(record, model: model) { return problem }
         self.record = record
-        _ = try? await app.model.inLine { try $0.record(record) }
+        return nil
+    }
+
+    /// The writes that failed, after an outcome's words.
+    private func unsaved(_ failed: [String]) -> String {
+        failed.isEmpty ? "" : " " + failed.joined(separator: " ")
     }
 }
 
@@ -469,11 +565,12 @@ final class TransferModel: ObservableObject {
 private final class Taken: @unchecked Sendable {
     private let lock = NSLock()
     private var taken = false
-    var marking: Task<Void, Never>? {
+    /// The marks' write and the record's, started at the first status: the writes that failed, in words.
+    var marking: Task<[String], Never>? {
         get { lock.withLock { stored } }
         set { lock.withLock { stored = newValue } }
     }
-    private var stored: Task<Void, Never>?
+    private var stored: Task<[String], Never>?
 
     /// True the first time.
     func take() -> Bool {
@@ -486,18 +583,25 @@ private final class Taken: @unchecked Sendable {
 
     var wasTaken: Bool { lock.withLock { taken } }
 
-    /// Waits for the marking, if the node took the transaction.
-    func marked() async {
-        // The marking is started on the main actor just after the first status: give it the moment to start.
-        for _ in 0..<50 where wasTaken && marking == nil { try? await Task.sleep(nanoseconds: 10_000_000) }
-        await marking?.value
+    /// Waits for the marking, if the node took the transaction (it is started before the first status's handler
+    /// returns): the writes that failed.
+    func marked() async -> [String] {
+        await marking?.value ?? []
     }
 }
 
 /// The proofs a transfer takes: one for each coin spent, one for each new coin (the payment and the change), one for
-/// the Dust spend that pays the fee.
+/// each Dust spend that pays the fee (one a chain that pays).
 func transferProofs(_ r: TransferReview) -> Int {
-    r.inputs.count + (r.change == nil ? 1 : 2) + 1
+    r.inputs.count + (r.change == nil ? 1 : 2) + r.feeChains.count
+}
+
+/// The Dust chains that pay a fee, as a step's note names them: "chain 3", "chains 3 and 5", "chains 3, 5 and 8".
+func chainsText(_ chains: [Int]) -> String {
+    let names = chains.map(String.init)
+    guard let last = names.last else { return "no chain" }
+    if names.count == 1 { return "chain \(last)" }
+    return "chains \(names.dropLast().joined(separator: ", ")) and \(last)"
 }
 
 /// A round's draft: a shielded transfer's or an unshielded one's, and what the steps after it read of it.
@@ -522,11 +626,11 @@ private enum Draft {
     }
 
     /// Its proofs: a shielded transfer's (`transferProofs`); an unshielded transfer's outputs are signed, not proved, so
-    /// it has its Dust spend's alone.
+    /// it has its Dust spends' alone.
     var proofs: Int {
         switch self {
         case let .shielded(d): return transferProofs(d.review)
-        case .unshielded: return 1
+        case let .unshielded(d): return d.review.feeChains.count
         }
     }
 
@@ -544,11 +648,11 @@ private enum Draft {
         case let .shielded(d):
             let r = d.review
             return "\(plural(r.inputs.count, "coin")) spent against the root of height \(int(Int(r.rootHeight))); "
-                + "\(r.change == nil ? "no change" : "change back to this wallet"); fee \(dust(r.fee)) DUST from chain \(r.feeChain)"
+                + "\(r.change == nil ? "no change" : "change back to this wallet"); fee \(dust(r.fee)) DUST from \(chainsText(feeChains))"
         case let .unshielded(d):
             let r = d.review
             return "\(plural(r.outputs.count, "output")) spent, each signed with the unshielded key; "
-                + "\(r.change == nil ? "no change" : "change back to this wallet"); fee \(dust(r.fee)) DUST from chain \(r.feeChain)"
+                + "\(r.change == nil ? "no change" : "change back to this wallet"); fee \(dust(r.fee)) DUST from \(chainsText(feeChains))"
         }
     }
 
@@ -559,10 +663,11 @@ private enum Draft {
         }
     }
 
-    var feeChain: Int {
+    /// The Dust chains that pay its fee, by generation index, in the order the draft took them.
+    var feeChains: [Int] {
         switch self {
-        case let .shielded(d): return Int(d.review.feeChain)
-        case let .unshielded(d): return Int(d.review.feeChain)
+        case let .shielded(d): return d.review.feeChains.map { Int($0.chain) }
+        case let .unshielded(d): return d.review.feeChains.map { Int($0.chain) }
         }
     }
 

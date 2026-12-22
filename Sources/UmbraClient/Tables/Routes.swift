@@ -102,13 +102,14 @@ public struct ContentRange: Hashable, Sendable {
     }
 }
 
-/// The opaque tag of a strong `ETag` header, without its quotes; nil for no header or a weak tag (`W/"…"`), which a
-/// file's `etag` never is.
+/// The opaque tag of a strong `ETag` header, without its quotes; nil for no header, a weak tag (`W/"…"`), which a
+/// file's `etag` never is, or a value that is not one tag (a quote inside: `"a", "b"`; spec 00105, C1).
 public func entityTag(_ header: String?) -> String? {
     guard let header else { return nil }
     let value = header.trimmingCharacters(in: .whitespaces)
     guard value.count >= 2, value.hasPrefix("\""), value.hasSuffix("\"") else { return nil }
-    return String(value.dropFirst().dropLast())
+    let tag = value.dropFirst().dropLast()
+    return tag.contains("\"") ? nil : String(tag)
 }
 
 /// The inputs of the query and masks routes, checked as the server's schema checks them.

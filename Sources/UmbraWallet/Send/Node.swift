@@ -32,18 +32,42 @@ public struct NodeRefusal: Error, CustomStringConvertible, Sendable {
     }
 }
 
+/// A submission the node took whose outcome is not known: no block came within the time after the node's first status,
+/// or the node failed the lookup of the block that holds it. Not a refusal, whatever its words: the transaction may be
+/// in the chain, so what it spends stays marked.
+public struct SubmissionUnknown: Error, CustomStringConvertible, Sendable {
+    public let reason: String
+
+    public init(_ reason: String) { self.reason = reason }
+
+    public var description: String { reason }
+}
+
+/// A subscription's notifications, handed to its handler one at a time and in the order they came.
+private final class Delivery {
+    let handler: (JSONValue) -> Void
+    var pending: [JSONValue] = []
+    /// Whether a caller is handing them out: whoever finds it idle hands out every one that waits.
+    var draining = false
+
+    init(_ handler: @escaping (JSONValue) -> Void) { self.handler = handler }
+}
+
 /// One JSON-RPC connection to a node over a WebSocket. Calls are answered in any order; a subscription's notifications
-/// that arrive before its identifier is known are kept for it.
+/// that arrive before its identifier is known are kept for it, and handed out before any later one.
 public final class NodeConnection: @unchecked Sendable {
     private let socket: TopicSocket
     private let url: String
     private let lock = NSLock()
     private var next = 1
     private var waiting: [Int: (method: String, continuation: CheckedContinuation<JSONValue, Error>)] = [:]
-    private var subscriptions: [String: (JSONValue) -> Void] = [:]
+    private var subscriptions: [String: Delivery] = [:]
     /// Notifications that arrived before their subscription's identifier was known.
     private var early: [(subscription: String, result: JSONValue)] = []
     private var closed: Error?
+    /// Why the socket ended, once it did; and those waiting for it (`ended`).
+    private var endedWith: Error?
+    private var endWaiters: [CheckedContinuation<Error, Never>] = []
     private enum Opening { case connecting, open, failed(Error) }
     private var opening = Opening.connecting
     private var openWaiter: CheckedContinuation<Void, Error>?
@@ -121,17 +145,39 @@ public final class NodeConnection: @unchecked Sendable {
         waiter?.resume(throwing: error)
     }
 
-    /// The socket ended: the opening fails if it had not opened, and every call waiting fails.
+    /// The socket ended: the opening fails if it had not opened, every call waiting fails, those waiting for the end are
+    /// told, and the subscriptions' handlers are let go (no notification can come; a handler holds what its caller
+    /// follows, and the connection through it). Notifications that came before their subscription's answer was taken
+    /// stay, for that subscription to hand out: a node's first status, then the end, can come before the subscribing
+    /// call goes on.
     private func end(_ why: String) {
         openFailed(WalletError("the node at \(url) is unreachable"), close: false)
-        let failing: [CheckedContinuation<JSONValue, Error>] = lock.withLock {
+        let (failing, told): ([CheckedContinuation<JSONValue, Error>], [CheckedContinuation<Error, Never>]) = lock.withLock {
             let error = closed ?? WalletError("the connection to the node at \(url) \(why)")
             closed = error
-            defer { waiting.removeAll() }
-            return waiting.values.map(\.continuation)
+            endedWith = error
+            subscriptions.removeAll()
+            defer {
+                waiting.removeAll()
+                endWaiters.removeAll()
+            }
+            return (waiting.values.map(\.continuation), endWaiters)
         }
         let error = lock.withLock { closed! }
         for c in failing { c.resume(throwing: error) }
+        for c in told { c.resume(returning: error) }
+    }
+
+    /// Waits until the socket ends (`close` included), and gives why.
+    public func ended() async -> Error {
+        await withCheckedContinuation { (c: CheckedContinuation<Error, Never>) in
+            let now: Error? = lock.withLock {
+                if let endedWith { return endedWith }
+                endWaiters.append(c)
+                return nil
+            }
+            if let now { c.resume(returning: now) }
+        }
     }
 
     private func receive(_ text: String) {
@@ -149,12 +195,31 @@ public final class NodeConnection: @unchecked Sendable {
         }
         guard let params = m["params"], let subscription = params["subscription"].flatMap(subscriptionKey) else { return }
         let result = params["result"] ?? .null
-        let handler: ((JSONValue) -> Void)? = lock.withLock {
-            if let handler = subscriptions[subscription] { return handler }
-            early.append((subscription, result))
-            return nil
+        let idle: Delivery? = lock.withLock {
+            guard let delivery = subscriptions[subscription] else {
+                early.append((subscription, result))
+                return nil
+            }
+            delivery.pending.append(result)
+            if delivery.draining { return nil }
+            delivery.draining = true
+            return delivery
         }
-        handler?(result)
+        if let idle { drain(idle) }
+    }
+
+    /// Hands `delivery`'s notifications to its handler in order, outside the lock (a handler may close the connection),
+    /// until none waits.
+    private func drain(_ delivery: Delivery) {
+        while let result = lock.withLock({ () -> JSONValue? in
+            if delivery.pending.isEmpty {
+                delivery.draining = false
+                return nil
+            }
+            return delivery.pending.removeFirst()
+        }) {
+            delivery.handler(result)
+        }
     }
 
     /// Calls `method` with `params` and gives its result; throws the node's refusal, or when the connection ends.
@@ -175,17 +240,21 @@ public final class NodeConnection: @unchecked Sendable {
         }
     }
 
-    /// Calls a subscribing method and hands each of its notifications to `onResult`, those that came early first.
+    /// Calls a subscribing method and hands each of its notifications to `onResult`, one at a time and in the order they
+    /// came, those that came early first, though the connection ended after them.
     public func subscribe(_ method: String, _ params: [JSONValue], onResult: @escaping (JSONValue) -> Void) async throws {
         let answer = try await call(method, params)
         guard let subscription = subscriptionKey(answer) else { throw WalletError("\(method): the node gave no subscription") }
-        let kept: [JSONValue] = lock.withLock {
-            subscriptions[subscription] = onResult
-            let mine = early.filter { $0.subscription == subscription }.map(\.result)
+        let delivery = Delivery(onResult)
+        let kept: Bool = lock.withLock {
+            delivery.pending = early.filter { $0.subscription == subscription }.map(\.result)
             early.removeAll { $0.subscription == subscription }
-            return mine
+            delivery.draining = !delivery.pending.isEmpty
+            // Kept only while the socket runs: after its end no notification comes.
+            if endedWith == nil { subscriptions[subscription] = delivery }
+            return delivery.draining
         }
-        for result in kept { onResult(result) }
+        if kept { drain(delivery) }
     }
 
     /// Closes the connection; calls still waiting fail.
@@ -335,43 +404,92 @@ public struct Submission: Equatable, Sendable {
 private final class Following: @unchecked Sendable {
     let lock = NSLock()
     var done = false
+    /// The block that holds the transaction, once its header was read; nil before, and after a retraction.
     var inBlock: BlockRef?
+    /// The block the last "in block" or "finalized" status named, its header read or not; nil after a retraction. A
+    /// header's answer, or a failed lookup, counts only for it.
+    var current: String?
     var toInBlockMs: Double?
+    /// From the node's first status (nil before it): the time a block has to come.
+    var deadline: Task<Void, Never>?
+    /// That time is up while a block holds the transaction: a retraction then ends the submission at once.
+    var late = false
+    /// From the header of the block that holds it: the time finality has to come.
     var timer: Task<Void, Never>?
     var continuation: CheckedContinuation<Submission, Error>?
 }
 
 /// Submits `transaction` and follows it to finality. Throws the node's refusal (an invalid transaction is refused at
-/// once and nothing is spent), or when the node drops it from its pool. A transaction in a block whose finality does
-/// not come within `finalitySeconds` is returned with `finalized` nil.
+/// once and nothing is spent), when the node drops it from its pool, or when the connection ends before the node's first
+/// status. A transaction in a block whose finality does not come within `finalitySeconds` is returned with `finalized` nil.
+/// Throws `SubmissionUnknown` when no block holds it `finalitySeconds` after the node's first status (that time starts
+/// with the status that ends `withNode`'s wait), or when the node fails the lookup of the block that holds it.
 public func submitTransaction(_ node: NodeConnection, transaction: [UInt8], now: @escaping () -> Double = monotonicMilliseconds,
                               onStatus: ((String) -> Void)? = nil, finalitySeconds: Double = 180) async throws -> Submission {
     let extrinsic = try await extrinsicFor(node, transaction: transaction)
     let started = now()
     let f = Following()
-    func finish(_ finalized: BlockRef?) {
+    // `when`, read under the lock with the end: the submission ends only if it holds (a header's answer, a failed
+    // lookup or a timer counts only while its block is still the one that holds the transaction).
+    func finish(_ finalized: BlockRef?, when holds: () -> Bool = { true }) {
         let (c, submission): (CheckedContinuation<Submission, Error>?, Submission?) = f.lock.withLock {
-            if f.done { return (nil, nil) }
+            if f.done || !holds() { return (nil, nil) }
             f.done = true
             f.timer?.cancel()
+            f.deadline?.cancel()
             defer { f.continuation = nil }
             return (f.continuation, Submission(inBlock: f.inBlock, finalized: finalized, toInBlockMs: f.toInBlockMs,
                                                toFinalizedMs: finalized == nil ? nil : now() - started))
         }
         if let c, let submission { c.resume(returning: submission) }
     }
-    func fail(_ error: Error) {
+    func fail(_ error: Error, when holds: () -> Bool = { true }) {
         let c: CheckedContinuation<Submission, Error>? = f.lock.withLock {
-            if f.done { return nil }
+            if f.done || !holds() { return nil }
             f.done = true
             f.timer?.cancel()
+            f.deadline?.cancel()
             defer { f.continuation = nil }
             return f.continuation
         }
         c?.resume(throwing: error)
     }
+    let noBlock = SubmissionUnknown("the node took the transaction and no block held it within \(jsSeconds(finalitySeconds)) s")
+    /// The time a block had to come is up: the submission ends unless a block holds the transaction now.
+    func deadlinePassed() {
+        let end: Bool = f.lock.withLock {
+            if f.done { return false }
+            if f.inBlock != nil {
+                f.late = true
+                return false
+            }
+            return true
+        }
+        if end { fail(noBlock) }
+    }
+    /// A lookup of the block `hash` failed: the outcome is not known, and the node's words are kept.
+    func lookupFailed(_ hash: String, _ error: Error) -> SubmissionUnknown {
+        let words: String
+        switch error {
+        case let e as NodeRefusal: words = e.description
+        case let e as WalletError: words = e.message
+        default: words = "\(error)"
+        }
+        return SubmissionUnknown("the node did not give the block \(hash) that holds the transaction: \(words)")
+    }
     func status(_ result: JSONValue) {
-        if f.lock.withLock({ f.done }) { return }
+        let ended: Bool = f.lock.withLock {
+            if f.done { return true }
+            // The node's first status: from now a block has `finalitySeconds` to come.
+            if f.deadline == nil {
+                f.deadline = Task {
+                    try? await Task.sleep(nanoseconds: UInt64(finalitySeconds * 1e9))
+                    if !Task.isCancelled { deadlinePassed() }
+                }
+            }
+            return false
+        }
+        if ended { return }
         let name: String
         let value: JSONValue?
         switch result {
@@ -379,38 +497,58 @@ public func submitTransaction(_ node: NodeConnection, transaction: [UInt8], now:
         case let .object(members): (name, value) = members.first.map { ($0.0, $0.1) } ?? ("unknown", nil)
         default: (name, value) = ("unknown", nil)
         }
-        onStatus?(name)
+        // A retraction is told once its block is let go (below).
+        if name != "retracted" { onStatus?(name) }
         if name == "inBlock", let hash = value?.string {
-            f.lock.withLock { f.toInBlockMs = now() - started }
+            f.lock.withLock {
+                f.toInBlockMs = now() - started
+                f.current = hash
+            }
             Task {
                 do {
                     let ref = try await blockRef(node, hash)
-                    f.lock.withLock { f.inBlock = ref }
-                    onStatus?("in block \(ref.height)")
-                    f.lock.withLock {
+                    // Counted only while this block holds the transaction: not after a retraction or a later block.
+                    let counts: Bool = f.lock.withLock {
+                        guard !f.done, f.current == hash else { return false }
+                        f.inBlock = ref
                         if f.timer == nil {
                             f.timer = Task {
                                 try? await Task.sleep(nanoseconds: UInt64(finalitySeconds * 1e9))
-                                if !Task.isCancelled { finish(nil) }
+                                // Not after a retraction that came as it woke: no block holds the transaction then.
+                                if !Task.isCancelled { finish(nil, when: { f.inBlock != nil }) }
                             }
                         }
+                        return true
                     }
+                    if counts { onStatus?("in block \(ref.height)") }
                 } catch {
-                    fail(error)
+                    fail(lookupFailed(hash, error), when: { f.current == hash })
                 }
             }
         } else if name == "finalized", let hash = value?.string {
+            f.lock.withLock { f.current = hash }
             Task {
                 do {
                     let ref = try await blockRef(node, hash)
                     f.lock.withLock { if f.inBlock == nil { f.inBlock = ref } }
                     finish(ref)
                 } catch {
-                    fail(error)
+                    fail(lookupFailed(hash, error))
                 }
             }
         } else if name == "retracted" {
-            f.lock.withLock { f.inBlock = nil }
+            // No block holds it: the time finality had stops, and starts again at the next block. The block is let go
+            // under the lock before anyone is told: a finality timer that wakes meanwhile finds no block holding the
+            // transaction (`finish` checks that under the same lock), whatever the status's handler does.
+            let late: Bool = f.lock.withLock {
+                f.inBlock = nil
+                f.current = nil
+                f.timer?.cancel()
+                f.timer = nil
+                return f.late
+            }
+            onStatus?(name)
+            if late { fail(noBlock) }
         } else if ["invalid", "dropped", "usurped", "finalityTimeout"].contains(name) {
             fail(WalletError("the node reports the transaction as \(name)"))
         }
@@ -422,7 +560,13 @@ public func submitTransaction(_ node: NodeConnection, transaction: [UInt8], now:
                 try await node.subscribe("author_submitAndWatchExtrinsic", [.string("0x" + Bytes.hex(extrinsic))]) { status($0) }
             } catch {
                 fail(error)
+                return
             }
+            // The connection ending before the node's first status (`withNode` ends it when the node gives none in time):
+            // no status can come any more, and the submission ends at once. Every status that came before the end was
+            // handled by then. After the first status, the deadline and the wait for finality run on.
+            let why = await node.ended()
+            fail(WalletError("\((why as? WalletError)?.message ?? "\(why)") before the node's first status"), when: { f.deadline == nil })
         }
     }
 }

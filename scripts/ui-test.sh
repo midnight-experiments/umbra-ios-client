@@ -21,8 +21,9 @@
 # OUT/node-kept/ and its log in OUT/node.jsonl, and sends nothing anywhere; without it those tests are skipped),
 # TEXT_SIZE (a content size category the sending tests run the app at, as UICTContentSizeCategoryAccessibilityL), DAPP
 # (1: the dApp tests' stand-in page, scripts/stand-in-dapp.mjs, on 127.0.0.1 and a free port above 10000, holding the
-# example dApp's counter on the transfer fixture's chain; its log goes to OUT/dapp.jsonl; without it those tests are
-# skipped), DAPP_EXAMPLE (the address of the example dApp of spec 00102, served apart, for the one test that opens it
+# example dApp's counter on the transfer fixture's chain, its deploy carrying Dust toward its fee
+# (Fixtures/dapp-carried.json) and its deploy with a registration of the wallet's NIGHT (Fixtures/dapp-allowance.json);
+# its log goes to OUT/dapp.jsonl; without it those tests are skipped), DAPP_EXAMPLE (the address of the example dApp of spec 00102, served apart, for the one test that opens it
 # on the fixture wallet; it reads UmbraDB from its own settings and is never handed a transaction to submit) and
 # DAPP_COUNTER (a counter contract the example dApp attaches to in that test).
 #
@@ -129,6 +130,7 @@ case "$MODE" in
       done
       [[ -n "$DPORT" ]] || { echo "no free port" >&2; exit 1; }
       node "$HERE/scripts/stand-in-dapp.mjs" --port "$DPORT" --fixture "$HERE/Tests/UmbraWalletTests/Fixtures/dapp-counter.json" \
+        --carried "$HERE/Tests/UmbraWalletTests/Fixtures/dapp-carried.json" --allowance "$HERE/Tests/UmbraWalletTests/Fixtures/dapp-allowance.json" \
         --log "$OUT/dapp.jsonl" > "$OUT/dapp.log" 2>&1 &
       DAPP_PID=$!
       for _ in $(seq 1 60); do grep -q "stand-in dApp on" "$OUT/dapp.log" 2>/dev/null && break; sleep 0.5; done

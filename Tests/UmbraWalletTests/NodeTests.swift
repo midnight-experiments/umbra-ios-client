@@ -319,6 +319,295 @@ final class NodeTests: XCTestCase {
         let (_, usurped, _) = try await run([.string("ready"), .object([("usurped", .string(block(7)))])])
         XCTAssertEqual(usurped, "the node reports the transaction as usurped")
     }
+
+    // MARK: - the end of a submission (spec 00105, D1 to D4)
+
+    private static func block(_ n: Int) -> String { "0x" + String(repeating: String(format: "%02x", n), count: 32) }
+
+    /// A stand-in node for a submission: its metadata; a block's header answered with the height its hash names, or as
+    /// `header` says (it gets the block's height and the request, and answers through the socket, or later, or never);
+    /// `steps` notified after the subscription's answer, 30 ms apart.
+    private static func submissionSocket(_ steps: [JSONValue], header: ((Int, JSONValue, StandInSocket) -> Void)? = nil) throws -> StandInSocket {
+        let metadata = "0x" + Bytes.hex(try fixtureBytes("preprod-metadata.bin"))
+        let socket = StandInSocket()
+        socket.respond = { s, request in
+            switch request["method"]!.string! {
+            case "state_getMetadata": s.answer(request, .string(metadata))
+            case "chain_getHeader":
+                let height = Int(request["params"]![0]!.string!.dropFirst(2).prefix(2), radix: 16)!
+                if let header { header(height, request, s) } else { s.answer(request, headerOf(height)) }
+            case "author_submitAndWatchExtrinsic":
+                s.answer(request, .string("sub"))
+                DispatchQueue.global().async {
+                    for step in steps {
+                        Thread.sleep(forTimeInterval: 0.03)
+                        s.notify("sub", step)
+                    }
+                }
+            default: s.answer(request, .null)
+            }
+        }
+        return socket
+    }
+
+    private static func headerOf(_ height: Int) -> JSONValue {
+        .object([("number", .string("0x" + String(height, radix: 16)))])
+    }
+
+    private static func headerError(_ request: JSONValue, _ message: String) -> JSONValue {
+        .object([("jsonrpc", .string("2.0")), ("id", request["id"]!),
+                 ("error", .object([("code", .number(JSONNumber(-32000))), ("message", .string(message))]))])
+    }
+
+    /// Follows a submission over `socket` with `finality` seconds for a block and for finality, given `limit` seconds
+    /// to end: its end (a submission or an error), and the statuses it reported.
+    private static func follow(_ socket: StandInSocket, finality: Double, limit: Double = 5,
+                               onStatus: @escaping @Sendable (String) -> Void = { _ in }) async throws -> (Result<Submission, Error>, [String]) {
+        let transaction = try fixtureBytes("transfer-proved.bin")
+        let node = try await NodeConnection.open("ws://stand-in", socket: { _ in socket })
+        defer { node.close() }
+        let statuses = LogLines()
+        let end = await within(limit) {
+            try await submitTransaction(node, transaction: transaction, onStatus: { statuses.add($0); onStatus($0) }, finalitySeconds: finality)
+        }
+        return (end, statuses.all)
+    }
+
+    /// D1: the node's first status ends the wait for an answer and starts the time a block has to come; with no block
+    /// by then the submission ends, its outcome not known. A node that answers the subscription and sends no status
+    /// still ends at `withNode`'s time.
+    func testASubmissionWithNoBlockEndsAtItsDeadline() async throws {
+        let (ready, readyStatuses) = try await Self.follow(try Self.submissionSocket([.string("ready")]), finality: 0.3)
+        XCTAssertThrowsError(try ready.get()) { error in
+            XCTAssertTrue(error is SubmissionUnknown, "\(error)")
+            XCTAssertEqual(message(error), "the node took the transaction and no block held it within 0.3 s")
+            XCTAssertFalse(submissionRefused(error))
+        }
+        XCTAssertEqual(readyStatuses, ["ready"])
+        // "In block" whose header the node never answers: no block known by the deadline.
+        let unanswered = try Self.submissionSocket([.string("ready"), .object([("inBlock", .string(Self.block(4)))])], header: { _, _, _ in })
+        let (silentHeader, _) = try await Self.follow(unanswered, finality: 0.3)
+        XCTAssertThrowsError(try silentHeader.get()) { XCTAssertTrue($0 is SubmissionUnknown, "\($0)") }
+        // The subscription answered and no status: `withNode`'s time ends it, as before; the deadline has not started.
+        let quiet = try Self.submissionSocket([])
+        let transaction = try fixtureBytes("transfer-proved.bin")
+        let silent = await within(5) {
+            try await withNode("ws://stand-in", answerWithin: 1, socket: { _ in quiet }) { n, answered in
+                try await submitTransaction(n, transaction: transaction, onStatus: { _ in answered() }, finalitySeconds: 0.3)
+            }
+        }
+        XCTAssertThrowsError(try silent.get()) { XCTAssertEqual(message($0), "the node at ws://stand-in did not answer in 1 s") }
+        // A first status within `withNode`'s time: the submission's own deadline ends it.
+        let taken = try Self.submissionSocket([.string("ready")])
+        let deadline = await within(5) {
+            try await withNode("ws://stand-in", answerWithin: 1, socket: { _ in taken }) { n, answered in
+                try await submitTransaction(n, transaction: transaction, onStatus: { _ in answered() }, finalitySeconds: 0.3)
+            }
+        }
+        XCTAssertThrowsError(try deadline.get()) { XCTAssertTrue($0 is SubmissionUnknown, "\($0)") }
+        // The connection closing after the first status, no block yet: the deadline ends it, its outcome not known.
+        let closing = try Self.submissionSocket([.string("ready")])
+        let (closed, _) = try await Self.follow(closing, finality: 0.5, limit: 5, onStatus: { status in
+            if status == "ready" { DispatchQueue.global().asyncAfter(deadline: .now() + 0.1) { closing.close() } }
+        })
+        XCTAssertThrowsError(try closed.get()) { error in
+            XCTAssertTrue(error is SubmissionUnknown, "\(error)")
+            XCTAssertEqual(message(error), "the node took the transaction and no block held it within 0.5 s")
+        }
+        // Closing before the first status: no status can come, and it ends at once.
+        let bare = try Self.submissionSocket([])
+        let ended = await within(5) {
+            let node = try await NodeConnection.open("ws://stand-in", socket: { _ in bare })
+            DispatchQueue.global().asyncAfter(deadline: .now() + 0.3) { bare.close() }
+            return try await submitTransaction(node, transaction: transaction, finalitySeconds: 30)
+        }
+        XCTAssertThrowsError(try ended.get()) { error in
+            XCTAssertFalse(error is SubmissionUnknown)
+            XCTAssertEqual(message(error), "the connection to the node at ws://stand-in closed before the node's first status")
+        }
+    }
+
+    /// D2: a header's answer counts only while its block holds the transaction: the header of 5 answered after "in block
+    /// 6" was reported leaves block 6; a retraction stops the time finality has, so a retracted block whose header
+    /// answers late is no outcome, and the time finality has starts again at the next block.
+    func testALateHeaderDoesNotBringBackARetractedBlock() async throws {
+        let held = HeldRequests()
+        let steps: [JSONValue] = [.object([("inBlock", .string(Self.block(5)))]), .object([("retracted", .string(Self.block(5)))]),
+                                  .object([("inBlock", .string(Self.block(6)))])]
+        let socket = try Self.submissionSocket(steps, header: { height, request, s in
+            if height == 5 { held.add(request) } else { s.answer(request, Self.headerOf(height)) }
+        })
+        let (end, statuses) = try await Self.follow(socket, finality: 0.5, onStatus: { status in
+            // Block 6 reported: the header of 5 is answered now.
+            if status == "in block 6" { for r in held.take() { socket.answer(r, Self.headerOf(5)) } }
+        })
+        let submission = try end.get()
+        XCTAssertEqual(submission.inBlock, BlockRef(hash: Self.block(6), height: 6))
+        XCTAssertNil(submission.finalized)
+        XCTAssertEqual(statuses, ["inBlock", "retracted", "inBlock", "in block 6"])
+        // Retracted with no block after it, the header of the retracted block answered after the retraction: no block.
+        let alone = HeldRequests()
+        let retracted = try Self.submissionSocket([.object([("inBlock", .string(Self.block(5)))]), .object([("retracted", .string(Self.block(5)))])],
+                                                  header: { _, request, _ in alone.add(request) })
+        let (none, noneStatuses) = try await Self.follow(retracted, finality: 0.5, onStatus: { status in
+            if status == "retracted" { for r in alone.take() { retracted.answer(r, Self.headerOf(5)) } }
+        })
+        XCTAssertThrowsError(try none.get()) { XCTAssertTrue($0 is SubmissionUnknown, "\($0)") }
+        XCTAssertEqual(noneStatuses, ["inBlock", "retracted"])
+        // Block 5's header answered (its time for finality started), retracted, block 6 some 0.3 s later: the submission
+        // ends the full time after block 6, not when block 5's time would have run out.
+        let again = try Self.submissionSocket([.object([("inBlock", .string(Self.block(5)))]), .object([("retracted", .string(Self.block(5)))])]
+                                              + Array(repeating: .string("ready"), count: 10) + [.object([("inBlock", .string(Self.block(6)))])])
+        let sixth = LogLines()
+        let (restarted, _) = try await Self.follow(again, finality: 0.8, onStatus: { status in
+            if status == "in block 6" { sixth.add(String(monotonicMilliseconds())) }
+        })
+        let ended = monotonicMilliseconds()
+        XCTAssertEqual(try restarted.get().inBlock, BlockRef(hash: Self.block(6), height: 6))
+        let after = (ended - (Double(sixth.all.first ?? "") ?? ended)) / 1000
+        XCTAssertGreaterThanOrEqual(after, 0.7, "ended \(after) s after block 6, not the 0.8 s finality has")
+    }
+
+    /// D2: a retraction lets its block go before the status's handler is told: a finality timer that wakes while the
+    /// handler runs finds no block holding the transaction. Block 5's header answered (its finality time starts), then
+    /// its retraction, whose handler takes longer than that time: no "in block 5, not finalized" outcome; the time a block
+    /// had ends the submission, its outcome not known.
+    func testARetractionIsToldOnceItsBlockIsLetGo() async throws {
+        let socket = try Self.submissionSocket([.object([("inBlock", .string(Self.block(5)))])])
+        let (end, statuses) = try await Self.follow(socket, finality: 0.3, onStatus: { status in
+            // Retracted once block 5 holds the transaction.
+            if status == "in block 5" { socket.notify("sub", .object([("retracted", .string(Self.block(5)))])) }
+            if status == "retracted" { Thread.sleep(forTimeInterval: 0.6) }
+        })
+        XCTAssertThrowsError(try end.get()) { error in
+            XCTAssertTrue(error is SubmissionUnknown, "\(error)")
+            XCTAssertEqual(message(error), "the node took the transaction and no block held it within 0.3 s")
+        }
+        XCTAssertEqual(statuses, ["inBlock", "in block 5", "retracted"])
+    }
+
+    /// D3: notifications that came before the subscription's answer are handed out first, and a later one waits for
+    /// them: two early, a third sent while the first is being handed out, delivered 1, 2, 3.
+    func testNotificationsAreDeliveredInOrder() async throws {
+        let socket = StandInSocket()
+        socket.respond = { s, request in
+            s.notify("sub", .number(JSONNumber(1)))
+            s.notify("sub", .number(JSONNumber(2)))
+            s.answer(request, .string("sub"))
+        }
+        let node = try await NodeConnection.open("ws://stand-in", socket: { _ in socket })
+        defer { node.close() }
+        let delivered = LogLines()
+        try await node.subscribe("author_submitAndWatchExtrinsic", []) { result in
+            delivered.add(result.compactText)
+            if result.int == 1 {
+                // The third arrives while the first is being handed out.
+                socket.notify("sub", .number(JSONNumber(3)))
+                Thread.sleep(forTimeInterval: 0.2)
+            }
+        }
+        for _ in 0..<100 where delivered.all.count < 3 { try await Task.sleep(nanoseconds: 10_000_000) }
+        XCTAssertEqual(delivered.all, ["1", "2", "3"])
+    }
+
+    /// D3, D6: a notification that came before its subscription's answer was taken, then the connection's end: the
+    /// notification is still handed out (a node's first status, then its end, can come before the subscribing call goes
+    /// on; without it, a transaction the node took reads as one it never answered, and its coins stay unmarked).
+    func testANotificationBeforeTheEndIsDelivered() async throws {
+        let socket = StandInSocket()
+        var opened: NodeConnection?
+        socket.respond = { s, request in
+            s.answer(request, .string("sub"))
+            s.notify("sub", .string("ready"))
+            s.close()
+            // The reader takes all three, the end included, before the subscribing call goes on.
+            guard let node = opened else { return }
+            let ended = DispatchSemaphore(value: 0)
+            Task.detached {
+                _ = await node.ended()
+                ended.signal()
+            }
+            XCTAssertEqual(ended.wait(timeout: .now() + 5), .success, "the connection ended")
+        }
+        let node = try await NodeConnection.open("ws://stand-in", socket: { _ in socket })
+        opened = node
+        let delivered = LogLines()
+        try await node.subscribe("author_submitAndWatchExtrinsic", []) { delivered.add($0.compactText) }
+        XCTAssertEqual(delivered.all, ["\"ready\""])
+        let why = await node.ended()
+        XCTAssertEqual(message(why), "the connection to the node at ws://stand-in closed")
+    }
+
+    /// The connection's end lets its subscriptions' handlers go, and what they hold (a transfer's record, through the
+    /// transfer model's status handler, which Logout forgets).
+    func testAnEndedConnectionLetsItsHandlersGo() async throws {
+        final class Held {}
+        weak var gone: Held?
+        let socket = StandInSocket()
+        socket.respond = { s, request in s.answer(request, .string("sub")) }
+        let node = try await NodeConnection.open("ws://stand-in", socket: { _ in socket })
+        do {
+            let held = Held()
+            gone = held
+            try await node.subscribe("author_submitAndWatchExtrinsic", []) { _ in _ = held }
+        }
+        XCTAssertNotNil(gone, "held while the connection runs")
+        node.close()
+        _ = await node.ended()
+        XCTAssertNil(gone, "let go at the end")
+    }
+
+    /// D4: a failed lookup of the block after "in block" or "finalized" is no refusal: the outcome is not known, with
+    /// the node's words; one whose words read like a refusal is taken by its type first.
+    func testAFailedBlockLookupIsNoRefusal() async throws {
+        for (step, words) in [("inBlock", "Too many requests"), ("finalized", "the node reports the transaction as invalid")] {
+            let socket = try Self.submissionSocket([.string("ready"), .object([(step, .string(Self.block(3)))])], header: { _, request, s in
+                s.deliver(Self.headerError(request, words))
+            })
+            let (end, _) = try await Self.follow(socket, finality: 5)
+            XCTAssertThrowsError(try end.get(), step) { error in
+                XCTAssertTrue(error is SubmissionUnknown, "\(step): \(error)")
+                XCTAssertEqual(message(error), "the node did not give the block \(Self.block(3)) that holds the transaction: chain_getHeader: \(words)")
+                XCTAssertFalse(submissionRefused(error), step)
+            }
+        }
+        // The refusals stay refusals.
+        XCTAssertTrue(submissionRefused(NodeRefusal(method: "author_submitAndWatchExtrinsic", code: 1010, message: "Invalid Transaction", data: nil)))
+        XCTAssertTrue(submissionRefused(WalletError("the node reports the transaction as dropped")))
+        XCTAssertFalse(submissionRefused(WalletError("the connection to the node at ws://stand-in closed")))
+    }
+}
+
+/// Requests a stand-in holds back, answered when a test says.
+private final class HeldRequests: @unchecked Sendable {
+    private let lock = NSLock()
+    private var requests: [JSONValue] = []
+    func add(_ request: JSONValue) { lock.withLock { requests.append(request) } }
+    func take() -> [JSONValue] { lock.withLock { defer { requests = [] }; return requests } }
+}
+
+/// True the first time it is asked.
+private final class Once: @unchecked Sendable {
+    private let lock = NSLock()
+    private var done = false
+    func take() -> Bool { lock.withLock { defer { done = true }; return !done } }
+}
+
+/// Runs `body`, and gives its end, or an error when it does not end within `seconds` (it is left waiting): a test of
+/// something that could wait for ever ends either way.
+func within<T: Sendable>(_ seconds: Double, _ body: @escaping @Sendable () async throws -> T) async -> Result<T, Error> {
+    await withCheckedContinuation { (c: CheckedContinuation<Result<T, Error>, Never>) in
+        let once = Once()
+        Task {
+            let end: Result<T, Error>
+            do { end = .success(try await body()) } catch { end = .failure(error) }
+            if once.take() { c.resume(returning: end) }
+        }
+        Task {
+            try? await Task.sleep(nanoseconds: UInt64(seconds * 1e9))
+            if once.take() { c.resume(returning: .failure(WalletError("did not end within \(seconds) s"))) }
+        }
+    }
 }
 
 /// The node's client over the system's WebSocket, against the stand-in node and, for reads, the public node; each

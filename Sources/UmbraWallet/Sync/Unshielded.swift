@@ -180,8 +180,10 @@ public final class UnshieldedWallet {
             let held = state.outputs[index].row
             if held == row { continue }
             var next = row
-            // A row a frame brought has no block time: a route's row never takes one away.
+            // A row a frame brought has no block time: a route's row never takes one away, nor whether the output
+            // generates Dust.
             next.blockTime = row.blockTime ?? held.blockTime
+            next.registeredForDustGeneration = row.registeredForDustGeneration ?? held.registeredForDustGeneration
             if next == held { continue }
             state.outputs[index].row = next
             changed += 1
@@ -216,7 +218,7 @@ public final class UnshieldedWallet {
         if let message {
             let created = message.created.map { c in
                 UnshieldedRow(intentHash: c.intentHash, outputNo: c.outputNo, tokenType: c.tokenType, value: c.value, height: height, txIndex: c.txIndex,
-                              blockTime: c.blockTime, spentHeight: nil, spentTxIndex: nil)
+                              blockTime: c.blockTime, spentHeight: nil, spentTxIndex: nil, registeredForDustGeneration: c.registeredForDustGeneration)
             }
             var known: [String: UnshieldedRow] = [:]
             for o in state.outputs { known[o.row.key] = o.row }
@@ -262,7 +264,7 @@ public struct UnshieldedPassInvalid: Error, CustomStringConvertible, Sendable {
 
 /// Why `next` cannot follow `held`, a row of the same output: what made an output (its token type, value, block and
 /// transaction) never changes, and a spend is never taken back or moved. Nil when it can: the same row, or one that
-/// adds the spend or the block time.
+/// adds the spend, the block time or whether it generates Dust.
 func unshieldedConflict(_ held: UnshieldedRow, _ next: UnshieldedRow) -> String? {
     let output = "output \(held.outputNo) of intent \(held.intentHash.prefix(12))…"
     if held.tokenType != next.tokenType || held.value != next.value || held.height != next.height || held.txIndex != next.txIndex {
@@ -356,4 +358,85 @@ func readUnshielded(_ client: UnshieldedClient, _ wallet: UnshieldedWallet) asyn
     }
     wallet.lastRead = (read, isoNow())
     return read
+}
+
+/// Whether `o` is unspent NIGHT that lacks its block time or does not say whether it generates Dust: a topic's message
+/// carries no block time, a row stored before the wallet kept the flag has none, and the changes since the synced
+/// height do not give such rows again.
+func lacksNightFields(_ o: UnshieldedOutput) -> Bool {
+    o.row.tokenType == nightTokenType && o.row.spentHeight == nil && (o.row.blockTime == nil || o.row.registeredForDustGeneration == nil)
+}
+
+/// The unspent NIGHT rows the wallet holds without a block time or the flag (`lacksNightFields`), filled from `changes`
+/// above the height before `lowest` (every output, from `outputs`, when that is 0), every page; only those two fields
+/// are taken, and the rows are saved. Returns how many rows it filled. The web wallet's `readBlockTimes` (spec 00105,
+/// Decisions 10 and 11). A read that fails, or a save that fails, keeps nothing.
+func fillNightRows(_ client: UnshieldedClient, _ wallet: UnshieldedWallet, lowest: Int) async throws -> Int {
+    guard wallet.state.outputs.contains(where: lacksNightFields) else { return 0 }
+    let address = wallet.address
+    let got = try await everyPage { cursor in
+        lowest <= 0 ? try await client.outputs(address: address, cursor: cursor) : try await client.changes(address: address, since: lowest - 1, cursor: cursor)
+    }
+    var given: [String: UnshieldedRow] = [:]
+    for row in got.rows { given[row.key] = row }
+    let before = wallet.state
+    var filled = 0
+    for i in wallet.state.outputs.indices where lacksNightFields(wallet.state.outputs[i]) {
+        guard let row = given[wallet.state.outputs[i].row.key] else { continue }
+        var next = wallet.state.outputs[i].row
+        next.blockTime = next.blockTime ?? row.blockTime
+        next.registeredForDustGeneration = next.registeredForDustGeneration ?? row.registeredForDustGeneration
+        if next == wallet.state.outputs[i].row { continue }
+        wallet.state.outputs[i].row = next
+        filled += 1
+    }
+    if filled > 0 {
+        do {
+            try wallet.save()
+        } catch {
+            wallet.state = before
+            throw error
+        }
+    }
+    return filled
+}
+
+/// The block time and the flag of the NIGHT rows a dApp's transaction counts toward a fee allowance, where the wallet
+/// lacks them, read before the draft (spec 00105, Decisions 10 and 11; the web wallet's `draftBalance`, which reads them
+/// for the inputs its transaction registers). `counted` tells whether the library's draft counts any row of a set (their
+/// keys; `countsNightOf`): nothing is read when it counts none of the rows that lack a field. Otherwise they are read
+/// from `changes` above the height before the lowest row it counts (`fillNightRows`), found by halving the rows in height
+/// order. A read that fails, or cannot be saved, keeps nothing and refuses `InternalError`, in the web wallet's words:
+/// the creation time when a counted row lacks its block time, else whether its NIGHT generates Dust.
+func readNightFields(_ client: UnshieldedClient, _ wallet: UnshieldedWallet,
+                     counted: (Set<String>) -> Bool) async -> (changed: Bool, refusal: ConnectorError?) {
+    let lacking = wallet.state.outputs.filter(lacksNightFields).sorted { $0.row.height < $1.row.height }
+    func keys(_ rows: ArraySlice<UnshieldedOutput>) -> Set<String> { Set(rows.map(\.row.key)) }
+    if lacking.isEmpty || !counted(keys(lacking[...])) { return (false, nil) }
+    // The shortest run from the lowest that holds a counted row ends at the lowest counted row.
+    var low = 0
+    var high = lacking.count - 1
+    while low < high {
+        let middle = (low + high) / 2
+        if counted(keys(lacking[...middle])) { high = middle } else { low = middle + 1 }
+    }
+    let failure: Error
+    do {
+        return (try await fillNightRows(client, wallet, lowest: lacking[low].row.height) > 0, nil)
+    } catch {
+        failure = error
+    }
+    // The web wallet names an error by its class; whatever the failure's text holds, the page is never told the address.
+    let described: String
+    switch failure {
+    case let e as UnshieldedNotServed: described = "NotServed: \(e.description)"
+    case let e as SinceAhead: described = "SinceAhead: \(e.description)"
+    default: described = describeError(failure)
+    }
+    let reason = described.replacingOccurrences(of: wallet.address, with: "…")
+    let timeless = lacking.filter { $0.row.blockTime == nil }
+    if !timeless.isEmpty && counted(keys(timeless[...])) {
+        return (false, ConnectorError(.internalError, "the creation time of this wallet's NIGHT the transaction registers could not be read: \(reason)"))
+    }
+    return (false, ConnectorError(.internalError, "whether this wallet's NIGHT the transaction registers already generates Dust could not be read: \(reason)"))
 }

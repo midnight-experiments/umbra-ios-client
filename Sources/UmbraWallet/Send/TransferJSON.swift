@@ -11,13 +11,43 @@ private func hexList(_ list: [Data]) -> JSONValue { .array(list.map { .string(By
 private func int(_ value: Int) -> JSONValue { .number(JSONNumber(value)) }
 private func int(_ value: UInt64) -> JSONValue { .number(JSONNumber(text: String(value))) }
 
-extension TransferInputs {
-    /// The inputs as JSON: the request, the coins chosen and their paths, the root and its height, the chain that pays
-    /// with its coin, its Night record and both paths and roots, the grace period's end, the time. The ledger parameters
-    /// are left to the caller (the same for every transfer of a sync).
+extension DustFee {
+    /// A chain's coin, Night record, both paths and roots, the height, block time and Dust parameters, as a draft takes
+    /// them.
     public var json: JSONValue {
-        let d = dust
-        return .object([
+        .object([
+            ("coin", .object([("initialValue", .string(coin.initialValue)), ("owner", .string(Bytes.hex(coin.owner))),
+                              ("nonce", .string(Bytes.hex(coin.nonce))), ("seq", int(Int(coin.seq))), ("ctime", int(coin.ctime)),
+                              ("backingNight", .string(Bytes.hex(coin.backingNight))), ("mtIndex", int(coin.mtIndex))])),
+            ("generationInfo", .object([("value", .string(generationInfo.value)), ("owner", .string(Bytes.hex(generationInfo.owner))),
+                                        ("nonce", .string(Bytes.hex(generationInfo.nonce))), ("dtime", generationInfo.dtime.map { int($0) } ?? .null)])),
+            ("generationIndex", int(generationIndex)),
+            ("commitmentSiblings", hexList(commitmentSiblings)),
+            ("generationSiblings", hexList(generationSiblings)),
+            ("commitmentRoot", .string(Bytes.hex(commitmentRoot))),
+            ("generationRoot", .string(Bytes.hex(generationRoot))),
+            ("height", int(height)),
+            ("blockTime", int(blockTime)),
+            ("parameters", .object([("nightDustRatio", .string(String(parameters.nightDustRatio))),
+                                    ("generationDecayRate", int(Int(parameters.generationDecayRate))),
+                                    ("dustGracePeriodSeconds", .string(String(parameters.dustGracePeriodSeconds)))])),
+        ])
+    }
+}
+
+extension FeeChain {
+    /// A chain that can pay: its generation index, its value at the declared time, that time and the height.
+    public var json: JSONValue {
+        .object([("index", int(chain.index)), ("value", .string(value)), ("ctime", int(ctime)), ("height", int(height))])
+    }
+}
+
+extension TransferInputs {
+    /// The inputs as JSON: the request, the coins chosen and their paths, the root and its height, the chains that can
+    /// pay, each with its coin, Night record and both paths and roots, the grace period's end, the time. The ledger
+    /// parameters are left to the caller (the same for every transfer of a sync).
+    public var json: JSONValue {
+        .object([
             ("request", .object([("type", .string(Bytes.hex(request.tokenType))), ("amount", .string(request.amount)), ("to", .string(request.to))])),
             ("coins", .array(coins.map { c in
                 .object([("position", int(c.position)), ("value", .string(c.value)), ("commitment", .string(c.commitment)), ("nullifier", .string(c.nullifier))])
@@ -27,25 +57,8 @@ extension TransferInputs {
             })),
             ("root", .string(Bytes.hex(shielded.root))),
             ("rootHeight", int(shielded.height)),
-            ("feeChain", .object([("index", int(feeChain.chain.index)), ("value", .string(feeChain.value)), ("ctime", int(feeChain.ctime)),
-                                  ("height", int(feeChain.height))])),
-            ("dust", .object([
-                ("coin", .object([("initialValue", .string(d.coin.initialValue)), ("owner", .string(Bytes.hex(d.coin.owner))),
-                                  ("nonce", .string(Bytes.hex(d.coin.nonce))), ("seq", int(Int(d.coin.seq))), ("ctime", int(d.coin.ctime)),
-                                  ("backingNight", .string(Bytes.hex(d.coin.backingNight))), ("mtIndex", int(d.coin.mtIndex))])),
-                ("generationInfo", .object([("value", .string(d.generationInfo.value)), ("owner", .string(Bytes.hex(d.generationInfo.owner))),
-                                            ("nonce", .string(Bytes.hex(d.generationInfo.nonce))), ("dtime", d.generationInfo.dtime.map { int($0) } ?? .null)])),
-                ("generationIndex", int(d.generationIndex)),
-                ("commitmentSiblings", hexList(d.commitmentSiblings)),
-                ("generationSiblings", hexList(d.generationSiblings)),
-                ("commitmentRoot", .string(Bytes.hex(d.commitmentRoot))),
-                ("generationRoot", .string(Bytes.hex(d.generationRoot))),
-                ("height", int(d.height)),
-                ("blockTime", int(d.blockTime)),
-                ("parameters", .object([("nightDustRatio", .string(String(d.parameters.nightDustRatio))),
-                                        ("generationDecayRate", int(Int(d.parameters.generationDecayRate))),
-                                        ("dustGracePeriodSeconds", .string(String(d.parameters.dustGracePeriodSeconds)))])),
-            ])),
+            ("feeChains", .array(feeChains.map(\.json))),
+            ("dust", .array(dust.map(\.json))),
             ("goodUntil", int(goodUntil)),
             ("now", int(now)),
         ])
@@ -54,7 +67,8 @@ extension TransferInputs {
 
 extension TransferReview {
     /// The review as JSON, the names of the Rust library's record (the web wallet's `TransferReview` figures and what
-    /// `shieldedTransfer` and `payFeeWithDust` return beside them).
+    /// `shieldedTransfer` and `payFeeWithDust` return beside them): `feeRounds` the choice's passes, `feeChains` the
+    /// chains that pay in the order taken, each with what it pays.
     public var json: JSONValue {
         .object([
             ("tokenType", .string(Bytes.hex(tokenType))), ("amount", .string(amount)), ("to", .string(to)),
@@ -63,7 +77,8 @@ extension TransferReview {
             ("change", change.map { .string($0) } ?? .null),
             ("changeCommitment", changeCommitment.map { .string(Bytes.hex($0)) } ?? .null),
             ("rootHeight", int(rootHeight)), ("root", .string(Bytes.hex(root))),
-            ("fee", .string(fee)), ("feeRounds", int(Int(feeRounds))), ("feeChain", int(feeChain)),
+            ("fee", .string(fee)), ("feeRounds", int(Int(feeRounds))),
+            ("feeChains", .array(feeChains.map { .object([("chain", int($0.chain)), ("pays", .string($0.pays))]) })),
             ("dustHeight", int(dustHeight)), ("dustTime", int(dustTime)), ("goodUntil", int(goodUntil)), ("ttl", int(ttl)),
         ])
     }

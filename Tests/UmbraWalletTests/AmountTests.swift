@@ -46,4 +46,17 @@ final class AmountTests: XCTestCase {
         XCTAssertEqual(amountTyped(","), ".")
         XCTAssertEqual(amountTyped(""), "")
     }
+
+    /// Base units as the screens write them (spec 00105, E3): every decimal for a payment's review, eight for a balance.
+    func testEveryDecimalOnTheReviewAndEightForABalance() {
+        XCTAssertEqual(formatUnits("1", decimals: 18), "0.000000000000000001")
+        XCTAssertEqual(formatUnits("1", decimals: 18, maxFraction: 8), "0.00000000")
+        XCTAssertEqual(formatUnits("1000000000", decimals: 18), "0.000000001")
+        XCTAssertEqual(formatUnits("9000000000", decimals: 18), "0.000000009")
+        XCTAssertEqual(formatUnits("1234567123456789012345678", decimals: 18), "1,234,567.123456789012345678")
+        XCTAssertEqual(formatUnits("1234567123456789012345678", decimals: 18, maxFraction: 8), "1,234,567.12345678")
+        XCTAssertEqual(formatUnits("1500000", decimals: 6), "1.5")
+        XCTAssertEqual(formatUnits("000", decimals: 6), "0")
+        XCTAssertEqual(formatUnits("1234567", decimals: 0), "1,234,567")
+    }
 }

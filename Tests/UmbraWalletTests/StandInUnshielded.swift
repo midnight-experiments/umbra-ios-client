@@ -43,10 +43,11 @@ struct ChainRow: Equatable {
 /// - The route of every output answers every row of the address as of a height, the route of the changes the rows
 ///   created or spent above `since`, in pages of `pageSize`. A cursor carries the height of its first page: later pages
 ///   are read at it.
-/// - The address is Bech32m text of Preprod (`mn_addr_preprod1…`) in a request, a filter and a message; any other form
-///   is refused `400 invalid-request`. Other bytes are `0x` lower-case hex, heights and values decimal strings.
-/// - Every row of a route and of a message carries `registeredForDustGeneration`, as the server's do; the wallet does
-///   not read it.
+/// - The address is Bech32m text of Preprod (`mn_addr_preprod1…`, or `addressPrefix`) in a request, a filter and a
+///   message; any other form is refused `400 invalid-request`. Other bytes are `0x` lower-case hex, heights and values
+///   decimal strings.
+/// - Every row of a route and of a message carries `registeredForDustGeneration`, as the server's do: `false` in a
+///   message, `registered` in a route's row. A route's row carries its height's block time, or its own (`blockTimes`).
 /// - `since` above the height is refused `400` with the code `since-above-height`; a stand-in that does not serve the
 ///   module answers `404` in the core's envelope.
 /// - A request that is not of the module goes to `inner`, or is answered `404` in the core's envelope.
@@ -74,6 +75,12 @@ final class StandInUnshielded: HTTPTransport, @unchecked Sendable {
     @Guarded var failing = false
     /// The body of every `200`, in place of the route's answer: an answer that is not of the routes' shape.
     @Guarded var body: String?
+    /// The `registeredForDustGeneration` of every route's row, as JSON: `null` for a server without `core-dust-generations`.
+    @Guarded var registered = "false"
+    /// The block time a route gives a row, by the row's name, in place of its height's (`blockTime`).
+    @Guarded var blockTimes: [String: String] = [:]
+    /// What an address of the request starts with: Preprod's, or another network's.
+    @Guarded var addressPrefix = "mn_addr_preprod1"
     /// The code of the refusal of a `since` above the height: the module's own, or the kind the specification names.
     @Guarded var aheadCode = "since-above-height"
     /// Gives every page the same cursor: pages that do not end.
@@ -134,6 +141,11 @@ final class StandInUnshielded: HTTPTransport, @unchecked Sendable {
             chain.append(row)
             return row
         }
+    }
+
+    /// `row` on the chain, as made elsewhere (a fixture's output).
+    func add(_ row: ChainRow) {
+        lock.withLock { chain.append(row) }
     }
 
     /// Marks `row` spent at `height` by the transaction at `txIndex`.
@@ -235,7 +247,7 @@ final class StandInUnshielded: HTTPTransport, @unchecked Sendable {
         }
         // Hex, another network's address and an upper-case form are refused; another address of the network has no row.
         let asked = parameter("address") ?? ""
-        if asked.range(of: "^mn_addr_preprod1[02-9ac-hj-np-z]+$", options: .regularExpression) == nil {
+        if asked.range(of: "^\(addressPrefix)[02-9ac-hj-np-z]+$", options: .regularExpression) == nil {
             return respond(400, #"{"error":{"code":"invalid-request","message":"input/address: expected an unshielded address of this network"}}"#)
         }
         if let body { return respond(200, body) }
@@ -248,9 +260,9 @@ final class StandInUnshielded: HTTPTransport, @unchecked Sendable {
         let outputs = visible.dropFirst(offset).prefix(pageSize).map { r -> String in
             let spent = r.spentHeight.map { $0 <= at } ?? false
             return #"{"intentHash":"0x\#(r.intentHash)","outputNo":\#(r.outputNo),"tokenType":"0x\#(r.tokenType)","value":"\#(r.value)","#
-                + #""height":"\#(r.height)","txIndex":\#(r.txIndex),"blockTime":"\#(Self.blockTime(r.height))","#
+                + #""height":"\#(r.height)","txIndex":\#(r.txIndex),"blockTime":"\#(blockTimes[r.key] ?? Self.blockTime(r.height))","#
                 + #""spentHeight":\#(spent ? "\"\(r.spentHeight!)\"" : "null"),"spentTxIndex":\#(spent ? String(r.spentTxIndex!) : "null"),"#
-                + #""registeredForDustGeneration":false}"#
+                + #""registeredForDustGeneration":\#(registered)}"#
         }
         let next = loop ? "\"\(at).0\"" : offset + pageSize < visible.count ? "\"\(at).\(offset + pageSize)\"" : "null"
         let response = respond(200, #"{"height":"\#(at)","hash":"0x\#(hash(at))","outputs":[\#(outputs.joined(separator: ","))],"nextCursor":\#(next)}"#)

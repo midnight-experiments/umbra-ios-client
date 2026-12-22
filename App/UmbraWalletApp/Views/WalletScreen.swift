@@ -172,7 +172,8 @@ struct WelcomeSections: View {
     /// Restore's words show as dots, as a password field's do, until the eye shows them: hidden at each opening of the
     /// screen.
     @State private var wordsHidden = true
-    @FocusState private var fieldFocused: Bool
+    /// Whether the words' field has the keyboard (`WordsInput`).
+    @State private var fieldFocused = false
     /// The room the eye takes at the field's trailing edge, so no word runs under it; it grows with the text size.
     @ScaledMetric(relativeTo: .body) private var eyeRoom: CGFloat = 38
     /// The width the words are laid out in, read from the field's frame.
@@ -279,6 +280,7 @@ struct WelcomeSections: View {
                 .buttonStyle(.bordered)
                 .accessibilityIdentifier("back")
                 Spacer()
+                // The field's own paste empties the pasteboard too (`WordsInput`).
                 PasteButton(payloadType: String.self) { strings in
                     guard let text = strings.first else { return }
                     Task { @MainActor in
@@ -298,37 +300,22 @@ struct WelcomeSections: View {
     }
 
     /// The words, hidden or shown, one binding for both: a secure field while hidden (one line of dots, nothing to copy,
-    /// nothing read out by VoiceOver), the text editor while shown, as high as its lines up to the cap. Neither
-    /// capitalises, corrects or suggests a word.
+    /// nothing read out by VoiceOver), a text view while shown, as high as its lines up to the cap. Neither capitalises,
+    /// corrects or suggests a word. Both are UIKit's (`WordsInput`): a paste in either empties the pasteboard, and Copy and
+    /// Cut in the shown one copy the words as a secret.
     ///
-    /// iOS takes a secure field for a password: with no content type (SwiftUI sets none), or any other than a one-time
-    /// code, the keyboard offers Passwords, to fill it from the Keychain (seen on iOS 26.3). The one-time code's type
-    /// takes that offer away; what it may offer instead is a security code just received in Messages or Mail. The app
-    /// has no associated domain, without which iOS neither offers to save what such a field holds nor suggests a strong
-    /// password for it.
+    /// iOS takes a secure field for a password: with no content type, or any other than a one-time code, the keyboard
+    /// offers Passwords, to fill it from the Keychain (seen on iOS 26.3). The one-time code's type takes that offer away;
+    /// what it may offer instead is a security code just received in Messages or Mail. The app has no associated domain,
+    /// without which iOS neither offers to save what such a field holds nor suggests a strong password for it.
     @ViewBuilder
     private var wordsField: some View {
         if wordsHidden {
-            SecureField(text: $secret, prompt: Text("")) { Text("Mnemonic") }
-                .textFieldStyle(.plain)
-                .textContentType(.oneTimeCode)
-                .focused($fieldFocused)
-                .font(Font(wordsFont))
-                .textInputAutocapitalization(.never)
-                .autocorrectionDisabled()
-                .keyboardType(.asciiCapable)
-                // Where the text editor's first line starts.
+            WordsInput(text: $secret, focused: $fieldFocused, hidden: true, font: wordsFont) { _ in }
+                // Where the text view's first line starts.
                 .padding(.horizontal, Self.editorInset.width)
-                .accessibilityIdentifier("mnemonic-field")
         } else {
-            TextEditor(text: $secret)
-                .focused($fieldFocused)
-                .font(Font(wordsFont))
-                .textInputAutocapitalization(.never)
-                .autocorrectionDisabled()
-                .keyboardType(.asciiCapable)
-                .scrollContentBackground(.hidden)
-                .accessibilityIdentifier("mnemonic-field")
+            WordsInput(text: $secret, focused: $fieldFocused, hidden: false, font: wordsFont) { model.copy($0, secret: true) }
         }
     }
 
@@ -372,6 +359,8 @@ struct WelcomeSections: View {
     /// field shown in place of the other does not take the keyboard; a tap on it does.
     private var eye: some View {
         Button {
+            // The field shown in place of the other does not take the keyboard.
+            fieldFocused = false
             wordsHidden.toggle()
         } label: {
             // Both symbols drawn, one of them transparent: the eye's frame is the same in both states at every text

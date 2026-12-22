@@ -187,6 +187,8 @@ public final class Wallet {
     public internal(set) var filesAt: (shielded: Int?, dust: Int?) = (nil, nil)
     /// The last socket's record, kept after a stop.
     private var stoppedSocket: SocketView?
+    /// The PIR clients of the tables a sync's calls read: the Rust library's; a test's stand-in.
+    var pirTables: PirTables = rustPirTables
 
     private init(server: String, keys: WalletKeys, options: WalletOptions, storage: Storage, transport: HTTPTransport, scanner: Scanner,
                  prefix: String) throws {
@@ -254,7 +256,7 @@ public final class Wallet {
 
     private func context(_ module: SyncModule, _ meter: Meter, _ log: LogLines, waitsBeyondCommitted: Bool = true) -> SyncContext {
         SyncContext(client: ModuleClient(base: server, module: module, transport: transport, meter: meter, heightAheadWait: options.heightAheadSeconds,
-                                         waitsBeyondCommitted: waitsBeyondCommitted, onWait: { log.add($0) }),
+                                         waitsBeyondCommitted: waitsBeyondCommitted, onWait: { log.add($0) }, pirTables: pirTables),
                     meter: meter, keys: keys, options: options, scanner: scanner, now: monotonicMilliseconds, log: { log.add($0) })
     }
 
@@ -266,10 +268,94 @@ public final class Wallet {
     /// report kept; a sync's failure is in its report, never thrown.
     public func sync(progress: (@Sendable ([PhaseCost]) -> Void)? = nil) async throws -> SyncReport {
         if let running = syncing { return try await running.value }
-        let task = Task { try await self.runSync(progress: progress) }
+        let task = Task { try await self.runSync(progress: progress, allPaths: []) }
         syncing = task
-        defer { syncing = nil }
+        defer { if syncing == task { syncing = nil } }
         return try await withTaskCancellationHandler { try await task.value } onCancel: { task.cancel() }
+    }
+
+    // MARK: - Every coin a spend uses synced before its draft (Decision 8 of spec 00105)
+
+    /// The most syncs a draft runs for the paths of the coins it uses (Decision 8 of spec 00105). In each, the module of
+    /// anything not synced reads every group the wallet lacks, in as many padded calls as they take, and the target
+    /// height moves at most 5 times, as in every sync.
+    public static let pathSyncs = 3
+
+    /// The sync a draft runs for the paths of the coins it uses (Decision 8 of spec 00105): a sync in which the group
+    /// tables of `modules` read every group the wallet lacks, in as many padded calls as they take
+    /// (`UpdateHow.allPaths`); the other module syncs as any sync does. It starts after the sync under way; a sync asked
+    /// for while it runs joins it. Kept as a sync's report.
+    func syncPaths(_ modules: Set<SyncModule>) async throws -> SyncReport {
+        while let running = syncing {
+            _ = try? await running.value
+            // Its caller has not taken it off yet.
+            if syncing == running { syncing = nil }
+        }
+        let task = Task { try await self.runSync(progress: nil, allPaths: modules) }
+        syncing = task
+        defer { if syncing == task { syncing = nil } }
+        return try await withTaskCancellationHandler { try await task.value } onCancel: { task.cancel() }
+    }
+
+    /// What a draft would use that is not synced (Decision 8 of spec 00105), each with its module and why; empty when
+    /// everything is. `request`: a shielded transfer's, whose coins are chosen as its draft chooses them, among those
+    /// that can be spent once synced (`spendable`); nil for a NIGHT transfer or a dApp's fee, which use the Dust alone.
+    /// The Dust is every chain that can pay a fee (not in a transfer sent) and every chain found and not checked yet (a
+    /// candidate), for every draft: each pays its fee in Dust, and the draft chooses among all of them; a Dust half no
+    /// private read of which passed yet (a first sync whose Dust read failed) is one entry, whatever its scan found. A
+    /// module the server stopped serving (`404`) cannot be synced: it is one entry.
+    public func notSynced(_ request: TransferRequest?) -> [Unsynced] {
+        var out: [Unsynced] = []
+        if let request {
+            // The coins do not hold the amount: the draft says so.
+            let coins = (try? chooseCoins(spendable(shielded, type: Bytes.hex(request.tokenType)), amount: request.amount)) ?? []
+            if !coins.isEmpty && served.shielded == false {
+                out.append(Unsynced(module: .shielded, why: notServedWhy(.shielded)))
+            } else {
+                for coin in coins {
+                    if let why = coinNotSynced(shielded, coin) { out.append(Unsynced(module: .shielded, why: "the coin at position \(coin.position): \(why)")) }
+                }
+            }
+        }
+        if let dust {
+            if served.dust == false {
+                if !dust.state.chains.isEmpty || !dust.state.candidates.isEmpty { out.append(Unsynced(module: .dust, why: notServedWhy(.dust))) }
+            } else if let height = dust.state.manifest?.height {
+                for chain in dust.state.chains where chain.sentIn == nil {
+                    if let why = chainNotSynced(chain, height: height) { out.append(Unsynced(module: .dust, why: "Dust chain \(chain.index): \(why)")) }
+                }
+                for candidate in dust.state.candidates {
+                    out.append(Unsynced(module: .dust, why: "Dust chain \(candidate.index): found, its first coin not checked yet"))
+                }
+            } else {
+                // Which chains can pay is known only after a private read of the Dust half passed: the chains its scan
+                // found are checked there.
+                out.append(Unsynced(module: .dust, why: dustNotSyncedYet))
+            }
+        }
+        return out
+    }
+
+    /// Syncs what a draft would use until all of it is synced (`notSynced`), whatever the age of the last sync: a sync for
+    /// the paths of the modules concerned (`syncPaths`), then the check again, the shielded coins chosen again. At most
+    /// `pathSyncs` syncs, whether they failed (a server error, a target that moved more than 5 times) or passed and left
+    /// something unsynced (a group whose answer failed its check); none for a module the server does not serve. Returns
+    /// the syncs run; throws `NotSynced`, naming each coin or chain still not synced and why, only then. Waiting for a
+    /// sync is never a reason to refuse. `after`: the syncs for the same draft already run, which count against the bound
+    /// (the owner of a following checks again once the messages held during them are applied). Cancelled, it throws
+    /// `CancellationError`.
+    public func syncFor(_ request: TransferRequest?, after: Int = 0) async throws -> Int {
+        var missing = notSynced(request)
+        var syncs = after
+        var failed: String?
+        while !missing.isEmpty && syncs < Wallet.pathSyncs && missing.allSatisfy({ ($0.module == .shielded ? served.shielded : served.dust) != false }) {
+            let report = try await syncPaths(Set(missing.map(\.module)))
+            syncs += 1
+            failed = report.error
+            missing = notSynced(request)
+        }
+        if !missing.isEmpty { throw NotSynced(missing: missing, syncs: syncs, failed: failed) }
+        return syncs
     }
 
     /// Runs `body` so that, if it throws, both halves and the property list are as they were before it, in memory and
@@ -297,7 +383,7 @@ public final class Wallet {
         }
     }
 
-    private func runSync(progress: (@Sendable ([PhaseCost]) -> Void)?) async throws -> SyncReport {
+    private func runSync(progress: (@Sendable ([PhaseCost]) -> Void)?, allPaths: Set<SyncModule>) async throws -> SyncReport {
         let meter = Meter()
         let log = LogLines()
         let startedAt = isoNow()
@@ -315,7 +401,7 @@ public final class Wallet {
             ticker?.cancel()
             progress?(meter.phases)
         }
-        let done = await run(meter, log, sync: true, readFiles: true, height: nil)
+        let done = await run(meter, log, sync: true, readFiles: true, height: nil, allPaths: allPaths)
         // Cancelled: each half it interrupted went back; no report.
         try Task.checkCancellation()
         let report = SyncReport(startedAt: startedAt, wallMs: monotonicMilliseconds() - started, kind: kind, scanner: scanner.name, phases: meter.phases,
@@ -387,22 +473,30 @@ public final class Wallet {
     /// for a sync or once what was found is due after the wallet's delay, the private read at T: the manifest of T, the
     /// masks that changed and the calls, padded as always. When T is no longer served (it left the window, or a file's
     /// bytes of T are gone), both halves read every file again as of a newer T, at most `targetMoves` times; a half's
-    /// private read is made once a run. A half that fails goes back to what it held before the pass that failed, in
-    /// memory and in storage; the other's result stands. `readFiles` false: a topic message in step brought the files
-    /// to `height` (a half at another height reads its own).
+    /// private read is made once a target, so a half that read privately reads again at the new T (with no second
+    /// shielded `paths` call: one a sync, but in the sync a spend runs for its paths), and a private read made goes on at
+    /// the new T. A half that fails
+    /// goes back to what it held before the pass that failed, in memory and in storage; the other's result stands.
+    /// `readFiles` false: a topic message in step brought the files to `height` (a half at another height reads its own).
     ///
     /// Then the unshielded outputs, for a wallet that reads them: at every sync, and at an update while the topic does
     /// not keep them current. After the halves, never beside them: its rows are saved in the wallet's record, which a
     /// half's failed pass puts back. Its failure is its own (`readUnshielded` never throws).
-    private func run(_ meter: Meter, _ log: LogLines, sync: Bool, readFiles: Bool, height given: Int?) async -> RunOutcome {
-        var out = await runHalves(meter, log, sync: sync, readFiles: readFiles, height: given)
+    ///
+    /// `allPaths`: the modules whose private reads are those of the sync a spend runs for its paths (`syncPaths`).
+    private func run(_ meter: Meter, _ log: LogLines, sync: Bool, readFiles: Bool, height given: Int?, allPaths: Set<SyncModule> = []) async -> RunOutcome {
+        let due = privateReadDue()
+        var out = await runHalves(meter, log, sync: sync, readFiles: readFiles, height: given, allPaths: allPaths)
+        // A run whose private read was due or made: when it failed, before or in that read, the read waits for a new
+        // height (spec 00105, B6).
+        if (out.privateRead || due) && !Task.isCancelled { privateReadFailedAt = out.errors.isEmpty ? nil : (heightSeen ?? 0) }
         if let half = unshielded, !Task.isCancelled, sync || (half.served != false && !unshieldedFollowed) {
             out.unshielded = await readUnshielded(meter)
         }
         return out
     }
 
-    private func runHalves(_ meter: Meter, _ log: LogLines, sync: Bool, readFiles: Bool, height given: Int?) async -> RunOutcome {
+    private func runHalves(_ meter: Meter, _ log: LogLines, sync: Bool, readFiles: Bool, height given: Int?, allPaths: Set<SyncModule>) async -> RunOutcome {
         var out = RunOutcome()
         let label = { (half: Half) in sync ? (half == .shielded ? "shielded sync" : "Dust sync") : (half == .shielded ? "shielded" : "Dust") }
         var target: Int
@@ -426,6 +520,9 @@ public final class Wallet {
         if served.shielded != false { alive.insert(.shielded) }
         if dust != nil && served.dust != false { alive.insert(.dust) }
         var privateDone: Set<Half> = []
+        // The halves whose private read is at the current target: a move empties it, so both halves end at one height
+        // (spec 00105, B3, Decision 2).
+        var readAtTarget: Set<Half> = []
         var mismatched: Set<Half> = []
         var tails = readFiles
         var moves = 0
@@ -485,6 +582,7 @@ public final class Wallet {
                 return false
             }
             tails = true
+            readAtTarget = []
             log.add("\(gone.values.map(\.message).joined(separator: "; ")): every file read again as of height \(target)")
             return true
         }
@@ -512,15 +610,18 @@ public final class Wallet {
             case let .failed(e)?: if await !leftOut(.dust, e) { fail(.dust, e) }
             case nil: break
             }
-            see(target)
+            // The target counts as seen only for a half that passed: a refused one may name a height no server reached
+            // (spec 00105, B1).
+            if case .passed? = s { see(target) } else if case .passed? = d { see(target) }
             if !gone.isEmpty {
                 if await move(gone) { continue }
                 break
             }
             noteChainsToCheck()
-            // (3) and (4): the private read at T, for a sync, or once what was found is due; each half's once a run.
-            let due = sync || privateReadDue()
-            let wants = due ? alive.subtracting(privateDone) : []
+            // (3) and (4): the private read at T, for a sync, or once what was found is due; each half's once a target.
+            // A private read made before the target moved goes on at the new one (spec 00105, B3).
+            let due = sync || out.privateRead || privateReadDue()
+            let wants = due ? alive.subtracting(readAtTarget) : []
             if wants.isEmpty || Task.isCancelled { break }
             if !sync && !out.privateRead {
                 log.add("found at height \(pendingSince.map(String.init) ?? "-"), the delay of \(readDelay) block\(readDelay == 1 ? "" : "s") passed: "
@@ -528,13 +629,15 @@ public final class Wallet {
             }
             out.privateRead = true
             let read = UpdateHow(target: target, tails: false, privateRead: true)
-            let (ps, pd) = await pass(meter, log, shielded: wants.contains(.shielded), dust: wants.contains(.dust), how: read)
+            let (ps, pd) = await pass(meter, log, shielded: wants.contains(.shielded), dust: wants.contains(.dust), how: read,
+                                      pathsCalled: privateDone.contains(.shielded), allPaths: allPaths)
             switch ps {
             case let .passed(r)?:
                 privateDone.insert(.shielded)
+                readAtTarget.insert(.shielded)
                 scanned.shielded += r.scanned
                 found.shielded += r.found
-                out.shielded = r.summary.map { $0.over(entries: scanned.shielded, candidates: found.shielded) }
+                out.shielded = r.summary.map { $0.over(entries: scanned.shielded, candidates: found.shielded, earlier: out.shielded) }
             case let .gone(g)?: gone[.shielded] = g
             case let .failed(e)?: if await !leftOut(.shielded, e) { fail(.shielded, e) }
             case nil: break
@@ -542,8 +645,9 @@ public final class Wallet {
             switch pd {
             case let .passed(r)?:
                 privateDone.insert(.dust)
+                readAtTarget.insert(.dust)
                 found.dust += r.found
-                out.dust = r.summary.map { $0.over(candidates: found.dust) }
+                out.dust = r.summary.map { $0.over(candidates: found.dust, earlier: out.dust) }
             case let .gone(g)?: gone[.dust] = g
             case let .failed(e)?: if await !leftOut(.dust, e) { fail(.dust, e) }
             case nil: break
@@ -559,7 +663,7 @@ public final class Wallet {
         filesAt.shielded = shielded.state.filesHeight
         if let dust { filesAt.dust = dust.state.filesHeight }
         // The ledger parameters, read with every private read that passed in part: how long a path stays valid, and the
-        // fee prices.
+        // fee prices. A failed read leaves none, so a draft refuses and a transfer syncs first (spec 00105, B4).
         if !privateDone.isEmpty {
             await meter.phase("parameters") { note in
                 do {
@@ -567,14 +671,16 @@ public final class Wallet {
                     parameters = read
                     note("shieldedRootTtl \(read["shieldedRootTtl"].map(jsString) ?? "undefined") s")
                 } catch {
+                    parameters = nil
                     note("not read: \(errorMessage(error))")
                 }
             }
         }
         // The transfers sent (plan 00068), as the web wallet's `#run` does: after a run that passed and read privately, a
         // coin seen spent, or a transfer the chain can no longer take, frees its marks. A sync dates what the wallet holds
-        // (`syncedAt`): a transfer's review syncs first when that is older than 3 minutes.
-        if out.errors.isEmpty && !privateDone.isEmpty {
+        // (`syncedAt`): a transfer's review syncs first when that is older than 3 minutes. A run cancelled by now is
+        // neither dated nor settles (spec 00105, B5).
+        if out.errors.isEmpty && !privateDone.isEmpty && !Task.isCancelled {
             if sync { syncedAt = currentMilliseconds() }
             do {
                 try settleSent()
@@ -589,7 +695,11 @@ public final class Wallet {
     /// One pass of both halves at once on `meter` (`UpdateHow`): what each did. A half that failed, or whose target
     /// height is gone, goes back to what it held before the pass, in memory and in storage (`SyncJournal`); the other's
     /// result stands. Both failing: storage goes back whole.
-    private func pass(_ meter: Meter, _ log: LogLines, shielded runShielded: Bool, dust runDust: Bool, how: UpdateHow, waitsBeyondCommitted: Bool = true)
+    /// `pathsCalled`: the shielded half sent its `paths` call earlier in the run, and sends none in this pass (but in the
+    /// sync a spend runs for its paths). `allPaths`: the modules whose private read reads every group the wallet lacks
+    /// (`UpdateHow.allPaths`).
+    private func pass(_ meter: Meter, _ log: LogLines, shielded runShielded: Bool, dust runDust: Bool, how: UpdateHow, pathsCalled: Bool = false,
+                      allPaths: Set<SyncModule> = [], waitsBeyondCommitted: Bool = true)
         async -> (HalfResult<ModuleUpdate<ShieldedSummary>>?, HalfResult<ModuleUpdate<DustSummary>>?) {
         let shieldedBefore = shielded.snapshot()
         let dustBefore = dust?.snapshot()
@@ -598,8 +708,12 @@ public final class Wallet {
         let dustContext = context(.dust, meter, log, waitsBeyondCommitted: waitsBeyondCommitted)
         let dustHalf = runDust ? dust : nil
         journal.begin()
-        async let shieldedRun: Result<ModuleUpdate<ShieldedSummary>, Error>? = runShielded ? outcome { try await updateShielded(shieldedContext, self.shielded, how) } : nil
-        async let dustRun: Result<ModuleUpdate<DustSummary>, Error>? = dustHalf == nil ? nil : outcome { try await updateDust(dustContext, dustHalf!, how) }
+        let shieldedHow = UpdateHow(target: how.target, tails: how.tails, privateRead: how.privateRead, readsChain: how.readsChain, callsPaths: !pathsCalled,
+                                    allPaths: allPaths.contains(.shielded))
+        let dustHow = UpdateHow(target: how.target, tails: how.tails, privateRead: how.privateRead, readsChain: how.readsChain, callsPaths: how.callsPaths,
+                                allPaths: allPaths.contains(.dust))
+        async let shieldedRun: Result<ModuleUpdate<ShieldedSummary>, Error>? = runShielded ? outcome { try await updateShielded(shieldedContext, self.shielded, shieldedHow) } : nil
+        async let dustRun: Result<ModuleUpdate<DustSummary>, Error>? = dustHalf == nil ? nil : outcome { try await updateDust(dustContext, dustHalf!, dustHow) }
         let (s, d) = await (shieldedRun, dustRun)
         var undo: [() throws -> Void] = []
         var passed = false
@@ -699,10 +813,16 @@ public final class Wallet {
         return heights.min()
     }
 
+    /// The height seen when a run's private read last failed; nil once one passes.
+    var privateReadFailedAt: Int?
+
     /// Whether the private read of what was found is due: something waits, and the wallet's delay (`readDelay` blocks)
-    /// has passed since the oldest of it was found.
+    /// has passed since the oldest of it was found. A private read that failed is not due again before a new height
+    /// arrives: the follower runs a due read at once, so a save that keeps failing would send reads back to back (spec
+    /// 00105, B6).
     public func privateReadDue() -> Bool {
         guard let since = pendingSince else { return false }
+        if let failed = privateReadFailedAt, (heightSeen ?? 0) <= failed { return false }
         guard let now = heightSeen else { return true }
         return now - since >= readDelay
     }
@@ -710,8 +830,10 @@ public final class Wallet {
     /// Blocks left before the private read of what was found: 0 when it is due, nil when nothing waits.
     public var readIn: Int? {
         guard let since = pendingSince else { return nil }
-        guard let now = heightSeen else { return 0 }
-        return Swift.max(0, since + readDelay - now)
+        var left = heightSeen.map { Swift.max(0, since + readDelay - $0) } ?? 0
+        // A private read that failed waits for a new height (spec 00105, B6).
+        if let failed = privateReadFailedAt { left = Swift.max(left, failed + 1 - (heightSeen ?? 0)) }
+        return left
     }
 
     /// One incremental update (specification FR-012, FR-013): the one path of a sync (`run`), its private read made only
@@ -785,6 +907,82 @@ public final class Wallet {
             half.problem = describeError(error).replacingOccurrences(of: half.address, with: "…")
             return UnshieldedSummary(served: half.served, error: half.problem)
         }
+    }
+
+    /// The NIGHT rows a dApp's fee allowance counts, read where this wallet lacks what the draft of `transaction` needs
+    /// (spec 00105, Decisions 10 and 11; `withNightRows`, as the web wallet's `draftBalance` reads them): the block time
+    /// and the flag `registeredForDustGeneration` of the unspent NIGHT rows the library's draft at `now` (seconds since
+    /// 1970) counts (`readNightFields`, with `countsNightOf` as the probe). With `since` (the NIGHT rows a first read
+    /// left), first one read of the routes as a catch-up for NIGHT a frame missed (`readUnshielded`, which keeps its
+    /// failure as the half's `problem`), and nothing more when the rows are still `since`. Nil when the wallet reads no
+    /// unshielded rows. Called as `readUnshielded` is, from the wallet's owner, one call at a time.
+    ///
+    /// `hold` runs the read with the follower's frames held and applies them once it ends (the app model's; by default
+    /// the read alone). Once those frames are applied, the NIGHT rows are compared with those the read left (Decision 8),
+    /// in a second hold: NIGHT a frame held during the read brought differs (during the read before the draft, a catch-up
+    /// the routes brought nothing to, or one that changed other rows), and its fields are read in that hold on the rows
+    /// as they now are (the probe, then the fill), once; a catch-up whose rows then differ from `since` drafts again. A
+    /// frame that arrives during that hold waits for the next request; a frame's row has no block time and no flag, so it
+    /// is read before the draft, which would refuse it for the flag. That read is not a sync: the bound of the syncs is
+    /// unchanged. Every look at the rows is made in a hold: this method runs off the owner's actor, where the follower
+    /// applies its frames.
+    ///
+    /// `hold` returns whether the read covers what the socket brought during it (`Follow.releaseFrames`). When it does not
+    /// (a frame that waited was lost with the socket, or still waits for the follower's own read), a catch-up reads the
+    /// routes once more in the second hold, before that comparison.
+    ///
+    /// Without `catchUp`, `since` is compared with the rows as they are, with no read of the routes: for a draft refused
+    /// for a row without its flag, which a frame applied after the first read brings.
+    public func readNightRows(_ transaction: Data, now: UInt64, since: [UnshieldedRow]?, catchUp: Bool = true,
+                              hold: (_ read: () async -> Void) async -> Bool = { await $0(); return true }) async -> NightRowsRead? {
+        await readNightRows(transaction, now: now, since: since, catchUp: catchUp, parameters: nil, hold: hold)
+    }
+
+    /// `readNightRows`, the probe priced with `parameters` (the last sync's when nil).
+    public func readNightRows(_ transaction: Data, now: UInt64, since: [UnshieldedRow]?, catchUp: Bool = true, parameters given: JSONValue?,
+                              hold: (_ read: () async -> Void) async -> Bool = { await $0(); return true }) async -> NightRowsRead? {
+        guard let half = unshielded else { return nil }
+        var read = NightRowsRead(changed: false, refusal: nil, rows: since ?? [])
+        let covered = await hold { read = await self.readNightRowsHeld(half, transaction, now: now, since: since, catchUp: catchUp, parameters: given) }
+        if read.refusal != nil { return read }
+        let left = read
+        var looked: NightRowsRead?
+        _ = await hold {
+            if since != nil && catchUp && !covered { await self.readUnshielded() }
+            guard self.nightRows(half) != left.rows else { return }
+            let fields = await self.readCountedNightFields(half, transaction, now: now, since: nil, parameters: given)
+            let after = self.nightRows(half)
+            looked = NightRowsRead(changed: since.map { after != $0 } ?? (left.changed || fields.changed), refusal: fields.refusal, rows: after)
+        }
+        return looked ?? read
+    }
+
+    /// `readNightRows`'s read, with the follower's frames held.
+    private func readNightRowsHeld(_ half: UnshieldedWallet, _ transaction: Data, now: UInt64, since: [UnshieldedRow]?, catchUp: Bool,
+                                   parameters given: JSONValue?) async -> NightRowsRead {
+        if let since {
+            if catchUp { await readUnshielded() }
+            if nightRows(half) == since { return NightRowsRead(changed: false, refusal: nil, rows: since) }
+        }
+        return await readCountedNightFields(half, transaction, now: now, since: since, parameters: given)
+    }
+
+    /// The half's NIGHT rows, spent ones included.
+    private func nightRows(_ half: UnshieldedWallet) -> [UnshieldedRow] {
+        half.state.outputs.map(\.row).filter { $0.tokenType == nightTokenType }
+    }
+
+    /// The fields the draft of `transaction` needs, read where the rows lack them (`readNightFields`, with `countsNightOf`
+    /// as the probe); changed against `since` when given, else when the read filled a row.
+    private func readCountedNightFields(_ half: UnshieldedWallet, _ transaction: Data, now: UInt64, since: [UnshieldedRow]?,
+                                        parameters given: JSONValue?) async -> NightRowsRead {
+        let (keys, network, parameters) = (self.keys, self.network, given ?? self.parameters)
+        let read = await readNightFields(UnshieldedClient(base: server, transport: transport, meter: Meter()), half) { probed in
+            countsNightOf(keys: keys, network: network, parameters: parameters, transaction: transaction, outputs: half.state.outputs, probed: probed,
+                          now: now)
+        }
+        let after = nightRows(half)
+        return NightRowsRead(changed: since.map { after != $0 } ?? read.changed, refusal: read.refusal, rows: after)
     }
 
     /// The unshielded rows and their marks are saved now: after a frame of the topic changed rows, and after a transfer
@@ -1002,9 +1200,11 @@ public struct FeeChain: Sendable {
     public let height: Int
 }
 
-/// The chains whose last coin can pay a fee now, most valuable first: checked at the last sync, not spent by a transfer
-/// sent, both paths read at the last sync's height, and made before its block time. Ported from `feeChains` of the web
-/// wallet's `src/send/dust.ts` (the rest of that file is sending, phase 8 of the plan).
+/// The chains whose last coin can pay a fee now, as midnight-wallet's pool holds them: in ascending generation index,
+/// those worth 0 included. Each is checked at the last sync, not spent by a transfer sent or held by a dApp's transaction
+/// (both mark it, `sentIn`), both its paths read at the last sync's height, its coin made before that height's block
+/// time; all are valued at that one time. The Rust library's drafts take them all and choose which pay (spec 00105, F1).
+/// Ported from `feeChains` of the web wallet's `src/send/dust.ts` (the rest of that file is sending, phase 8 of the plan).
 public func feeChains(keys: WalletKeys, wallet: DustWallet) throws -> [FeeChain] {
     guard let m = wallet.state.manifest, let owner = keys.dustPublicKey().map({ [UInt8]($0) }) else { return [] }
     let ctime = try millisecondsOf(iso: m.blockTime)
@@ -1018,7 +1218,69 @@ public func feeChains(keys: WalletKeys, wallet: DustWallet) throws -> [FeeChain]
         let value = try chainValue(owner: owner, chain: chain, now: UInt64(ctime / 1000), parameters: parameters)
         out.append(FeeChain(chain: chain, value: value, ctime: UInt64(ctime / 1000), height: m.height))
     }
-    return out.sorted { compareDecimal($0.value, $1.value) > 0 }
+    return out.sorted { $0.chain.index < $1.chain.index }
+}
+
+/// Something a draft would use that is not synced (Decision 8 of spec 00105): its module, and what it is and why, in
+/// words.
+public struct Unsynced: Equatable, Sendable {
+    public let module: SyncModule
+    public let why: String
+
+    public init(module: SyncModule, why: String) {
+        self.module = module
+        self.why = why
+    }
+}
+
+/// The entry of a module the server does not serve (`404`): it cannot be synced.
+func notServedWhy(_ module: SyncModule) -> String {
+    module == .shielded ? "the server does not serve mod-shielded (404): the coins cannot be synced"
+        : "the server does not serve mod-dust (404): the Dust chains cannot be synced"
+}
+
+/// The entry of a Dust half no private read of which passed yet.
+let dustNotSyncedYet = "the wallet's Dust has not synced yet"
+
+/// What a draft uses that is still not synced after the syncs for its paths (`Wallet.syncFor`): each coin or chain and
+/// why, the syncs run, and the last one's failure.
+public struct NotSynced: Error, CustomStringConvertible, Sendable {
+    public let missing: [Unsynced]
+    public let syncs: Int
+    /// The last sync's failure, when it failed.
+    public let failed: String?
+
+    public init(missing: [Unsynced], syncs: Int, failed: String?) {
+        self.missing = missing
+        self.syncs = syncs
+        self.failed = failed
+    }
+
+    /// Each coin (by position) or chain (by generation index) and why, the syncs and the last one's failure.
+    public var message: String {
+        missing.map(\.why).joined(separator: "; ") + after(failed.map { "; the last failed: \($0)" } ?? "")
+    }
+
+    /// The same for a dApp's page, which is not told the positions of the wallet's coins or the indexes of its Dust
+    /// chains, nor a sync's failure (it may name them): how many of each are not synced, a module not served, the
+    /// syncs, and whether the last failed.
+    public var forPage: String {
+        // The entries that name no coin and no chain.
+        let plain = [notServedWhy(.shielded), notServedWhy(.dust), dustNotSyncedYet]
+        var parts = missing.map(\.why).filter { plain.contains($0) }
+        let named = missing.filter { !plain.contains($0.why) }
+        let coins = named.filter { $0.module == .shielded }.count
+        let chains = named.filter { $0.module == .dust }.count
+        if coins > 0 { parts.append("\(coins) coin\(coins == 1 ? "" : "s") not synced") }
+        if chains > 0 { parts.append("\(chains) Dust chain\(chains == 1 ? "" : "s") not synced") }
+        return parts.joined(separator: "; ") + after(failed == nil ? "" : ", the last of which failed")
+    }
+
+    public var description: String { message }
+
+    private func after(_ last: String) -> String {
+        syncs == 0 ? "" : " (after \(syncs) sync\(syncs == 1 ? "" : "s") for the paths\(last))"
+    }
 }
 
 /// A module's answer that the server does not serve it: `404` in the core's envelope (no module route answers the path,

@@ -7,6 +7,9 @@
 // holds a key. The wallet is the BIP-39 test phrase of zero entropy (public), through the stand-in; the second server is
 // the same stand-in reached as `localhost`, whose address the wallet stores apart. What the test reads is written to
 // `CHECKS/logout.txt`, the screenshots to `SHOTS`.
+//
+// `testLogoutForgetsTheProofs` (spec 00105, E2): a transfer from the transfer fixture (`SendUITests.swift`'s stand-ins),
+// Logout, and a wallet opened again in the same session: Details lists no proof.
 
 import XCTest
 
@@ -154,5 +157,33 @@ extension UmbraWalletAppUITests {
         let header = syncHeader(again, full: true)
         XCTAssertTrue(header.label.hasPrefix("Last full sync, "), header.label)
         record("logout.txt", "opened again\t\(header.label)\t\(try walletStores().joined(separator: " "))")
+    }
+
+    /// E2: after a transfer and a Logout, a wallet opened again in the same app session, with no relaunch, lists none of
+    /// the proofs. (The transfer's reset at Logout shows nowhere: Send resets it as it opens.)
+    func testLogoutForgetsTheProofs() throws {
+        let app = launchTransferFixture()
+        try configureSending(app, node: "/accept")
+        reviewTransfer(app, amount: "1500000")
+        materialFromTheReview(app)
+        let outcome = try sendNow(app, prefix: "logout-")
+        XCTAssertTrue(outcome.hasPrefix("Accepted: finalized in block 1,001."), outcome)
+        app.buttons["send-close"].tap()
+        openProver(app)
+        let proveTests = app.buttons["prover-prove-tests"]
+        centre(app, proveTests)
+        let request = el(app, "prover-request-0")
+        XCTAssertTrue(request.exists, "the transfer's proof listed")
+        record("logout.txt", "proofs before Logout\t\(request.label)")
+
+        logout(app)
+        app.buttons["create-wallet"].tap()
+        XCTAssertTrue(el(app, Self.fixtureToken).waitForExistence(timeout: 30), "a wallet opened again, in the same session")
+        openProver(app)
+        centre(app, proveTests)
+        XCTAssertTrue(proveTests.exists)
+        XCTAssertFalse(el(app, "prover-request-0").exists, "no proof listed after Logout")
+        try shot("logout-no-proofs")
+        record("logout.txt", "after Logout\tno proof listed")
     }
 }

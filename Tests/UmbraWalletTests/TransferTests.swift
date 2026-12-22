@@ -1,11 +1,15 @@
 // The Swift side of a transfer against the web wallet's own answers (`Fixtures/transfer-web-wallet.json`, written by
 // `scripts/transfer-web-wallet.mts` from the web wallet's functions over a synthetic chain of made-up keys):
 //
-// - the coin choice (`chooseCoins`) and the fee-coin choice (`feeChains`), case for case;
+// - the coin choice (`chooseCoins`) and the pool of Dust chains that can pay a fee (`feeChains`), case for case;
 // - for each transfer, what `transferInputs` gathers from the wallet's last sync (the coins chosen, their paths and
-//   root, the chain that pays, its coin, Night record, paths and roots, the parameters, the time) equal field by field
-//   to what the web wallet's `draftTransfer` took, and the review of the Rust library's `draftTransfer` equal to the web
-//   wallet's in every figure the ledger's randomness does not move, the fee within 0.1 %; a refusal in the same words;
+//   root, the chains that can pay, each one's coin, Night record, paths and roots, the parameters, the time) equal field
+//   by field to what the web wallet's `draftTransfer` took, and the review of the Rust library's `draftTransfer` equal to
+//   the web wallet's in every figure the ledger's randomness does not move, the fee within 0.1 %; a refusal in the same
+//   words;
+// - the fee cases: the shared table of the Dust coin choice (`Fixtures/fee-cases.json`, spec 00105, F1) made from the
+//   wallet's own chains, where the library takes the same chains as the web wallet, in the same order, each paying the
+//   same share (the last the rest of a fee within 0.1 %), in as many passes, or refuses for the same reason;
 // - the holder of the unproved transaction gives its bytes only inside a closure and drops them when cleared;
 // - the refusals of `coinPath`, `dustFee` and `transferInputs`.
 //
@@ -153,22 +157,95 @@ final class TransferTests: XCTestCase {
         }
     }
 
-    /// The chains that can pay, most valuable first, equal values in the order the sync holds them; the others left out
-    /// for the web wallet's reasons (waiting, paying a transfer already sent, paths of another height or missing, a coin
-    /// made after the block).
-    func testChoosesTheFeeCoinAsTheWebWallet() throws {
+    /// The chains that can pay, the pool the library chooses among: in ascending generation index, those worth 0
+    /// included; the others left out for the web wallet's reasons (waiting, paying a transfer already sent, paths of
+    /// another height or missing, a coin made after the block).
+    func testGathersTheFeePoolAsTheWebWallet() throws {
         let s = try Self.synthetic()
         let manifest = Self.fixture["sync"]!["dust"]!["manifest"]!
         for set in Self.fixture["fees"]!.array! {
             let (_, dust) = try Self.walletHalves()
             dust.state.manifest = Self.dustManifest(manifest)
             dust.state.chains = try set["chains"]!.array!.map(Self.chain)
-            let chosen = try feeChains(keys: s.keys, wallet: dust)
-            let expected = set["chosen"]!.array!
-            XCTAssertEqual(chosen.map(\.chain.index), expected.map { $0["index"]!.int! }, set["name"]!.string!)
-            XCTAssertEqual(chosen.map(\.value), expected.map { $0["value"]!.string! }, set["name"]!.string!)
-            XCTAssertEqual(chosen.map(\.ctime), expected.map { UInt64($0["ctime"]!.int!) }, set["name"]!.string!)
-            XCTAssertEqual(chosen.map(\.height), expected.map { $0["height"]!.int! }, set["name"]!.string!)
+            let pool = try feeChains(keys: s.keys, wallet: dust)
+            let expected = set["pool"]!.array!
+            XCTAssertEqual(pool.map(\.chain.index), expected.map { $0["index"]!.int! }, set["name"]!.string!)
+            XCTAssertEqual(pool.map(\.value), expected.map { $0["value"]!.string! }, set["name"]!.string!)
+            XCTAssertEqual(pool.map(\.ctime), expected.map { UInt64($0["ctime"]!.int!) }, set["name"]!.string!)
+            XCTAssertEqual(pool.map(\.height), expected.map { $0["height"]!.int! }, set["name"]!.string!)
+        }
+    }
+
+    /// The chains that pay a fee, as the library's draft and the web wallet's review name them: the same chains in the
+    /// same order, each but the last paying the same share (its whole value), the shares adding up to the fee.
+    private func sharesAgree(_ review: TransferReview, _ web: JSONValue, _ name: String) {
+        let ours = review.feeChains, theirs = web["feeChains"]!.array!
+        XCTAssertEqual(ours.map { Int($0.chain) }, theirs.map { $0["chain"]!.int! }, "\(name): the chains that pay")
+        XCTAssertEqual(ours.dropLast().map(\.pays), theirs.dropLast().map { $0["pays"]!.string! }, "\(name): the shares taken whole")
+        let sum = ours.reduce(Decimal(0)) { $0 + Decimal(string: $1.pays)! }
+        XCTAssertEqual(sum, Decimal(string: review.fee)!, "\(name): the shares add up to the fee")
+        XCTAssertEqual(Int(review.feeRounds), web["feeRounds"]!.int!, "\(name): the passes")
+    }
+
+    /// The shared table's cases of the Dust coin choice, made from the wallet's own chains: the library takes the
+    /// web wallet's chains, in its order, with its shares and passes, or refuses for its reason. Its own words: a pool
+    /// the passes run through ("exhausted"), a pool left with chains worth 0 ("declined"); with no chain at all, the
+    /// wallet's guard, in the web wallet's words. And the outcome is the table's: the coins it names, its passes.
+    func testChoosesTheFeeCoinAsTheWebWallet() throws {
+        let s = try Self.synthetic()
+        let table = try JSON.value(String(decoding: try Data(contentsOf: Self.fixtureURL("fee-cases.json")), as: UTF8.self))["cases"]!.array!
+        let cases = Self.fixture["feeCases"]!.array!
+        XCTAssertEqual(cases.count, 11)
+        XCTAssertEqual(table.count, 12, "the one case not made: the cost of each spend leaving two coins short")
+        let request = TransferRequest(tokenType: Data(try Self.hex(cases[0]["inputs"]!["request"]!["type"])), amount: "400000",
+                                      to: cases[0]["inputs"]!["request"]!["to"]!.string!)
+        for c in cases {
+            let name = c["name"]!.string!
+            let expected = table.first { $0["name"]?.string == name }!["expected"]!
+            let ids = Dictionary(uniqueKeysWithValues: c["ids"]!.members!.map { ($0.1.int!, $0.0) })
+            let (_, dust) = try Self.walletHalves()
+            dust.state.genesis = s.dust.state.genesis
+            dust.state.eraFirstHeight = s.dust.state.eraFirstHeight
+            dust.state.manifest = Self.dustManifest(c["manifest"]!)
+            dust.state.chains = try c["chains"]!.array!.map(Self.chain)
+            XCTAssertEqual(try feeChains(keys: s.keys, wallet: dust).map(\.chain.index), c["pool"]!.array!.map { $0["index"]!.int! }, name)
+            do {
+                let inputs = try transferInputs(keys: s.keys, shielded: s.shielded, dust: dust, network: s.network, parameters: s.parameters,
+                                                request: request, now: s.now)
+                // A refusal's inputs are the request alone: the web wallet keeps none past it.
+                if c["error"]?.string == nil { XCTAssertEqual(differences("inputs", inputs.json, c["inputs"]), [], name) }
+                let drafted = try draftTransfer(keys: s.keys, inputs: inputs)
+                defer { drafted.clear() }
+                guard let web = c["review"], c["error"]?.string == nil else {
+                    XCTFail("\(name): drafted, where the web wallet refused: \(c["error"]?.string ?? "")")
+                    continue
+                }
+                sharesAgree(drafted.review, web, name)
+                let fee = Double(drafted.review.fee)!, webFee = Double(web["fee"]!.string!)!
+                XCTAssertLessThanOrEqual(abs(fee - webFee) / webFee, 0.001, "\(name): the fee \(drafted.review.fee), the web wallet's \(web["fee"]!.string!)")
+                XCTAssertEqual(drafted.review.feeChains.map { ids[Int($0.chain)] }, expected["taken"]!.array!.map { $0["id"]!.string! }, "\(name): the table's coins")
+                XCTAssertEqual(Int(drafted.review.feeRounds), expected["passes"]!.int!, "\(name): the table's passes")
+                print("FEE-CASE \(name): chains \(drafted.review.feeChains.map { "\($0.chain) pays \($0.pays)" }.joined(separator: ", ")); "
+                      + "fee \(drafted.review.fee) (the web wallet's \(web["fee"]!.string!)), passes \(drafted.review.feeRounds)")
+            } catch {
+                let words = message(error)
+                guard let refused = c["error"]?.string else {
+                    XCTFail("\(name): refused, where the web wallet drafted: \(words)")
+                    continue
+                }
+                XCTAssertEqual(expected["ok"]?.bool, false, name)
+                switch c["reason"]?.string {
+                case "exhausted":
+                    XCTAssertTrue(words.hasPrefix("the Dust chains that can pay now do not cover the fee: "), "\(name): \(words)")
+                case "declined":
+                    XCTAssertTrue(words.hasPrefix("the Dust chains that can pay now do not cover the fee of at least ") && words.hasSuffix("are worth 0 at the declared time"),
+                                  "\(name): \(words)")
+                default:
+                    XCTAssertEqual(words, refused, name)
+                }
+                XCTAssertEqual(c["reason"]?.string ?? "exhausted", expected["reason"]!.string!, name)
+                print("FEE-CASE \(name): refused: \(words)")
+            }
         }
     }
 
@@ -201,9 +278,12 @@ final class TransferTests: XCTestCase {
                 XCTAssertEqual(differences("inputs", inputs.json, t["inputs"]), [], name)
                 let review = drafted.review.json
                 let web = t["review"]!
-                for key in ["tokenType", "amount", "to", "inputs", "change", "rootHeight", "root", "feeChain", "dustHeight", "dustTime", "goodUntil", "ttl"] {
+                XCTAssertEqual(review.keys, ["tokenType", "amount", "to", "inputs", "paymentCommitment", "change", "changeCommitment", "rootHeight",
+                                                          "root", "fee", "feeRounds", "feeChains", "dustHeight", "dustTime", "goodUntil", "ttl"], name)
+                for key in ["tokenType", "amount", "to", "inputs", "change", "rootHeight", "root", "dustHeight", "dustTime", "goodUntil", "ttl"] {
                     XCTAssertEqual(differences("review.\(key)", review[key], web[key]), [], name)
                 }
+                sharesAgree(drafted.review, web, name)
                 let fee = Double(drafted.review.fee)!, webFee = Double(web["fee"]!.string!)!
                 let gap = abs(fee - webFee) / webFee
                 largestGap = max(largestGap, gap)
@@ -211,7 +291,7 @@ final class TransferTests: XCTestCase {
                 XCTAssertEqual(drafted.review.changeCommitment == nil, drafted.review.change == nil, name)
                 XCTAssertTrue(drafted.held)
                 print("TRANSFER-CASE \(i) \(t["name"]!.string!): \(inputs.coins.count) coin(s), fee \(drafted.review.fee) (the web wallet's "
-                      + "\(web["fee"]!.string!), \(String(format: "%.4f", gap * 100)) %), rounds \(drafted.review.feeRounds) (\(web["feeRounds"]!.int!)), "
+                      + "\(web["fee"]!.string!), \(String(format: "%.4f", gap * 100)) %), passes \(drafted.review.feeRounds) (\(web["feeRounds"]!.int!)), "
                       + "\(drafted.size) bytes (\(t["transactionBytes"]!.int!))")
                 if let runs {
                     try drafted.withTransaction { try $0.write(to: runs.appendingPathComponent("swift-case-\(i).unproven.bin")) }
@@ -284,7 +364,7 @@ final class TransferTests: XCTestCase {
         // No chain can pay: waiting, or paying a transfer already sent.
         let chains = s.dust.state.chains
         s.dust.state.chains = chains.map { var c = $0; c.sentIn = "ab"; return c }
-        XCTAssertEqual(refusal(), "no Dust coin of this wallet can pay a fee now: each is waiting for a sync to read its paths, or pays a transfer already sent")
+        XCTAssertEqual(refusal(), "no Dust coin of this wallet can pay a fee now: it holds none, or each pays a transfer already sent")
         s.dust.state.chains = chains
 
         // A coin's path: its group unread, read while filling at another height, a slot that is not the coin's, a record

@@ -5,7 +5,10 @@
 // UI test reads it. It holds the example dApp's counter on the transfer fixture's chain
 // (Tests/UmbraWalletTests/Fixtures/dapp-counter.json): the deploy midnight-js hands a wallet, and one check and one
 // proof of `increment` with its key material, which the page gives the wallet's proving provider, and a verifier key over
-// the wallet's limit. Nothing here reaches another server.
+// the wallet's limit. With `--carried` (Tests/UmbraWalletTests/Fixtures/dapp-carried.json), two more deploys to balance
+// that carry Dust toward their fee (spec 00105, Decision 6): part of it, and all of it. With `--allowance`
+// (Tests/UmbraWalletTests/Fixtures/dapp-allowance.json), the deploy with a registration of the fixture wallet's NIGHT
+// whose allowance pays its fee (spec 00105, Decisions 10 and 11). Nothing here reaches another server.
 //
 //   GET /go           302 to /page.html (a dApp reached through a redirect)
 //   GET /page.html    the page; ?network=<id> sets the network it connects to (default the fixture's, local-test)
@@ -16,19 +19,24 @@
 // It listens on 127.0.0.1, and on ::1 for the frame's origin when the Mac has it. Each request is a line of the log.
 // Node 18 or later, no dependency.
 //
-//   node scripts/stand-in-dapp.mjs --port <free port above 10000> --fixture <dapp-counter.json> [--log requests.jsonl]
+//   node scripts/stand-in-dapp.mjs --port <free port above 10000> --fixture <dapp-counter.json> [--carried <dapp-carried.json>]
+//     [--allowance <dapp-allowance.json>] [--log requests.jsonl]
 
 import { appendFileSync, readFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { parseArgs } from "node:util";
 
-const { values } = parseArgs({ options: { port: { type: "string" }, fixture: { type: "string" }, log: { type: "string" } } });
+const { values } = parseArgs({
+  options: { port: { type: "string" }, fixture: { type: "string" }, carried: { type: "string" }, allowance: { type: "string" }, log: { type: "string" } },
+});
 const port = Number(values.port);
 if (!(port > 10000) || !values.fixture) {
-  console.error("usage: node stand-in-dapp.mjs --port <free port above 10000> --fixture <dapp-counter.json> [--log <file>]");
+  console.error("usage: node stand-in-dapp.mjs --port <free port above 10000> --fixture <dapp-counter.json> [--carried <dapp-carried.json>] [--log <file>]");
   process.exit(2);
 }
 const fixture = JSON.parse(readFileSync(values.fixture, "utf8"));
+const carried = values.carried ? JSON.parse(readFileSync(values.carried, "utf8")) : undefined;
+const allowance = values.allowance ? JSON.parse(readFileSync(values.allowance, "utf8")) : undefined;
 
 const RDNS = "io.github.midnight-experiments.umbra-ios-client";
 
@@ -48,12 +56,17 @@ p { margin: 0 0 4px; overflow-wrap: anywhere; }
 <p id="r-read">read: -</p><p id="r-signdata">signdata: -</p><p id="r-frame">frame: -</p>
 <div><button id="balance">Balance deploy</button> <button id="transfer">Transfer</button></div>
 <p id="r-balance">balance: -</p><p id="r-transfer">transfer: -</p>
+<div><button id="balance-part">Balance carried part</button> <button id="balance-whole">Balance carried whole</button></div>
+<p id="r-balance-part">balance-part: -</p><p id="r-balance-whole">balance-whole: -</p>
+<div><button id="balance-allowance">Balance allowance</button></div>
+<p id="r-balance-allowance">balance-allowance: -</p>
 <div><button id="submit-returned">Submit returned</button> <button id="submit-other">Submit other</button></div>
 <p id="r-submit-returned">submit-returned: -</p><p id="r-submit-other">submit-other: -</p>
 <div><button id="provider">Provider</button> <button id="check">Check</button> <button id="prove">Prove</button> <button id="wallet-check">Wallet check</button> <button id="prove-big">Prove big</button></div>
 <p id="r-provider">provider: -</p><p id="r-check">check: -</p><p id="r-prove">prove: -</p><p id="r-wallet-check">wallet-check: -</p><p id="r-prove-big">prove-big: -</p>
 <script type="module">
-const fixture = ${JSON.stringify({ network: fixture.network, recipient: fixture.recipient, deploy: fixture.deploy, circuit: fixture.circuit })};
+const fixture = ${JSON.stringify({ network: fixture.network, recipient: fixture.recipient, deploy: fixture.deploy, circuit: fixture.circuit,
+  carried: carried && { part: carried.part.transaction, whole: carried.whole.transaction }, allowance: allowance && allowance.own.transaction })};
 const network = new URLSearchParams(location.search).get("network") ?? fixture.network;
 const $ = (id) => document.getElementById(id);
 const show = (id, text) => { $("r-" + id).textContent = id + ": " + text; };
@@ -96,6 +109,20 @@ act("frame", () => new Promise((resolve) => {
   document.body.append(frame);
 }));
 act("balance", async () => { const r = await api.balanceUnsealedTransaction(fixture.deploy); balanced = r.tx; return "balanced " + r.tx.length + " hex digits"; });
+// The deploy carrying Dust toward its fee: part of it (the wallet pays the rest), or all of it (the wallet pays none).
+for (const which of ["part", "whole"]) {
+  act("balance-" + which, async () => {
+    if (!fixture.carried) return "no --carried fixture";
+    const r = await api.balanceUnsealedTransaction(fixture.carried[which]);
+    return "balanced " + r.tx.length + " hex digits";
+  });
+}
+// The deploy whose registration of this wallet's NIGHT lets that NIGHT pay its fee.
+act("balance-allowance", async () => {
+  if (!fixture.allowance) return "no --allowance fixture";
+  const r = await api.balanceUnsealedTransaction(fixture.allowance);
+  return "balanced " + r.tx.length + " hex digits";
+});
 act("transfer", async () => {
   const r = await api.makeTransfer([{ kind: "shielded", type: "00".repeat(32), value: 1n, recipient: fixture.recipient }]);
   return "transfer " + r.tx.length + " hex digits";

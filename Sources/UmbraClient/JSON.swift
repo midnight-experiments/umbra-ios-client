@@ -31,15 +31,33 @@ public struct JSONNumber: Equatable, Sendable {
         return Int(value)
     }
 
-    /// A double as JavaScript's `String(number)` writes it, for the values the documents hold: an integer below 10^21
-    /// with no fraction, anything else in its shortest form.
+    /// A double as JavaScript's `String(number)` writes it: a whole number below 10^21 with no fraction or exponent
+    /// (exact below 2^53; from there the shortest digits that read back the same, padded with zeros), anything else in
+    /// its shortest form.
     static func write(_ value: Double) -> String {
-        if value == value.rounded(), abs(value) < 1e21 { return String(Int64(value)) }
+        if value == value.rounded(), abs(value) < 9007199254740992 { return String(Int64(value)) }
+        if value == value.rounded(), abs(value) < 1e21 { return (value < 0 ? "-" : "") + wholeDigits(value.magnitude) }
         var text = "\(value)"
         if let e = text.firstIndex(of: "e"), text[text.index(after: e)] != "-", text[text.index(after: e)] != "+" {
             text.insert("+", at: text.index(after: e))
         }
         return text
+    }
+
+    /// A whole number from 2^53 to 10^21: Swift's shortest digits that read back the same (as `description` gives them,
+    /// in either of its forms), padded with zeros to the decimal point.
+    private static func wholeDigits(_ value: Double) -> String {
+        var text = "\(value)"
+        var exponent = 0
+        if let e = text.firstIndex(where: { $0 == "e" || $0 == "E" }) {
+            exponent = Int(text[text.index(after: e)...]) ?? 0
+            text = String(text[..<e])
+        }
+        let parts = text.split(separator: ".", omittingEmptySubsequences: false)
+        let digits = parts.joined()
+        // The digits after the point are zeros: the value is whole.
+        let point = parts[0].count + exponent
+        return digits.count >= point ? String(digits.prefix(point)) : digits + String(repeating: "0", count: point - digits.count)
     }
 }
 

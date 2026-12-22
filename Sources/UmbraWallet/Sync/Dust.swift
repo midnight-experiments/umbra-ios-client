@@ -19,6 +19,9 @@
 //    to `generation-paths` for the groups of the chains' generation records, each slot checked against the leaf the
 //    wallet hashes from its own record and key, each path against T's root.
 //
+// In the sync a spend runs for the Dust that pays its fee (`UpdateHow.allPaths`, Decision 8 of spec 00105), each of the
+// three is as many padded calls as what it reads takes.
+//
 // The three calls are sent at every private read, whatever the wallet found, so their number and time say nothing of
 // it. A module whose files a topic message brought to T skips 1 and 2, and reads as of T, for a private read, the group
 // roots and the spend file's bytes, which a message does not carry (its spend entries are held in memory only). No
@@ -81,6 +84,36 @@ public struct DustChain: Codable, Hashable, Sendable {
     /// The hash of a transaction this wallet sent whose fee `last` paid, until a sync walks past it.
     public var sentIn: String?
 }
+
+/// A change-log entry of one of the wallet's Night records: the record takes the Night's spent time, and the chain's
+/// generation path is dropped. The path was read for the record before; its leaf is another now, so the path no longer
+/// leads to the generation tree's root, and the chain counts as not synced until a sync reads its path again (Decision
+/// 8 of spec 00105). Both the sync's scan and the topic's messages apply the change log through this.
+func changeRecord(_ chain: inout DustChain, spentTime: UInt64?) throws {
+    changeRecord(&chain, to: Data(try withSpentTime([UInt8](chain.record), spentTime: spentTime)))
+}
+
+/// `changeRecord` with the changed record already made (`withSpentTime`).
+func changeRecord(_ chain: inout DustChain, to record: Data) {
+    chain.record = record
+    chain.generationPath = nil
+    chain.generationPathHeight = nil
+}
+
+/// Why a chain the wallet would pay a fee with is not synced at the height of its last Dust sync, or nil when it is:
+/// its last coin checked (no later coin waiting for its path), the last coin's commitment path and the Night record's
+/// generation path both read at that height. A spend syncs such a chain before its draft (Decision 8 of spec 00105).
+public func chainNotSynced(_ chain: DustChain, height: Int) -> String? {
+    if chain.status == .waiting { return "a later coin of the chain waits for its path" }
+    if chain.status == .notCheckable { return "a later coin of the chain lies past the tree the sync read" }
+    if chain.commitmentPath == nil || chain.commitmentPathHeight != height { return "its last coin has no path at the sync's height" }
+    if chain.generationPath == nil || chain.generationPathHeight != height { return "its Night record has no generation path at the sync's height" }
+    return nil
+}
+
+/// The calls a group table (`paths`, `generation-paths`) takes at a sync: one, or in a spend's sync as many as its groups
+/// take.
+private func callsOf(_ how: UpdateHow) -> Int { how.allPaths ? Int.max : 1 }
 
 /// A map index that matched the wallet's key and is not settled yet.
 public struct DustCandidate: Codable, Hashable, Sendable {
@@ -230,10 +263,12 @@ public struct DustSummary: Equatable, Sendable, Codable {
 }
 
 extension DustSummary {
-    /// The same summary with the candidates found over a whole sync or update, its passes added.
-    func over(candidates: Int) -> DustSummary {
+    /// The same summary with the candidates found over a whole sync or update, its passes added, and the chains an
+    /// `earlier` private read of the run added and moved (spec 00105, B3).
+    func over(candidates: Int, earlier: DustSummary? = nil) -> DustSummary {
         DustSummary(height: height, blockTime: blockTime, eraFirstHeight: eraFirstHeight, firstCoins: firstCoins, spends: spends, leaves: leaves,
-                    newCandidates: candidates, newChains: newChains, moved: moved, pending: pending, first: first)
+                    newCandidates: candidates, newChains: newChains + (earlier?.newChains ?? 0), moved: moved + (earlier?.moved ?? 0),
+                    pending: pending, first: earlier?.first ?? first)
     }
 }
 
@@ -344,12 +379,14 @@ public final class DustWallet {
         let hashes: [RunningHash]
         let memo: UpperMemo?
         let written: [String: String]
+        /// Kept with the rest: a pass that fails goes back to the height a chain waits from (spec 00105, B6).
+        let toCheckSince: Int?
     }
 
     func snapshot() -> Snapshot {
         Snapshot(state: state, map: map, roots: roots, generationRoots: generationRoots, spendsFile: spendsFile, spendsFileStart: spendsFileStart,
                  spendsFileEntries: spendsFileEntries, spendsFileVersion: spendsFileVersion, spends: spends, masks: masks,
-                 hashes: [mapHash, rootsHash, spendsHash], memo: memoHeld, written: written)
+                 hashes: [mapHash, rootsHash, spendsHash], memo: memoHeld, written: written, toCheckSince: toCheckSince)
     }
 
     func restore(_ s: Snapshot) {
@@ -366,6 +403,7 @@ public final class DustWallet {
         (mapHash, rootsHash, spendsHash) = (s.hashes[0], s.hashes[1], s.hashes[2])
         memoHeld = s.memo
         written = s.written
+        toCheckSince = s.toCheckSince
     }
 
     /// Reads what an earlier session stored, and decodes the spend file's chunks into memory. A store of an earlier
@@ -421,6 +459,12 @@ public final class DustWallet {
         guard !state.genesis.isEmpty else { return }
         try writeFiles(generationRoots: false)
         try writeState()
+    }
+
+    /// A file read whole again in place of the copy: the next save writes it, though its length may be the copy's (spec
+    /// 00105, B7).
+    func replaced(_ name: String) {
+        written[name] = nil
     }
 
     private func writeFiles(generationRoots withGenerationRoots: Bool) throws {
@@ -690,6 +734,30 @@ func chainEnd(_ root: Reached, leaves: Int) -> (at: Reached, status: DustChainSt
     return (at, status)
 }
 
+/// A chain's step to where its check ends (`at`, `status`, from `chainEnd`), given the path of `at`'s commitment at
+/// `height`, nil when it failed its check. The chain moves on only when that path leads to the root; else it stays where
+/// it was and waits for the next sync (spec 00105, B2). Whether it moved.
+func stepChain(_ chain: inout DustChain, to at: Reached, status: DustChainStatus, path: [Data]?, height: Int) -> Bool {
+    if at.depth > 0 && path == nil {
+        chain.status = .waiting
+        return false
+    }
+    if at.depth > 0 {
+        chain.sentIn = nil
+        // The path held is the coin's before: a fee waits for this coin's own.
+        chain.commitmentPath = nil
+        chain.commitmentPathHeight = nil
+    }
+    chain.last = at.coin
+    chain.steps += at.depth
+    chain.status = status
+    if let path {
+        chain.commitmentPathHeight = height
+        chain.commitmentPath = path
+    }
+    return at.depth > 0
+}
+
 // MARK: - The sync
 
 /// The Dust half's part of an update at the target height T (`UpdateHow`), again from nothing after a new chain or
@@ -787,6 +855,7 @@ private func dustPrivate(_ ctx: SyncContext, _ wallet: DustWallet, _ how: Update
             async let spendsRead = readSpends(client, wallet, height: target, identity: identity)
             let (roots, spends) = try await (rootsRead, spendsRead)
             apply(roots, to: &wallet.roots, &wallet.rootsHash)
+            if roots.kind == .replace { wallet.replaced("roots") }
             if let spends { try wallet.apply(spends) }
             wallet.state.readAt = target
             let spendsCheck = spends.map { (checked: $0.checked, word: $0.word) } ?? (checked: false, word: "spends: nothing new")
@@ -830,10 +899,12 @@ private func dustPrivate(_ ctx: SyncContext, _ wallet: DustWallet, _ how: Update
         note("\(plural(parts.count, "block")) at height \(manifest.height)")
     }
 
-    // The candidates' first-coin records, in the call to `first-coins` at T.
+    // The candidates' first-coin records, in the call to `first-coins` at T (in a spend's sync, as many calls as they
+    // take: a candidate is a chain that may pay).
     let candidateRecords = try await meter.phase("dust · read first coins") { note in
         let read = try await readRecords(client, manifest, masks: wallet.masks, name: "first-coins", keys: wallet.state.candidates.map(\.index),
-                                         recordBytes: firstCoinRecordBytes, options: ReadOptions(padding: options.padding, maxCalls: options.maxCalls))
+                                         recordBytes: firstCoinRecordBytes,
+                                         options: ReadOptions(padding: options.padding, maxCalls: how.allPaths ? Int.max : options.maxCalls))
         // Records read by PIR at this height are current: the change log counts from this manifest on.
         if wallet.state.changesHeld == nil { wallet.state.changesHeld = manifest.names["first-coins-changes"]!.entries! }
         note("\(describeCalls(calls: read.calls, requests: read.requests)), \(read.rows) of its rows the wallet's")
@@ -881,7 +952,8 @@ private func dustPrivate(_ ctx: SyncContext, _ wallet: DustWallet, _ how: Update
     var newChains = 0
     try await meter.phase("dust · check chains") { note in
         let pathsEntry = manifest.names["paths"]!
-        let room = try manifest.profile.requestsPerTable(tables: pathsEntry.tables!)
+        // In a spend's sync (`allPaths`), every coin reached, in as many calls as their groups take.
+        let room = how.allPaths ? Int.max : try manifest.profile.requestsPerTable(tables: pathsEntry.tables!)
         // Chains that waited at the last sync are taken first.
         let waiting = walked.filter { $0.chain.map { wallet.state.chains[$0].status == .waiting } ?? false }
         let others = walked.filter { !($0.chain.map { wallet.state.chains[$0].status == .waiting } ?? false) }
@@ -889,9 +961,9 @@ private func dustPrivate(_ ctx: SyncContext, _ wallet: DustWallet, _ how: Update
             let p = try manifest.pathOf("paths", position: position)
             return GroupPlace(group: p.group, table: p.place.table, row: p.place.row)
         }
-        // One call a sync, whatever the chains did: what does not fit waits for the next sync.
+        // One call a sync, whatever the chains did: what does not fit waits for the next sync (but in a spend's sync).
         let read = try await readRecords(client, manifest, masks: wallet.masks, name: "paths", keys: groups, recordBytes: groupSize * nodeBytes,
-                                         options: ReadOptions(padding: options.padding, maxCalls: 1))
+                                         options: ReadOptions(padding: options.padding, maxCalls: callsOf(how)))
         for coin in inCall {
             if let record = read.records[coin.coin.mtIndex / groupSize] { coin.record = record }
         }
@@ -920,20 +992,7 @@ private func dustPrivate(_ ctx: SyncContext, _ wallet: DustWallet, _ how: Update
                 ctx.log("dust commitment path of position \(at.coin.mtIndex): \(errorMessage(error))")
             }
             if let c = w.chain {
-                if at.depth > 0 {
-                    moved += 1
-                    wallet.state.chains[c].sentIn = nil
-                    // The path held is the coin's before: a fee waits for this coin's own.
-                    wallet.state.chains[c].commitmentPath = nil
-                    wallet.state.chains[c].commitmentPathHeight = nil
-                }
-                wallet.state.chains[c].last = at.coin
-                wallet.state.chains[c].steps += at.depth
-                wallet.state.chains[c].status = status
-                if let pathHeight {
-                    wallet.state.chains[c].commitmentPathHeight = pathHeight
-                    wallet.state.chains[c].commitmentPath = siblings
-                }
+                if stepChain(&wallet.state.chains[c], to: at, status: status, path: siblings, height: manifest.height) { moved += 1 }
             } else if let pathHeight, let c = w.candidate {
                 // A candidate is the wallet's once its first coin's commitment is the tree's, on a path to the manifest's root.
                 wallet.state.chains.append(DustChain(index: wallet.state.candidates[c].index, record: Data(w.record), first: root.coin, last: at.coin,
@@ -951,11 +1010,12 @@ private func dustPrivate(_ ctx: SyncContext, _ wallet: DustWallet, _ how: Update
              + "\(newChains) new chain\(newChains == 1 ? "" : "s"), \(moved) moved" + (failedPaths > 0 ? "; \(plural(failedPaths, "path")) failed their check" : ""))
     }
 
-    // One padded call to `generation-paths`: the groups of the chains' generation records.
+    // One padded call to `generation-paths`: the groups of the chains' generation records (in a spend's sync, as many
+    // calls as they take).
     try await meter.phase("dust · generation paths") { note in
         let entry = manifest.names["generation-paths"]!
         let size = manifest.names["first-coins"]!.entries!
-        let room = try manifest.profile.requestsPerTable(tables: entry.tables!)
+        let room = how.allPaths ? Int.max : try manifest.profile.requestsPerTable(tables: entry.tables!)
         var taken: [Int: Set<Int>] = [:]
         var groups: [Int] = []
         for chain in wallet.state.chains {
@@ -968,7 +1028,7 @@ private func dustPrivate(_ ctx: SyncContext, _ wallet: DustWallet, _ how: Update
             if !groups.contains(place.group) { groups.append(place.group) }
         }
         let read = try await readRecords(client, manifest, masks: wallet.masks, name: "generation-paths", keys: groups, recordBytes: groupSize * nodeBytes,
-                                         options: ReadOptions(padding: options.padding, maxCalls: 1))
+                                         options: ReadOptions(padding: options.padding, maxCalls: callsOf(how)))
         let roots = GroupRoots(size: size, closedRoots: wallet.generationRoots, openRoot: try Bytes.fromHex(entry.openRoot!, length: 32))
         let expectedRoot = try Bytes.fromHex(entry.root!, length: 32)
         var checked = 0
@@ -1065,6 +1125,7 @@ func dustFiles(_ ctx: SyncContext, _ wallet: DustWallet, target: Int) async thro
         apply(map, to: &wallet.map, &wallet.mapHash)
         if let spends { try wallet.apply(spends) }
         apply(roots, to: &wallet.roots, &wallet.rootsHash)
+        for (name, read) in [("map", map), ("roots", roots)] where read.kind == .replace { wallet.replaced(name) }
         // A map read whole again is scanned again from its start.
         if map.kind == .replace { wallet.state.scanned = wallet.state.start.firstCoins }
         let spendsCheck = spends.map { (checked: $0.checked, word: $0.word) } ?? (checked: false, word: "spends: nothing new")
@@ -1081,7 +1142,7 @@ func applyChanges(_ ctx: SyncContext, _ wallet: DustWallet, _ changes: [UInt8]) 
     let mine = try firstCoinChangesOf(changes, indexes: Set(wallet.state.chains.map(\.index)))
     for change in mine {
         let i = wallet.state.chains.firstIndex { $0.index == change.index }!
-        wallet.state.chains[i].record = Data(try withSpentTime([UInt8](wallet.state.chains[i].record), spentTime: change.spentTime))
+        try changeRecord(&wallet.state.chains[i], spentTime: change.spentTime)
     }
     wallet.state.changesHeld = held + changes.count / firstCoinChangeBytes
     ctx.log("dust change log: \(changes.count / firstCoinChangeBytes) entries applied, \(plural(mine.count, "change")) to the wallet's Night records")

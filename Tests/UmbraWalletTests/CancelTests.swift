@@ -147,6 +147,41 @@ final class CancelTests: XCTestCase {
         XCTAssertEqual(wallet.shielded.state.filesHeight, 2)
     }
 
+    /// A sync cancelled while its read of the ledger parameters is held, a transfer recorded whose limit has passed: the
+    /// sync is not dated, and the transfer's record and its coin's mark are as they were, in memory and in the store; what
+    /// the passes before the parameter read saved stays (spec 00105, B5).
+    func testASyncCancelledDuringItsParameterReadNeitherDatesNorSettles() async throws {
+        let module = try StandInShielded(height: 5)
+        let holding = HoldingTransport(ShieldedWithTables(module)) { $0.url.path == "/chain/parameters" }
+        let storage = MemoryStorage()
+        let wallet = try self.wallet(module, at: 2, transport: holding, storage: storage)
+        let zeros = String(repeating: "00", count: 32)
+        wallet.shielded.state.coins = [WalletCoin(position: 0, commitment: zeros, nonce: zeros, type: zeros, value: "1",
+                                                  nullifier: String(repeating: "ee", count: 32), foundAt: 2, spentEntries: [], spend: nil,
+                                                  cleanReads: [], pathHeight: nil, sentIn: nil)]
+        try wallet.record(SentTransfer(hash: "aa", at: "2025-01-01T00:00:00.000Z", type: zeros, amount: "1", to: "someone", fee: "0", feeChains: nil,
+                                       goodUntil: "2025-01-01T00:10:00.000Z", status: .submitted, positions: [0], change: nil))
+        try wallet.markSent("aa", positions: [0], chains: [])
+
+        let sync = Task { try await wallet.sync() }
+        try await waitUntil { holding.waiting == 1 }
+        sync.cancel()
+        let result = await sync.result
+        if case let .success(report) = result { XCTFail("a report, not a cancellation: \(report.error ?? "passed")") }
+        if case let .failure(error) = result { XCTAssertTrue(error is CancellationError, "\(error)") }
+        XCTAssertEqual(holding.cancelled, 1)
+        XCTAssertNil(wallet.syncedAt, "not dated")
+        XCTAssertEqual(wallet.transfers.map(\.hash), ["aa"], "the record kept")
+        XCTAssertNil(wallet.transfers.first?.settled, "not settled")
+        XCTAssertEqual(wallet.shielded.state.coins.first?.sentIn, "aa", "the mark kept")
+        let reopened = try Wallet.withKeys(server: "http://stand-in", keys: wallet.keys, storage: storage, transport: module.transport)
+        XCTAssertEqual(reopened.transfers.map(\.hash), ["aa"])
+        XCTAssertNil(reopened.transfers.first?.settled)
+        XCTAssertEqual(reopened.shielded.state.coins.first?.sentIn, "aa")
+        XCTAssertEqual(reopened.shielded.state.filesHeight, 5, "the passes' save stays")
+        XCTAssertEqual(reopened.shielded.state.manifest?.height, 5)
+    }
+
     /// A sync whose every read is answered `409 height-ahead` waits before it asks again (30 s here, from the first
     /// wait's length); cancelled during that wait, it ends at once with `CancellationError`, the store as it was.
     func testASyncCancelledInA409WaitEndsAtOnce() async throws {

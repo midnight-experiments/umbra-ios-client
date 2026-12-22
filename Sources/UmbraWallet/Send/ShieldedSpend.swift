@@ -25,11 +25,24 @@ public protocol ValuedCoin {
 extension WalletCoin: ValuedCoin {}
 extension CoinView: ValuedCoin {}
 
-/// The coins of `type` (hex) a transfer may spend: unspent, not in a transfer already sent, with a path to the last
-/// sync's root. The web wallet's `spendable`.
+/// The coins of `type` (hex) a transfer may spend once synced: unspent, not in a transfer already sent. A coin whose
+/// path waits for a sync is among them: the wallet syncs the coins it chooses before the draft (`coinNotSynced`,
+/// Decision 8 of spec 00105), so the wait is no reason to leave one out. The web wallet's `spendable`.
 public func spendable(_ wallet: ShieldedWallet, type: String) -> [WalletCoin] {
-    let height = wallet.state.manifest?.height
-    return wallet.state.coins.filter { $0.type == type && !$0.isSpent && $0.sentIn == nil && $0.pathHeight != nil && $0.pathHeight == height }
+    wallet.state.coins.filter { $0.type == type && !$0.isSpent && $0.sentIn == nil }
+}
+
+/// Why a coin is not synced, or nil when it is: synced, its path leads to the root of the last sync (its `pathHeight`
+/// is that sync's height) and its group's record is held as `coinPath` takes it (a full group, or the open group read
+/// at that height; a record whose answer failed its check is dropped). A draft spends only synced coins. The web
+/// wallet's `coinNotSynced`.
+public func coinNotSynced(_ wallet: ShieldedWallet, _ coin: WalletCoin) -> String? {
+    guard let height = wallet.state.manifest?.height else { return "the wallet has not synced yet" }
+    guard let pathHeight = coin.pathHeight else { return "its group was not read yet" }
+    if pathHeight != height { return "its path leads to the root of height \(pathHeight), not to the last sync's (\(height))" }
+    guard let held = wallet.groups[coin.position / groupSize] else { return "its group's record was dropped: an answer failed its check" }
+    if !held.full && held.height != height { return "its group was read while filling, at height \(held.height)" }
+    return nil
 }
 
 /// The coins that pay `amount` (base units, decimal): the smallest one that holds it, or, when none does, the largest

@@ -49,9 +49,12 @@ public struct UnshieldedRow: Hashable, Sendable, Codable {
     /// The block that spent it and the transaction's index in it; both nil while unspent.
     public var spentHeight: Int?
     public var spentTxIndex: Int?
+    /// Whether the output generates Dust (its nonce is in the ledger's generation index), as `core-dust-generations`
+    /// tells; nil where the server gives null (it does not run that module) or nothing (spec 00105, Decision 11).
+    public var registeredForDustGeneration: Bool?
 
     public init(intentHash: String, outputNo: Int, tokenType: String, value: String, height: Int, txIndex: Int, blockTime: String?,
-                spentHeight: Int?, spentTxIndex: Int?) {
+                spentHeight: Int?, spentTxIndex: Int?, registeredForDustGeneration: Bool? = nil) {
         self.intentHash = intentHash
         self.outputNo = outputNo
         self.tokenType = tokenType
@@ -61,6 +64,7 @@ public struct UnshieldedRow: Hashable, Sendable, Codable {
         self.blockTime = blockTime
         self.spentHeight = spentHeight
         self.spentTxIndex = spentTxIndex
+        self.registeredForDustGeneration = registeredForDustGeneration
     }
 
     /// An output's name in the wallet: its intent hash and output number.
@@ -77,6 +81,19 @@ public struct UnshieldedChange: Hashable, Sendable {
     public let txIndex: Int
     /// Given only by a server whose messages carry whole rows.
     public let blockTime: String?
+    /// As a row's.
+    public let registeredForDustGeneration: Bool?
+
+    public init(intentHash: String, outputNo: Int, tokenType: String, value: String, txIndex: Int, blockTime: String?,
+                registeredForDustGeneration: Bool? = nil) {
+        self.intentHash = intentHash
+        self.outputNo = outputNo
+        self.tokenType = tokenType
+        self.value = value
+        self.txIndex = txIndex
+        self.blockTime = blockTime
+        self.registeredForDustGeneration = registeredForDustGeneration
+    }
 
     public var key: String { "\(intentHash)/\(outputNo)" }
 }
@@ -180,8 +197,13 @@ func isUnshieldedAddressText(_ text: String) -> Bool {
     return !data.isEmpty && data.allSatisfy { bech32.contains($0) }
 }
 
-/// A row of a route's answer; nil for one that is not of the routes' shape. A field the wallet does not keep
-/// (`registeredForDustGeneration`) is left.
+/// `registeredForDustGeneration` as a row keeps it: a boolean, or nil for null or no field; nil (the row refused) for
+/// another value.
+private func generatesFlag(_ value: JSONValue?) -> Bool?? {
+    nullable(value, { $0?.bool })
+}
+
+/// A row of a route's answer; nil for one that is not of the routes' shape.
 public func readUnshieldedRow(_ value: JSONValue) -> UnshieldedRow? {
     guard value.members != nil,
           let intentHash = unshieldedHex32(value["intentHash"]),
@@ -192,12 +214,13 @@ public func readUnshieldedRow(_ value: JSONValue) -> UnshieldedRow? {
           let txIndex = unshieldedInteger(value["txIndex"]),
           let blockTime = nullable(value["blockTime"], { $0?.string }),
           let spentHeight = nullable(value["spentHeight"], unshieldedInteger),
-          let spentTxIndex = nullable(value["spentTxIndex"], unshieldedInteger) else { return nil }
+          let spentTxIndex = nullable(value["spentTxIndex"], unshieldedInteger),
+          let generates = generatesFlag(value["registeredForDustGeneration"]) else { return nil }
     // Spent at a height and at an index, or at neither; never before it was created.
     if (spentHeight == nil) != (spentTxIndex == nil) { return nil }
     if let spentHeight, spentHeight < height { return nil }
     return UnshieldedRow(intentHash: intentHash, outputNo: outputNo, tokenType: tokenType, value: amount, height: height, txIndex: txIndex,
-                         blockTime: blockTime, spentHeight: spentHeight, spentTxIndex: spentTxIndex)
+                         blockTime: blockTime, spentHeight: spentHeight, spentTxIndex: spentTxIndex, registeredForDustGeneration: generates)
 }
 
 private func readUnshieldedChange(_ value: JSONValue) -> UnshieldedChange? {
@@ -207,8 +230,10 @@ private func readUnshieldedChange(_ value: JSONValue) -> UnshieldedChange? {
           let tokenType = unshieldedHex32(value["tokenType"]),
           let amount = unshieldedAmount(value["value"]),
           let txIndex = unshieldedInteger(value["txIndex"]),
-          let blockTime = nullable(value["blockTime"], { $0?.string }) else { return nil }
-    return UnshieldedChange(intentHash: intentHash, outputNo: outputNo, tokenType: tokenType, value: amount, txIndex: txIndex, blockTime: blockTime)
+          let blockTime = nullable(value["blockTime"], { $0?.string }),
+          let generates = generatesFlag(value["registeredForDustGeneration"]) else { return nil }
+    return UnshieldedChange(intentHash: intentHash, outputNo: outputNo, tokenType: tokenType, value: amount, txIndex: txIndex, blockTime: blockTime,
+                            registeredForDustGeneration: generates)
 }
 
 /// A message's value of `unshielded.changes`; nil for one that is not of the topic's shape.

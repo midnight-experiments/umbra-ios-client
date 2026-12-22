@@ -215,6 +215,43 @@ final class ProverTests: XCTestCase {
         XCTAssertEqual(calls.all.count, 1, "only the first was proved")
     }
 
+    /// A Logout forgets every request (spec 00105, E2): the ended one and its proved bytes, the waiting one never proved,
+    /// the one proving dropped when its proof ends, its result discarded, and its late end adds nothing.
+    func testForgetDropsEveryRequestAndALateEndAddsNothing() async throws {
+        let gate = DispatchSemaphore(value: 0), calls = SystemLog(), states = StateLog()
+        let prover = Prover(prove: stand(gate, calls: calls), hash: { _ in "h" }, system: system(), onChange: { states.add($0) })
+        gate.signal()
+        let done = try awaited(await prover.ended(prover.submit(HeldTransaction(), label: "ended").id))
+        XCTAssertEqual(done.state, .done)
+        let proving = prover.submit(HeldTransaction(), label: "proving")
+        await fulfillment(of: [states.expect(proving.id, .proving, self)], timeout: 5)
+        let second = HeldTransaction()
+        let waiting = prover.submit(second, label: "waiting")
+        // Waiting for the proof under way since before the Logout, as a Send sheet does.
+        let late = Task { await prover.ended(proving.id) }
+        try await Task.sleep(nanoseconds: 100_000_000)
+        prover.forget()
+        XCTAssertNil(prover.request(done.id))
+        XCTAssertNil(prover.request(proving.id))
+        XCTAssertNil(prover.request(waiting.id))
+        XCTAssertFalse(second.held, "the waiting one cleared at once")
+        let cancelled = await within(5) { await prover.ended(waiting.id) }
+        XCTAssertNil(try cancelled.get(), "forgotten")
+        // The proof under way ends: discarded, told to whoever waited as cancelled, and not held again.
+        gate.signal()
+        let lateEnd = try awaited(try await within(5) { await late.value }.get())
+        XCTAssertEqual(lateEnd.state, .cancelled)
+        XCTAssertNil(lateEnd.proved)
+        XCTAssertNil(lateEnd.hash)
+        XCTAssertNil(prover.request(proving.id))
+        XCTAssertEqual(calls.all.count, 2, "the waiting one was never proved")
+        // The prover goes on: a new request is proved.
+        gate.signal()
+        let nextID = prover.submit(HeldTransaction(), label: "next").id
+        let next = try awaited(try await within(5) { await prover.ended(nextID) }.get())
+        XCTAssertEqual(next.state, .done)
+    }
+
     func testOneRequestAtATimeInTheOrderMade() async throws {
         final class Count: @unchecked Sendable {
             let lock = NSLock()

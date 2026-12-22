@@ -5,8 +5,9 @@
 //
 // 1. **Coins and paths**: the coins of the token that can be spent now (`spendable`), the ones that pay the amount
 //    (`chooseCoins`), each one's commitment checked and its path to the last sync's root (`coinPath`).
-// 2. **Fee in Dust**: the most valuable chain that can pay now (`feeChains`), its coin and its two paths (`dustFee`),
-//    its declared time checked against the grace period with a minute in hand; the ledger parameters the last sync read.
+// 2. **Fee in Dust**: every chain that can pay now (`feeChains`), those worth 0 included, each with its coin and its two
+//    paths (`dustFee`), their one declared time checked against the grace period with a minute in hand; the ledger
+//    parameters the last sync read. The library chooses which chains pay, as midnight-wallet does (spec 00105, F1).
 // 3. **The transaction**: `draftTransfer` of the Rust library; each spend's nullifier is then checked against the coin's.
 //
 // **The unproved transaction is a secret**: the inputs of its proofs hold the coin secret key and the Dust secret key,
@@ -22,8 +23,8 @@ import UmbraClient
 /// How long the transfer's intent stays valid, as the web wallet's `INTENT_TTL_MS` (the Rust library adds it to `now`).
 public let intentTtlSeconds: UInt64 = 30 * 60
 
-/// What a transfer takes, all of it public: the request, the coins chosen and their paths, the chain that pays and its
-/// paths, the ledger parameters and the time. What the Rust library's `draftTransfer` is given.
+/// What a transfer takes, all of it public: the request, the coins chosen and their paths, the chains that can pay and
+/// their paths, the ledger parameters and the time. What the Rust library's `draftTransfer` is given.
 public struct TransferInputs {
     public let network: String
     public let request: TransferRequest
@@ -32,10 +33,11 @@ public struct TransferInputs {
     public let paths: [MerklePath]
     /// The coins with their paths, the root and its height, as `draftTransfer` takes them.
     public let shielded: ShieldedSpend
-    /// The chain that pays, with its value at the declared time, and its coin with both paths and roots.
-    public let feeChain: FeeChain
-    public let dust: DustFee
-    /// Until when the chain takes the Dust spend: its declared time plus the grace period, seconds since 1970.
+    /// The chains that can pay, in ascending generation index, each with its value at the declared time; and, in the
+    /// same order, each one's coin with both paths and roots. The draft's review names those that pay (`feeChains`).
+    public let feeChains: [FeeChain]
+    public let dust: [DustFee]
+    /// Until when the chain takes the Dust spends: their declared time plus the grace period, seconds since 1970.
     public let goodUntil: UInt64
     /// The ledger parameters in force, the ledger's tagged serialization (the core's parameters route).
     public let ledgerParameters: [UInt8]
@@ -76,26 +78,28 @@ public func transferInputs(keys: WalletKeys, shielded: ShieldedWallet, dust: Dus
         },
         root: Data(paths.last?.root ?? []), height: UInt64(manifest.height))
 
-    // The fee, from the most valuable Dust coin that can pay now.
-    guard let from = try feeChains(keys: keys, wallet: dust).first else {
-        throw WalletError("no Dust coin of this wallet can pay a fee now: each is waiting for a sync to read its paths, or pays a transfer already sent")
+    // The fee: every Dust chain that can pay now; the library chooses among them.
+    let pool = try feeChains(keys: keys, wallet: dust)
+    guard let first = pool.first else {
+        throw WalletError("no Dust coin of this wallet can pay a fee now: it holds none, or each pays a transfer already sent")
     }
     guard let grace = dustManifest.parameters?.dustGracePeriodSeconds else { throw WalletError("the mod-dust manifest has no Dust parameters") }
-    let goodUntil = from.ctime + grace
+    // Every chain's paths are of one height: its block time is the spends' declared time.
+    let goodUntil = first.ctime + grace
     // A minute in hand for the proofs and the block.
     if now + 60 > goodUntil {
-        throw WalletError("the Dust paths are of \(isoString(milliseconds: Int64(from.ctime) * 1000)), too old for the chain to take a spend dated then: sync again")
+        throw WalletError("the Dust paths are of \(isoString(milliseconds: Int64(first.ctime) * 1000)), too old for the chain to take a spend dated then: sync again")
     }
-    let fee = try dustFee(keys: keys, wallet: dust, from: from)
+    let fees = try dustFees(keys: keys, wallet: dust, pool: pool)
     let ledgerParameters = try Bytes.fromHex(hex.hasPrefix("0x") ? String(hex.dropFirst(2)) : hex)
-    return TransferInputs(network: network, request: request, coins: coins, paths: paths, shielded: spend, feeChain: from, dust: fee,
+    return TransferInputs(network: network, request: request, coins: coins, paths: paths, shielded: spend, feeChains: pool, dust: fees,
                           goodUntil: goodUntil, ledgerParameters: ledgerParameters, now: now)
 }
 
 /// The unproved transaction of a transfer and its figures. The transaction's bytes are a secret (see the file's
 /// description): they are reached only inside `withTransaction`, and zeroed by `clear()` or when this is released.
 public final class DraftedTransfer {
-    /// The public figures: the coins spent, the payment and the change, the root, the fee and the chain that pays.
+    /// The public figures: the coins spent, the payment and the change, the root, the fee and the chains that pay it.
     public let review: TransferReview
     /// What the transfer was built from, all public.
     public let inputs: TransferInputs

@@ -131,6 +131,7 @@ public func describeError(_ error: Error) -> String {
     case let e as RangeError: return "RangeError: \(e.message)"
     case let e as Failure: return "Error: \(e.message)"
     case let e as ManifestError: return "ManifestError: \(e.description)"
+    case let e as NotSynced: return "NotSynced: \(e.message)"
     default: return "Error: \(error)"
     }
 }
@@ -152,9 +153,17 @@ public final class ModuleClient: @unchecked Sendable {
     /// Whether a read as of a height above the server's committed height is waited for too (a height the server itself
     /// gave, or the files' own); else such a `409` throws `TargetAhead` at once.
     private let waitsBeyondCommitted: Bool
+    /// The PIR clients of the tables this module's calls read (the Rust library's; a test's stand-in).
+    let pirTables: PirTables
 
-    public init(base: String, module: SyncModule, transport: HTTPTransport, meter: Meter, heightAheadWait: Double = 1,
-                waitsBeyondCommitted: Bool = true, onWait: (@Sendable (String) -> Void)? = nil) {
+    public convenience init(base: String, module: SyncModule, transport: HTTPTransport, meter: Meter, heightAheadWait: Double = 1,
+                            waitsBeyondCommitted: Bool = true, onWait: (@Sendable (String) -> Void)? = nil) {
+        self.init(base: base, module: module, transport: transport, meter: meter, heightAheadWait: heightAheadWait,
+                  waitsBeyondCommitted: waitsBeyondCommitted, onWait: onWait, pirTables: rustPirTables)
+    }
+
+    init(base: String, module: SyncModule, transport: HTTPTransport, meter: Meter, heightAheadWait: Double = 1,
+         waitsBeyondCommitted: Bool = true, onWait: (@Sendable (String) -> Void)? = nil, pirTables: @escaping PirTables) {
         var b = base
         while b.hasSuffix("/") { b.removeLast() }
         self.base = b
@@ -164,6 +173,7 @@ public final class ModuleClient: @unchecked Sendable {
         self.heightAheadWait = heightAheadWait
         self.waitsBeyondCommitted = waitsBeyondCommitted
         self.onWait = onWait
+        self.pirTables = pirTables
     }
 
     private func send(_ method: String, _ path: String, headers: [String: String] = [:], body: Data? = nil) async throws -> (HTTPResponse, Double) {
@@ -219,6 +229,12 @@ public final class ModuleClient: @unchecked Sendable {
 
     private func bytes(_ method: String, _ path: String, headers: [String: String] = [:], body: Data? = nil, ok: [Int], what: String,
                        asOf: Int? = nil) async throws -> [UInt8] {
+        [UInt8](try await answer(method, path, headers: headers, body: body, ok: ok, what: what, asOf: asOf).body)
+    }
+
+    /// `bytes`, the whole answer.
+    private func answer(_ method: String, _ path: String, headers: [String: String] = [:], body: Data? = nil, ok: [Int], what: String,
+                        asOf: Int? = nil) async throws -> HTTPResponse {
         let (response, started) = if let asOf { try await sendAsOf(method, path, height: asOf, headers: headers, what: what) }
             else { try await send(method, path, headers: headers, body: body) }
         let up = body?.count ?? 0
@@ -228,7 +244,7 @@ public final class ModuleClient: @unchecked Sendable {
             throw error
         }
         count(method, path, status: response.status, up: up, down: response.body.count, started: started)
-        return [UInt8](response.body)
+        return response
     }
 
     private func manifest(_ bytes: [UInt8]) throws -> Manifest {
@@ -277,8 +293,16 @@ public final class ModuleClient: @unchecked Sendable {
             let last = Swift.min(end, at + step)
             var headers = ["Range": ModuleRoutes.range(at..<last)]
             if let etag { headers["If-Match"] = ModuleRoutes.ifMatch(etag) }
-            let bytes = try await self.bytes("GET", ModuleRoutes.file(module, name: name, height: height), headers: headers, ok: [206, 200],
-                                             what: "file/\(name)\(height.map { " of height \($0)" } ?? "")", asOf: height)
+            let response = try await answer("GET", ModuleRoutes.file(module, name: name, height: height), headers: headers, ok: [206, 200],
+                                            what: "file/\(name)\(height.map { " of height \($0)" } ?? "")", asOf: height)
+            let bytes = [UInt8](response.body)
+            // A `206` is taken only for the range asked: a cache may answer another range of the same length. A `200` is
+            // the whole file, taken only for a range from its first byte (spec 00105, C1).
+            let range = ContentRange(response.headers["content-range"])
+            if response.status == 206 ? (range?.first != at || range?.last != last - 1) : at != 0 {
+                let got = response.status == 206 ? "a 206 whose Content-Range is \(response.headers["content-range"] ?? "missing")" : "the whole file"
+                throw RouteAnswerError.server(status: response.status, code: "wrong-range", message: "file/\(name): asked bytes \(at) to \(last - 1), got \(got)")
+            }
             // A whole file answered `200` to a range that covers it is the same bytes; any other length is not this range.
             if bytes.count != last - at {
                 throw RouteAnswerError.server(status: 200, code: "wrong-length",
@@ -341,6 +365,14 @@ public final class ModuleClient: @unchecked Sendable {
                 guard first == at else { throw malformed(response, "got bytes \(first) to \(last)") }
                 guard response.body.count == last - first + 1 else {
                     throw malformed(response, "got \(response.body.count) bytes for the range \(first) to \(last)")
+                }
+                // A pinned read joins its answers only under one strong `ETag`: the first answer's, when more follow, and
+                // each later one's the same (spec 00105, C1).
+                if pinned && answers == 1 && last != total - 1 && tag == nil {
+                    throw malformed(response, "got a first answer of a pinned read with no strong ETag")
+                }
+                if pinned && answers > 1 && tag != firstEtag {
+                    throw malformed(response, "got an answer whose ETag is \(tag ?? "missing"), not the first answer's")
                 }
                 out += response.body
                 size = total

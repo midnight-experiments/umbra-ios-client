@@ -407,7 +407,8 @@ func drafts(_ wallet: Wallet, to: String, now: UInt64, out path: String) -> Bool
             drafted.clear()
             fields += [("inputs", inputs.json), ("review", drafted.review.json), ("transactionBytes", .number(JSONNumber(size))), ("error", .null)]
             text += "  \(type.prefix(8))… \(amount): \(inputs.coins.count) coin(s), change \(drafted.review.change ?? "none"), fee \(drafted.review.fee) "
-                + "in \(drafted.review.feeRounds) rounds from chain \(drafted.review.feeChain); unproved transaction \(size) bytes (not kept)\n"
+                + "in \(drafted.review.feeRounds) passes from chains \(drafted.review.feeChains.map { "\($0.chain)" }.joined(separator: ", ")); "
+                + "unproved transaction \(size) bytes (not kept)\n"
         } catch {
             fields.append(("error", .string(messageOf(error))))
             text += "  \(type.prefix(8))… \(amount): refused: \(messageOf(error))\n"

@@ -4,6 +4,9 @@
 // form therefore writes a typed comma as a dot (`amountTyped`), and an amount is read with either as its decimal
 // separator (`amountUnits`). No separator of thousands is read: "1,5" is one and a half, never fifteen, and text with
 // more than one separator is no amount.
+//
+// And base units as the screens write them (`formatUnits`): every decimal on the payment's review, at most eight for a
+// balance.
 
 import Foundation
 
@@ -25,4 +28,29 @@ public func amountUnits(_ text: String, decimals: Int) -> String? {
     if fraction.count > decimals { return nil }
     let digits = (String(whole) + fraction + String(repeating: "0", count: decimals - fraction.count)).drop { $0 == "0" }
     return digits.isEmpty ? "0" : String(digits)
+}
+
+/// Base units as a decimal amount: the whole part with a comma every three digits, and the fraction without its trailing
+/// zeros, at most `maxFraction` of its digits (nil: every one; a payment's review shows them all).
+public func formatUnits(_ value: String, decimals: Int, maxFraction: Int? = nil) -> String {
+    let trimmed = { (digits: Substring) -> String in
+        let t = digits.drop { $0 == "0" }
+        return t.isEmpty ? "0" : String(t)
+    }
+    let digits = trimmed(Substring(value))
+    let grouped = { (digits: String) -> String in
+        var out: [Character] = []
+        for (i, c) in digits.reversed().enumerated() {
+            if i > 0 && i % 3 == 0 { out.append(",") }
+            out.append(c)
+        }
+        return String(out.reversed())
+    }
+    if decimals == 0 { return grouped(digits) }
+    let padded = String(repeating: "0", count: max(0, decimals + 1 - digits.count)) + digits
+    let whole = grouped(trimmed(padded.dropLast(decimals)))
+    var fraction = String(padded.suffix(decimals))
+    while fraction.hasSuffix("0") { fraction.removeLast() }
+    if fraction.isEmpty { return whole }
+    return "\(whole).\(maxFraction.map { String(fraction.prefix($0)) } ?? fraction)"
 }

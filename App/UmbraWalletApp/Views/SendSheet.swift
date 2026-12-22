@@ -198,8 +198,9 @@ struct SendSheet: View {
     private func amount(_ review: SendReview) -> some View {
         let t = review.token
         return HStack(alignment: .firstTextBaseline, spacing: 6) {
-            Text(units(review.amount, t.decimals)).font(.system(size: 34, weight: .semibold).monospacedDigit())
-                .lineLimit(1).minimumScaleFactor(0.5)
+            // Every digit, on as many lines as it takes.
+            Text(reviewUnits(review.amount, t.decimals)).font(.system(size: 34, weight: .semibold).monospacedDigit())
+                .fixedSize(horizontal: false, vertical: true)
             Text(t.symbol).font(.title3)
         }
         .accessibilityIdentifier("review-amount")
@@ -212,9 +213,9 @@ struct SendSheet: View {
             Section {
                 if withAmount { amount(review) }
                 Pair(name: "To", value: shortAddress(review.to), mono: true)
-                Pair(name: "Outputs spent", value: "\(plural(review.outputs.count, "output")) of \(units(review.outputs.reduce("0") { addDecimal($0, $1.value) }, t.decimals))",
+                Pair(name: "Outputs spent", value: "\(plural(review.outputs.count, "output")) of \(reviewUnits(review.outputs.reduce("0") { addDecimal($0, $1.value) }, t.decimals))",
                      valueID: "review-outputs")
-                Pair(name: "Change back to this wallet", value: review.change.map { units($0, t.decimals) } ?? "none", valueID: "review-change")
+                Pair(name: "Change back to this wallet", value: review.change.map { reviewUnits($0, t.decimals) } ?? "none", valueID: "review-change")
                 Pair(name: "Outputs synced to", value: "height \(int(review.rootHeight))")
                 Pair(name: "Signed with", value: "this wallet's unshielded key")
             }
@@ -222,9 +223,9 @@ struct SendSheet: View {
             Section {
                 if withAmount { amount(review) }
                 Pair(name: "To", value: shortAddress(review.to), mono: true)
-                Pair(name: "Coins spent", value: "\(plural(review.inputs.count, "coin")) of \(units(review.inputs.reduce("0") { addDecimal($0, $1.value) }, t.decimals))",
+                Pair(name: "Coins spent", value: "\(plural(review.inputs.count, "coin")) of \(reviewUnits(review.inputs.reduce("0") { addDecimal($0, $1.value) }, t.decimals))",
                      valueID: "review-coins")
-                Pair(name: "Change back to this wallet", value: review.change.map { units($0, t.decimals) } ?? "none", valueID: "review-change")
+                Pair(name: "Change back to this wallet", value: review.change.map { reviewUnits($0, t.decimals) } ?? "none", valueID: "review-change")
                 Pair(name: "Root stated", value: "of height \(int(review.rootHeight))")
             }
         }
@@ -239,11 +240,11 @@ struct SendSheet: View {
             Section {
                 if review.kind == .unshielded {
                     ForEach(Array(review.outputs.enumerated()), id: \.offset) { _, output in
-                        Pair(name: "Output \(int(output.outputNo)) of \(output.intentHash.prefix(12))…", value: units(output.value, t.decimals))
+                        Pair(name: "Output \(int(output.outputNo)) of \(output.intentHash.prefix(12))…", value: reviewUnits(output.value, t.decimals))
                     }
                 } else {
                     ForEach(review.inputs, id: \.position) { input in
-                        Pair(name: "Coin at position \(int(input.position))", value: units(input.value, t.decimals))
+                        Pair(name: "Coin at position \(int(input.position))", value: reviewUnits(input.value, t.decimals))
                     }
                 }
             } header: {

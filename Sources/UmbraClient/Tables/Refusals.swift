@@ -14,6 +14,8 @@
 // | 5 | 409 | `height-ahead` | `unavailable` | `Retry-After` | The height is above the latest |
 // | 6 | 404 | `not-found` | `not-found` | | A name, table or block the module does not serve at that height |
 // | 7 | 400 | `bad-call` | `invalid-argument` | | Counts or a body that are not a call at that height |
+// | 8 | 503 | `server-busy` | `unavailable` | `Retry-After` | A call at any height, while the server makes as many answers as it takes at a time |
+// | 9 | 503 | `height-busy` | `unavailable` | `Retry-After` | A call at an older height whose tables must be prepared again, while the server prepares as many as it does at a time |
 //
 // `not-found` is answered in the core's own envelope `{ "error": { "code", "message" } }`, so its refusal has no body.
 
@@ -28,6 +30,8 @@ public enum RouteRefusalCode: String, Hashable, Sendable, CaseIterable {
     case heightAhead = "height-ahead"
     case notFound = "not-found"
     case badCall = "bad-call"
+    case serverBusy = "server-busy"
+    case heightBusy = "height-busy"
 }
 
 /// The core's `RouteError` kind of each refusal: what a transport other than HTTP writes.
@@ -59,6 +63,8 @@ public let routeRefusals: [RouteRefusalRule] = [
     RouteRefusalRule(code: .heightAhead, status: 409, kind: .unavailable, header: "retry-after", body: true),
     RouteRefusalRule(code: .notFound, status: 404, kind: .notFound, header: nil, body: false),
     RouteRefusalRule(code: .badCall, status: 400, kind: .invalidArgument, header: nil, body: true),
+    RouteRefusalRule(code: .serverBusy, status: 503, kind: .unavailable, header: "retry-after", body: true),
+    RouteRefusalRule(code: .heightBusy, status: 503, kind: .unavailable, header: "retry-after", body: true),
 ]
 
 /// The rule of a refusal's code.

@@ -61,6 +61,7 @@ the same time. A half whose sync fails goes back to what it held, in memory and 
 | The manifest of T | `GET /shielded/<T>/manifest`, its genesis and era checked; never the latest manifest | The same; the generation tree's group roots as of T |
 | Masks | The blocks served of `commitments` and `paths` at T; a returning wallet only the blocks that changed | The same for `paths`, `first-coins`, `generation-paths` |
 | PIR calls, padded, at T | `commitments`: the candidates' records, each settled by decrypting the coin and recomputing its commitment. `paths`: the groups of the coins without a full record | `first-coins`: the candidates' records. `paths`: the group of every coin the walk reached. `generation-paths`: the chains' Night records |
+| A call refused | `503 server-busy`: the same call sent again at T after `Retry-After` (2 s without one, 10 at most) and up to as much again at random; refused 11 times, the half fails and the report says the server is busy. `503 height-busy`: every file read again as of the latest height, as after a `410` | The same |
 | With no request | Spends, from the nullifier file's 7 bytes an entry | Where a chain goes, from the spend file's 4 bytes an entry (the walk) |
 
 Padding (Config, `umbra-sync --padding`): a call's requests to a table are the wallet's rows, then dummies up to a

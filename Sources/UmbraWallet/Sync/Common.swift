@@ -77,9 +77,10 @@ public struct UpdateHow: Sendable {
     }
 }
 
-/// The target height T is no longer served as the update needs it: it left the server's window (`410 height-gone`), or a
-/// file's bytes of T are gone (`410 file-changed`: `spends` or `generation-paths` rewritten since). The update starts
-/// again at a newer T for both modules, every file read as of it.
+/// The target height T is no longer served as the update needs it: it left the server's window (`410 height-gone`), a
+/// file's bytes of T are gone (`410 file-changed`: `spends` or `generation-paths` rewritten since), or the server has no
+/// room to prepare T's tables again (`503 height-busy`). The update starts again at a newer T for both modules, every
+/// file read as of it.
 public struct TargetGone: Error, CustomStringConvertible, Sendable {
     public let target: Int
     /// The latest height the refusal named, when it named one: for `ahead`, the server's committed height.
@@ -91,7 +92,9 @@ public struct TargetGone: Error, CustomStringConvertible, Sendable {
 }
 
 /// Whether an error of a read as of `target` means T is no longer served (`TargetGone`): a `410` other than a new chain or
-/// era (`height-gone`, `file-changed`), or a file's bytes of T that changed between two answers (`412`).
+/// era (`height-gone`, `file-changed`), a `503 height-busy` (an older height whose tables the server has no room to
+/// prepare again, which the latest never needs), or a file's bytes of T that changed between two answers (`412`). Not a
+/// `503 server-busy`, which holds at every height.
 public func targetGone(_ error: Error, target: Int) -> TargetGone? {
     if let gone = error as? TargetGone { return gone }
     if let ahead = error as? TargetAhead {
@@ -102,7 +105,7 @@ public func targetGone(_ error: Error, target: Int) -> TargetGone? {
     }
     guard let refusal = error as? RouteAnswerError, case let .refusal(status, code, message, latest, _, _) = refusal else { return nil }
     if code == "chain-changed" || code == "era-changed" || code == "height-ahead" || code == "not-ready" { return nil }
-    guard status == 410 || code == "height-gone" || code == "file-changed" else { return nil }
+    guard status == 410 || code == "height-gone" || code == "file-changed" || code == "height-busy" else { return nil }
     return TargetGone(target: target, latest: latest, message: "height \(target): \(status) \(code): \(message)")
 }
 

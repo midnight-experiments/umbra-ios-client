@@ -595,7 +595,7 @@ final class DappAllowanceTests: XCTestCase {
         let address = wallet.unshielded!.address
         func reason() async -> String {
             let probe = UnshieldedClient(base: "http://stand-in", transport: mock)
-            let e = await Self.refused { try await probe.changes(address: address, since: 4) }
+            let e = await Self.refused { try await probe.changes(address: address, since: 4, limit: unshieldedPageLimit) }
             return describeError(e!).replacingOccurrences(of: address, with: "…")
         }
         var error = await Self.refused { try await Self.read(wallet, own, drafts: &drafts) }

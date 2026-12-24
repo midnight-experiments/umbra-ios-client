@@ -104,6 +104,7 @@ final class UnshieldedTests: XCTestCase {
         }
         let read = try await readUnshielded(t.client, wallet)
         XCTAssertEqual(mock.requests, ["outputs 200", "outputs cursor 200", "outputs cursor 200", "changes since=20 200"])
+        XCTAssertTrue(mock.wire.allSatisfy { $0.hasSuffix("&limit=1000") }, "every page is asked for at the longest the server gives: \(mock.wire)")
         // Five rows as of 20, and block 21's two: the output it spent, the one it created.
         XCTAssertEqual(read, UnshieldedRead(kind: "outputs", pages: 4, rows: 7, changed: 7, height: 21))
         XCTAssertEqual(wallet.state.height, 21)
@@ -145,6 +146,7 @@ final class UnshieldedTests: XCTestCase {
         mock.create(23, 0, "7")
         let read = try await readUnshielded(t.client, wallet)
         XCTAssertEqual(Array(mock.requests[first...]), ["changes since=20 200", "changes since=20 cursor 200"])
+        XCTAssertTrue(mock.wire.allSatisfy { $0.hasSuffix("&limit=1000") }, "every page is asked for at the longest the server gives: \(mock.wire)")
         XCTAssertEqual(read, UnshieldedRead(kind: "changes", pages: 2, rows: 3, changed: 3, height: 23))
         XCTAssertEqual(wallet.state.outputs.count, 4)
         XCTAssertEqual(wallet.state.outputs[0].row.intentHash, a.intentHash)
@@ -706,6 +708,7 @@ final class UnshieldedTests: XCTestCase {
         XCTAssertTrue(read.changed)
         XCTAssertNil(read.refusal)
         XCTAssertEqual(t.mock.requests, ["changes since=4 200", "changes since=4 cursor 200"])
+        XCTAssertTrue(t.mock.wire.allSatisfy { $0.hasSuffix("&limit=1000") }, "every page is asked for at the longest the server gives: \(t.mock.wire)")
         XCTAssertEqual(probed.first, [low.key, counted.key, high.key])
         XCTAssertEqual(t.wallet.state.outputs.map(\.row.registeredForDustGeneration), [nil, true, false, nil], "only what a row lacked is taken")
         XCTAssertEqual(t.wallet.state.outputs.map(\.row.blockTime), [nil, StandInUnshielded.blockTime(5), StandInUnshielded.blockTime(9), nil])
@@ -721,6 +724,7 @@ final class UnshieldedTests: XCTestCase {
         let read = await readNightFields(t.client, t.wallet) { _ in true }
         XCTAssertTrue(read.changed)
         XCTAssertEqual(t.mock.requests, ["outputs 200"])
+        XCTAssertTrue(t.mock.wire.allSatisfy { $0.hasSuffix("&limit=1000") }, "every page is asked for at the longest the server gives: \(t.mock.wire)")
         XCTAssertEqual(t.wallet.state.outputs.map(\.row.blockTime), [StandInUnshielded.blockTime(0)])
     }
 
@@ -1294,9 +1298,9 @@ final class UnshieldedTests: XCTestCase {
             XCTAssertFalse(request.path.contains("mn_addr") || request.path.contains("7.2"), request.path)
         }
         XCTAssertEqual(mock.wire, [
-            "GET /unshielded/outputs?address=mn_addr_preprod19kxg8sxrsty37elmm6yd68tuy7prryjst2r48eapf2fdtd8z4gpq88xj6h",
-            "GET /unshielded/outputs?address=mn_addr_preprod19kxg8sxrsty37elmm6yd68tuy7prryjst2r48eapf2fdtd8z4gpq88xj6h&cursor=7.2",
-            "GET /unshielded/changes?address=mn_addr_preprod19kxg8sxrsty37elmm6yd68tuy7prryjst2r48eapf2fdtd8z4gpq88xj6h&since=7",
+            "GET /unshielded/outputs?address=mn_addr_preprod19kxg8sxrsty37elmm6yd68tuy7prryjst2r48eapf2fdtd8z4gpq88xj6h&limit=1000",
+            "GET /unshielded/outputs?address=mn_addr_preprod19kxg8sxrsty37elmm6yd68tuy7prryjst2r48eapf2fdtd8z4gpq88xj6h&cursor=7.2&limit=1000",
+            "GET /unshielded/changes?address=mn_addr_preprod19kxg8sxrsty37elmm6yd68tuy7prryjst2r48eapf2fdtd8z4gpq88xj6h&since=7&limit=1000",
         ])
         // The view: a balance for each token type, each output with whether it is spent.
         let view = try stand.view()

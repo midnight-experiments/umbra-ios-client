@@ -144,6 +144,7 @@ final class PathsWorld: HTTPTransport, @unchecked Sendable {
     private var snapshots: [Int: Snapshot] = [:]
     private var queriesNow: [Query] = []
     private var failingNow: ((String, String) -> Bool)?
+    private var busyNow: ((String, String, Int) -> RouteRefusalCode?)?
     private var wrongNow: ((String, String) -> Bool)?
     private var dustGoneNow = false
     private var moveOnNow: (prefix: String, height: Int)?
@@ -190,6 +191,13 @@ final class PathsWorld: HTTPTransport, @unchecked Sendable {
     var failing: ((String, String) -> Bool)? {
         get { lock.withLock { failingNow } }
         set { lock.withLock { failingNow = newValue } }
+    }
+
+    /// Calls refused `503` with the code this gives for the area, the name and the height, `server-busy` or `height-busy`,
+    /// and a `Retry-After` of 10 ms.
+    var busy: ((String, String, Int) -> RouteRefusalCode?)? {
+        get { lock.withLock { busyNow } }
+        set { lock.withLock { busyNow = newValue } }
     }
 
     /// Calls answered with cells of zeros (records that fail their check) while this says so.
@@ -478,6 +486,11 @@ final class PathsWorld: HTTPTransport, @unchecked Sendable {
             let body = [UInt8](request.body ?? Data())
             let per = try Profile.ipirSp1.requestBytes(rows: rows)
             let requests = body.count / per
+            if let code = busyNow?(area, name, h) {
+                queriesNow.append(Query(area: area, height: h, name: name, requests: requests, status: 503))
+                return json(503, #"{"code":"\#(code.rawValue)","message":"the stand-in is busy","latest":\#(heightNow),"manifest":"/\#(area)/\#(heightNow)/manifest"}"#,
+                            ["x-umbra-height": String(heightNow), "retry-after": "0.01"])
+            }
             if failingNow?(area, name) == true {
                 queriesNow.append(Query(area: area, height: h, name: name, requests: requests, status: 500))
                 return json(500, #"{"code":"internal","message":"the stand-in fails this call"}"#, named)

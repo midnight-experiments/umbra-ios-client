@@ -49,6 +49,10 @@ The package's tests on the Mac, by class (each runs with `swift test --filter`):
   transfer against the web wallet's answers for a synthetic chain of made-up keys, the records of transfers sent, the
   address book, the node's client against the web wallet's answers on recorded Preprod metadata, the prover's requests,
   the material's store.
+- `BusyTests`: a PIR call refused `503 server-busy`, against the stand-in server of `PathsWorld.swift`: the same bytes
+  sent again at the same height until answered; one never answered ended after 11 refusals with one error that names it,
+  the other half's result kept; the wait, `Retry-After` and up to as much again at random, ended by a cancel. `503
+  height-busy`: the sync moved to the latest height.
 - `SpendSyncTests`: every coin a draft uses synced before it (spec 00105, Decision 8), the web wallet's
   `test/spend-sync.test.ts` ported, against a stand-in server whose `paths`, `generation-paths`, `first-coins` and
   `commitments` answer real records (`PathsWorld.swift`: the trees built with the Rust library's tree hash, a plain PIR

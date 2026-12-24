@@ -2,8 +2,9 @@
 // height by their tails (`Range: bytes=<held>-`, no precondition) or by closed ranges, the server's height (the latest
 // file route's answer to a range no file reaches), the masks route and the query route, with the refusals each gives;
 // and the core's ledger parameters route. A read as of a height the server has not reached (`409 height-ahead`) is
-// asked again until it is served. Every request is counted by the meter. Ported from the web wallet's `src/net/http.ts`,
-// over URLSession.
+// asked again until it is served, and a call the server has no room for (`503 server-busy`) is sent again a bounded
+// number of times. Every request is counted by the meter. Ported from the web wallet's `src/net/http.ts`, over
+// URLSession.
 //
 // No request carries a key, a position or an index: a route names a module, a height, a name, a table and a block, and
 // a file read names a byte range that depends on the files held alone.
@@ -99,6 +100,15 @@ public struct TargetAhead: Error, CustomStringConvertible, Sendable {
     public var description: String { "height \(target) is ahead of the server's committed height \(served)" }
 }
 
+/// A call the server refused `503 server-busy` every time it was sent: once, then `busyRetries` times more. No other
+/// height would be answered sooner, so nothing is read again for it: the update ends with it.
+public struct ServerBusy: Error, CustomStringConvertible, Sendable {
+    /// What was asked: "a call to commitments".
+    public let what: String
+    public let refusals: Int
+    public var description: String { "the server is busy: it refused \(what) \(refusals) times (503 server-busy); try again later" }
+}
+
 /// What a tail read brought: the file's bytes from the byte it began at to the file's end, as the last answer gives
 /// it, the file's size, and the last answer's `ETag` (the file's, at that size).
 public struct FileTail: Equatable, Sendable {
@@ -125,6 +135,7 @@ public func describeError(_ error: Error) -> String {
         return "ServerError: \(e.description)"
     case let e as MovedOn: return "MovedOn: \(e.description)"
     case let e as FileShorterThanHeld: return "FileShorterThanHeld: \(e.description)"
+    case let e as ServerBusy: return "ServerBusy: \(e.description)"
     case let e as SyncRestart: return "Restart: \(e.message)"
     case let e as WalletError: return "Error: \(e.message)"
     case let e as URLError: return "NetworkError: \(e.localizedDescription) (\(e.code.rawValue))"
@@ -140,6 +151,15 @@ public func describeError(_ error: Error) -> String {
 /// of the first: 1, 2, 4, 8, then 10 for every later one, with no bound.
 let heightAheadSteps: [Double] = [1, 2, 4, 8, 10]
 
+/// The times a call refused `503 server-busy` is sent again: 20 to 40 seconds of waits at the server's 2 seconds.
+let busyRetries = 10
+
+/// The wait before a call refused `503 server-busy` is sent again, in seconds: the answer's `Retry-After` (2 without one,
+/// 10 at most) and up to as much again at random, so wallets refused at one moment do not all come back at one.
+func busyWait(_ retryAfterSeconds: Double?, random: Double = .random(in: 0..<1)) -> Double {
+    Swift.min(10, retryAfterSeconds ?? 2) * (1 + random)
+}
+
 /// The requests to one sync module.
 public final class ModuleClient: @unchecked Sendable {
     public let module: SyncModule
@@ -148,7 +168,7 @@ public final class ModuleClient: @unchecked Sendable {
     private let meter: Meter
     /// The first wait, in seconds, before a read refused `409 height-ahead` is asked again (`heightAheadSteps`).
     private let heightAheadWait: Double
-    /// Told of each such wait, for the sync's log.
+    /// Told of each such wait, and of each wait of a call refused `503 server-busy`, for the sync's log.
     private let onWait: (@Sendable (String) -> Void)?
     /// Whether a read as of a height above the server's committed height is waited for too (a height the server itself
     /// gave, or the files' own); else such a `409` throws `TargetAhead` at once.
@@ -411,10 +431,25 @@ public final class ModuleClient: @unchecked Sendable {
                         what: "masks of \(name) \(table)/\(block)")
     }
 
-    /// A call to a name's tables at a height: the body is the requests, the answer one answer a request.
+    /// A call to a name's tables at a height: the body is the requests, the answer one answer a request. A call refused
+    /// `503 server-busy` (the server is making as many answers as it takes at a time) was not answered at all: the same
+    /// bytes are sent again at the same height after `busyWait`, `busyRetries` times at most, then `ServerBusy` is thrown.
     public func query(height: Int, name: String, genesis: String, body: Data, counts: String?) async throws -> [UInt8] {
-        try await bytes("POST", ModuleRoutes.query(module, height: height, name: name, genesis: genesis, counts: counts),
-                        headers: ["Content-Type": octetStream], body: body, ok: [200], what: "a call to \(name)")
+        let path = ModuleRoutes.query(module, height: height, name: name, genesis: genesis, counts: counts)
+        let what = "a call to \(name)"
+        var refusals = 0
+        while true {
+            do {
+                return try await bytes("POST", path, headers: ["Content-Type": octetStream], body: body, ok: [200], what: what)
+            } catch let error as RouteAnswerError {
+                guard error.refusalCode == .serverBusy, case let .refusal(_, _, _, _, _, retryAfter) = error else { throw error }
+                refusals += 1
+                if refusals > busyRetries { throw ServerBusy(what: what, refusals: refusals) }
+                let wait = busyWait(retryAfter)
+                onWait?("\(what): 503 server-busy; sent again in \(String(format: "%.1f", wait)) s")
+                try await Task.sleep(nanoseconds: UInt64(wait * 1_000_000_000))
+            }
+        }
     }
 
     /// The core's ledger parameters route (`common/parameters.md`), as JSON.

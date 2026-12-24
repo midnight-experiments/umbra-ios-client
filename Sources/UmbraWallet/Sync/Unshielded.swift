@@ -288,17 +288,17 @@ func unshieldedConflict(in rows: [UnshieldedRow], after held: [UnshieldedRow]) -
     return nil
 }
 
-/// Every page of a pass, from the first to the one with no cursor: each of the first page's height and hash, with no row
-/// created or spent above it.
-private func everyPage(_ page: (String?) async throws -> UnshieldedPage) async throws -> (height: Int, hash: String, rows: [UnshieldedRow], pages: Int) {
-    let first = try await page(nil)
+/// Every page of a pass, from the first to the one with no cursor, each asked for at the longest the server gives: each
+/// of the first page's height and hash, with no row created or spent above it.
+private func everyPage(_ page: (String?, Int) async throws -> UnshieldedPage) async throws -> (height: Int, hash: String, rows: [UnshieldedRow], pages: Int) {
+    let first = try await page(nil, unshieldedPageLimit)
     var rows = first.outputs
     var seen: Set<String> = []
     var pages = 1
     var cursor = first.nextCursor
     while let next = cursor {
         if !seen.insert(next).inserted { throw UnshieldedPagesDoNotEnd() }
-        let answer = try await page(next)
+        let answer = try await page(next, unshieldedPageLimit)
         // The cursor carries the first page's height: every later page is read at it and states it.
         guard answer.height == first.height, answer.hash == first.hash else {
             throw UnshieldedPassInvalid(reason: "page \(pages + 1) is of height \(answer.height), the first of height \(first.height)")
@@ -323,7 +323,7 @@ func readUnshielded(_ client: UnshieldedClient, _ wallet: UnshieldedWallet) asyn
     let read: UnshieldedRead
     let before = wallet.state
     if let since = wallet.state.height {
-        let got = try await everyPage { try await client.changes(address: address, since: since, cursor: $0) }
+        let got = try await everyPage { try await client.changes(address: address, since: since, cursor: $0, limit: $1) }
         guard got.height >= since else { throw UnshieldedPassInvalid(reason: "changes since \(since) at height \(got.height)") }
         if let reason = unshieldedConflict(in: got.rows, after: wallet.state.outputs.map(\.row)) { throw UnshieldedPassInvalid(reason: reason) }
         let changed = wallet.apply(got.rows)
@@ -333,8 +333,8 @@ func readUnshielded(_ client: UnshieldedClient, _ wallet: UnshieldedWallet) asyn
         }
         read = UnshieldedRead(kind: "changes", pages: got.pages, rows: got.rows.count, changed: changed, height: got.height)
     } else {
-        let all = try await everyPage { try await client.outputs(address: address, cursor: $0) }
-        let after = try await everyPage { try await client.changes(address: address, since: all.height, cursor: $0) }
+        let all = try await everyPage { try await client.outputs(address: address, cursor: $0, limit: $1) }
+        let after = try await everyPage { try await client.changes(address: address, since: all.height, cursor: $0, limit: $1) }
         guard after.height >= all.height else { throw UnshieldedPassInvalid(reason: "changes since \(all.height) at height \(after.height)") }
         if let reason = unshieldedConflict(in: all.rows + after.rows, after: []) { throw UnshieldedPassInvalid(reason: reason) }
         // The rows of a first read are the wallet's rows: marks of an earlier state are kept by their key.
@@ -374,8 +374,9 @@ func lacksNightFields(_ o: UnshieldedOutput) -> Bool {
 func fillNightRows(_ client: UnshieldedClient, _ wallet: UnshieldedWallet, lowest: Int) async throws -> Int {
     guard wallet.state.outputs.contains(where: lacksNightFields) else { return 0 }
     let address = wallet.address
-    let got = try await everyPage { cursor in
-        lowest <= 0 ? try await client.outputs(address: address, cursor: cursor) : try await client.changes(address: address, since: lowest - 1, cursor: cursor)
+    let got = try await everyPage { cursor, limit in
+        lowest <= 0 ? try await client.outputs(address: address, cursor: cursor, limit: limit)
+            : try await client.changes(address: address, since: lowest - 1, cursor: cursor, limit: limit)
     }
     var given: [String: UnshieldedRow] = [:]
     for row in got.rows { given[row.key] = row }

@@ -239,8 +239,8 @@ extension UmbraWalletAppUITests {
         // The phrase's unshielded address, and what the stand-in received of it before (other tests open this wallet too).
         let address = Self.publicPhraseUnshieldedAddress
         let subscription = #"{"type":"subscribe","topics":{"unshielded.changes":{"address":[""# + address + #""]}}}"#
-        let outputs = "^/unshielded/outputs\\?address=\(address)(&cursor=[^&]+)?$"
-        let changes = "^/unshielded/changes\\?address=\(address)&since=[0-9]+(&cursor=[^&]+)?$"
+        let outputs = "^/unshielded/outputs\\?address=\(address)(&cursor=[^&]+)?&limit=1000$"
+        let changes = "^/unshielded/changes\\?address=\(address)&since=[0-9]+(&cursor=[^&]+)?&limit=1000$"
         let outputsBefore = received(match: outputs), changesBefore = received(match: changes), subscribedBefore = frames(subscription)
         restore(app, Self.publicPhrase)
         app.openReceive()

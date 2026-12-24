@@ -27,6 +27,9 @@ import UmbraClient
 public let unshieldedModule = "mod-unshielded"
 /// The area the module's routes and topic are served under: `/unshielded/…`, `unshielded.changes`.
 public let unshieldedArea = "unshielded"
+/// The most rows the server gives in a page. A read of a whole list asks for it: a request with no limit gets a short
+/// page.
+public let unshieldedPageLimit = 1_000
 /// The topic of each block's changes, filtered by address.
 public let unshieldedTopic = "unshielded.changes"
 /// The NIGHT token type: 32 zero bytes.
